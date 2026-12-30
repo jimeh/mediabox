@@ -72,6 +72,9 @@ linters:
       # Only for tests. Plays the native program, and reads the built files.
       - path: ^internal/testbed/[^/]+\.go$
         linters: [forbidigo]
+      # Only tests. Read media files, and start ffprobe and strace in a container.
+      - path: ^testmedia/[^/]+_test\.go$
+        linters: [forbidigo]
 
 formatters:
   enable:

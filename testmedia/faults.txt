@@ -1,0 +1,11 @@
+# Facts of the generated files that are recorded in the folder facts, but wrong.
+# TestFacts fails when one changes, so that a line goes away with its fault.
+#
+# file | fact | recorded | right | reason
+
+pictures-not-evenly-spaced.mkv | stream 0 frame rate | 25/1 | 16.5 | 661 pictures in 40 s. FFmpeg takes the rate that the header states for the average, and does not count
+chapter-listed-late.mkv | chapter 0 end | 10.000000 | 5.000000 | FFmpeg leaves out a chapter that starts before the one that is listed before it, so there are three and not four
+vob-clock-restarts.vob | duration | 16.021334 | 24.024 | FFmpeg subtracts the first time from the last one. The clock starts again after 8 s
+vob-clock-jumps.vob | duration | 115.487967 | 30.030 | FFmpeg subtracts the first time from the last one. The clock jumps from 14 s to 100 s
+ogm-vorbis.ogm | duration | 29.946559 | 30.006667 | FFmpeg takes the number of the last picture, counted from 0, and does not look at the sound
+ts-encrypted.ts | stream 1 codec | mp3 | mp2 | The table of the programme only says MPEG audio. FFmpeg says mp3 until it has seen a frame, which is encrypted

@@ -1,0 +1,56 @@
+{
+  "Format": "matroska,webm",
+  "Start": "0.000000",
+  "Duration": "4.004000",
+  "DurationFrom": "container",
+  "Streams": [
+    {
+      "Kind": "video",
+      "Codec": "hevc",
+      "Profile": "Main 10",
+      "Level": 63,
+      "TimeBase": "1/1000",
+      "Start": "0.000000",
+      "End": "4.004000",
+      "Video": {
+        "Width": 640,
+        "Height": 360,
+        "SampleAspectRatio": "1/1",
+        "FrameRate": "24000/1001",
+        "PixelFormat": "yuv420p10le",
+        "Depth": 10,
+        "FieldOrder": "progressive",
+        "Range": "tv",
+        "Primaries": "bt2020",
+        "Transfer": "smpte2084",
+        "Matrix": "bt2020nc",
+        "Mastering": {
+          "Red": {
+            "X": "34000/50000",
+            "Y": "16000/50000"
+          },
+          "Green": {
+            "X": "13250/50000",
+            "Y": "34500/50000"
+          },
+          "Blue": {
+            "X": "7500/50000",
+            "Y": "3000/50000"
+          },
+          "White": {
+            "X": "15635/50000",
+            "Y": "16450/50000"
+          },
+          "Min": "50/10000",
+          "Max": "10000000/10000"
+        },
+        "Light": {
+          "MaxCLL": 1000,
+          "MaxFALL": 400
+        },
+        "HDR10Plus": true,
+        "KeyFrame": true
+      }
+    }
+  ]
+}

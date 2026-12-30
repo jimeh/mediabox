@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""make.py <folder for the files> <folder with the downloads> [name or group...]: makes the test files. Start it with make.sh."""
+"""make.py <folder for the files> <folder with the downloads> [--missing] [name or group...]: makes the test files. Start it with make.sh."""
 
 import os
 import random
@@ -253,12 +253,14 @@ def dtshd_changes_its_form():
 
 @recipe
 def flac_times_off():
-    ff(*picture(40), *sound(40), *X264, "-c:a", "flac", tmp("t.mkv"))
+    ff(*picture(40), *sound(40), *X264, "-c:a", "flac", "-frame_size", 4096, tmp("t.mkv"))
     m = Matroska(tmp("t.mkv"))
     for i, b in enumerate(m.of(2)):  # up to 1 ms early for 7 seconds, and then up to 1 ms late for 7 seconds
         exact = i * 4096 / 48
         b.time = int(exact - 0.9) + 1 if exact // 7000 % 2 else int(exact + 0.9)
     m.write(out("flac-times-off.mkv"))
+    ends = [float(t) + float(d) for t, d in probe(out("flac-times-off.mkv"), "packet=pts_time,duration_time", "-select_streams", "a")]
+    assert 39.99 < ends[-1] < 40.01, f"the sound ends at {ends[-1]}"
 
 
 @recipe
@@ -383,6 +385,13 @@ def vob_clock_jumps():
 def mp4_hidden_start():
     ff(*picture(30), *sound(30), *X264, "-c:a", "aac", tmp("t.mp4"))
     ff("-ss", 3.5, "-i", tmp("t.mp4"), "-c", "copy", out("mp4-hidden-start.mp4"))
+
+
+@recipe
+def mp4_turned():
+    ff(*picture(4, "320x180"), *sound(4), *X264, "-c:a", "aac", tmp("t.mp4"))
+    fragments = ["-metadata:s:a", "language=deu", "-movflags", "frag_keyframe+" + FRAGMENTS + "+skip_trailer"]
+    ff("-display_rotation", 90, "-i", tmp("t.mp4"), "-c", "copy", *fragments, out("mp4-turned.mp4"))
 
 
 @recipe
@@ -576,7 +585,9 @@ hostile.add(group("hostile"), ff, picture, tmp, out)
 
 if __name__ == "__main__":
     everything = {n: f for g in GROUPS.values() for n, f in g.items()}
-    for wanted in sys.argv[3:] or ["files"]:
+    there = {os.path.splitext(f)[0] for f in os.listdir(OUT)} if "--missing" in sys.argv else set()
+    for wanted in [a for a in sys.argv[3:] if a != "--missing"] or ["files"]:
         for name, make in GROUPS.get(wanted, {}).items() or [(wanted, everything[wanted])]:
-            make()
-            print(name, flush=True)
+            if name not in there:
+                make()
+                print(name, flush=True)

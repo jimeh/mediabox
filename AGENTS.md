@@ -27,6 +27,7 @@ program that is made from that module, or in wazero.
 | `internal/native`   | Unpacks and starts the native program                               |
 | `internal/embedded` | The built files and their checksums                                 |
 | `internal/testbed`  | Only for tests: small modules, and a native program that is faked   |
+| `testmedia/`        | Media files, and the tests that read them                           |
 | `module/`, `host/`  | The module and the native program in C                              |
 | `build/`            | Builds both in a container                                          |
 
@@ -43,6 +44,8 @@ program that is made from that module, or in wazero.
 | `check:sums`     | Checks that the built files have the committed checksums               |
 | `test`           | Runs the Go tests, and skips those of files that are not built         |
 | `test:built`     | Runs the Go tests, and fails if the built files are missing            |
+| `test:media`     | Tests with generated media files, and with changed ones. Docker        |
+| `test:public`    | Tests with files that others published. Docker, downloads 45 files     |
 | `fuzz`           | Runs each fuzz test for 30 seconds                                     |
 | `lint`           | Runs the four linters below                                            |
 | `lint:go`        | Lints the Go code for all six platforms                                |
@@ -62,12 +65,16 @@ program that is made from that module, or in wazero.
 
 - **Opening files and starting processes** is forbidden in every package without
   an exception, also in tests. Only `internal/native` may, and for tests
-  `internal/testbed`. The exceptions are in `.golangci.yml`. Never use a `nolint`
-  comment for it, which `lint:go` rejects. The linter knows these functions by
-  name, so add any that are missing.
+  `internal/testbed` and `testmedia`. The exceptions are in `.golangci.yml`. Never
+  use a `nolint` comment for it, which `lint:go` rejects. The linter knows these
+  functions by name, so add any that are missing.
 - **Tests that depend on time** use `testing/synctest`, with a native program that
   runs on a goroutine. Real processes and wazero cannot run inside it.
 - **Behaviour of the module** in a test is a `testbed.Script`. The small module
   and the fake native program both understand it. After a change of a `.wat` file,
   run `scripts/wat.sh`, which needs the image of `build/toolchain.sh`.
+- **Media files** that others made are only opened in a container without a
+  network. `scripts/test-media.sh` does that, and passes flags to the test binary.
+  With `-update` it writes the facts to `testmedia/facts`. Check each change by
+  hand. What is known to be wrong is in `testmedia/faults.txt`.
 - **No Go file** may be in a folder with C files, because Go would compile those.

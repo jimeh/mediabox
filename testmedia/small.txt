@@ -1,0 +1,5 @@
+# The files that macOS and Windows test: hidden facts in the pictures of HEVC,
+# which needs the decoder, and an MP4 file with fragments. Each is below 300 kB.
+hlg-only-in-pictures.mkv
+hdr10-details-only-in-pictures.mkv
+mp4-turned.mp4

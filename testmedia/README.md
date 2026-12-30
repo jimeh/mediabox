@@ -27,6 +27,23 @@ The packages from Debian have no fixed version, so files that are made at
 another time may differ in their bytes. The recipes check the property of a file
 where a new version of an encoder could lose it.
 
+## Tests
+
+`mise run test:media` tests with the generated files, and `mise run test:public`
+with those that others published and that state a license. Both run
+`scripts/test-media.sh`, which makes or downloads missing files, and only opens
+them in containers without a network.
+
+- `facts/` has the facts of each generated file. They were checked by hand.
+- `faults.txt` lists the recorded facts that are wrong, with the right ones.
+- `differences.txt` lists where mediabox says something else than `ffprobe`, and
+  why.
+- `small.txt` names the files that are small enough for macOS and Windows. The
+  tests also run with a folder that has only these, given in `MEDIABOX_MEDIA`.
+
+A new recipe needs a file in `facts/`, which `scripts/test-media.sh -update`
+writes. Check it before you commit it.
+
 ## Licenses
 
 The made files contain only generated pictures and sound. One of them needs a
@@ -48,6 +65,7 @@ commit, cache or publish them, or files made from them.**
 | `pictures-not-evenly-spaced.mkv` | Pictures are 40 to 400 ms apart | Not claim a regular rate |
 | `sound-goes-on.mkv` | 12 s of picture and 60 s of sound | Know both ends |
 | `mp4-hidden-start.mp4` | The first 1.5 s must not be shown. They are only there because decoding starts at a key frame | Not count them |
+| `mp4-turned.mp4` | A small MP4 with fragments, German sound and a picture that is turned by 90 degrees | Report the rotation |
 | `m2ts-sound-starts-late.m2ts` | The second sound track of a Blu-ray starts after 10 s | Know that there is a track |
 | `ts-two-programmes.ts` | A broadcast with two programmes, each with a clock of its own | List the tracks of both |
 | `ts-encrypted.ts` | An encrypted broadcast | Say after reading it that it has no size and no key frame |

@@ -1,5 +1,5 @@
-# The programs that make the files. None of them runs outside of this image, or
-# with a network.
+# The programs that make the files, and strace, which shows what the native
+# program does. None of them runs outside of this image, or with a network.
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS x264
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make
 # Version 148. Up to 150, x264 made 4:4:4 video that needs a correction.
@@ -11,7 +11,7 @@ RUN set -eux; cd /tmp; \
     make -j4 x264; cp x264 /usr/local/bin/x264-148
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl python3 xz-utils \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl python3 strace xz-utils \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eux; cd /tmp; \
     curl -fsSL -o ffmpeg.txz https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v8.1.3-2/jellyfin-ffmpeg_8.1.3-2_portable_linux64-gpl.tar.xz; \

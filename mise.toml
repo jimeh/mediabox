@@ -65,6 +65,15 @@ description = "Run the Go tests, and fail if the built files are missing"
 env = { CGO_ENABLED = "1", MEDIABOX_REQUIRE_BUILT = "1" }
 run = "go test -race -shuffle=on ./..."
 
+# Both run in containers without a network, see scripts/test-media.sh.
+[tasks."test:media"]
+description = "Test with generated media files, and with changed ones for $MEDIABOX_CHANGE_TIME. Docker"
+run = "bash scripts/test-media.sh"
+
+[tasks."test:public"]
+description = "Test with media files that others published. Docker"
+run = "bash scripts/test-media.sh public"
+
 # One after the other, because Go fuzzes one target at a time.
 [tasks.fuzz]
 description = "Look for output of the native program that breaks the Go code, for a minute"
@@ -89,5 +98,7 @@ run = [
   { task = "lint:c" },
   { task = "check:sums" },
   { task = "test:built" },
+  { task = "test:media" },
+  { task = "test:public" },
   { task = "fuzz" },
 ]

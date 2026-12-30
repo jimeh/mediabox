@@ -1,0 +1,76 @@
+{
+  "Format": "mpegts",
+  "Start": "1.473400",
+  "Duration": "20.030011",
+  "DurationFrom": "tail",
+  "Streams": [
+    {
+      "Kind": "video",
+      "Codec": "h264",
+      "Profile": "High",
+      "Level": 30,
+      "TimeBase": "1/90000",
+      "Start": "0.010022",
+      "Duration": "20.019989",
+      "End": "20.030011",
+      "Video": {
+        "Width": 640,
+        "Height": 360,
+        "SampleAspectRatio": "1/1",
+        "FrameRate": "24000/1001",
+        "PixelFormat": "yuv420p",
+        "Depth": 8,
+        "FieldOrder": "progressive",
+        "KeyFrame": true
+      }
+    },
+    {
+      "Kind": "audio",
+      "Codec": "mp2",
+      "TimeBase": "1/90000",
+      "Start": "0.000000",
+      "Duration": "19.992000",
+      "End": "19.992000",
+      "BitRate": 384000,
+      "Audio": {
+        "SampleRate": 48000,
+        "Channels": 2,
+        "Layout": "stereo"
+      }
+    },
+    {
+      "Kind": "video",
+      "Codec": "h264",
+      "Profile": "High",
+      "Level": 21,
+      "TimeBase": "1/90000",
+      "Start": "3600.010022",
+      "Duration": "20.000000",
+      "End": "3620.010022",
+      "Video": {
+        "Width": 480,
+        "Height": 270,
+        "SampleAspectRatio": "1/1",
+        "FrameRate": "25/1",
+        "PixelFormat": "yuv420p",
+        "Depth": 8,
+        "FieldOrder": "progressive",
+        "KeyFrame": true
+      }
+    },
+    {
+      "Kind": "audio",
+      "Codec": "mp2",
+      "TimeBase": "1/90000",
+      "Start": "3600.000000",
+      "Duration": "19.992000",
+      "End": "3619.992000",
+      "BitRate": 384000,
+      "Audio": {
+        "SampleRate": 48000,
+        "Channels": 2,
+        "Layout": "stereo"
+      }
+    }
+  ]
+}
