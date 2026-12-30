@@ -194,17 +194,24 @@ changed later:
 
 1. If `SHA256SUMS` has changed on `main`,
    [release the built files](#release-the-built-files) and wait until that is done.
-2. Merge the pull request of release-please, which has the next version and its
-   changelog. This makes the tag and the release.
+2. Run the workflow "release-please" again if it failed before, and check that its pull
+   request lists all changes.
+3. Merge that pull request, which has the next version and its changelog. This makes the
+   tag and the release.
 
 The workflow "release-please" runs after every push to `main`. It first checks that
-the built files of that commit are released. If they are not, it fails, and neither
-updates its pull request nor makes a version. Release the built files, and then run
-the failed workflow again.
+the built files are released, for that commit and for a version that it is about to
+make. If they are not, it fails, and neither updates its pull request nor makes a
+version. So it fails after each change of `SHA256SUMS` until step 2.
 
-The version comes from the titles of the commits. Before `v1.0.0`, `fix:` raises the
-last number, and `feat:` and breaking changes the one in the middle. Other types, such
-as `docs:` or `chore:`, do not lead to a new version.
+If its pull request was merged too early, release the built files and run the workflow
+again. Once `SHA256SUMS` has changed again on `main`, the files of that merge cannot be
+released any more. Then remove the label `autorelease: pending` from the merged pull
+request, which skips that version.
+
+The version comes from the titles of the commits. Before `v1.0.0`, `fix:`, `perf:` and
+`revert:` raise the last number, and `feat:` and breaking changes the one in the middle.
+Other types, such as `docs:` or `chore:`, do not lead to a new version.
 
 release-please ignores the releases of the built files, because their tags are not
 versions. They are also never the latest release.
@@ -247,8 +254,8 @@ For both, first change the build in a checkout of mediabox:
 - `build/configure-ffmpeg.sh` has the parts of FFmpeg that are built, such as the
   formats and codecs.
 
-If you distribute the result, offer the source of your FFmpeg. The archive in the
-release of mediabox is not the one that you used.
+If you distribute the result, offer the source of your FFmpeg and your changes to the
+build. The release of mediabox only has the original ones.
 
 #### With `Config.Program`
 

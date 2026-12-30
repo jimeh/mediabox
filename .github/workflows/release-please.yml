@@ -8,35 +8,34 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 permissions: {}
 
 jobs:
-  # A version is never changed, and "go generate" of a project fails if it has no
-  # built files. So they have to be released before it.
-  built-files:
+  release-please:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: scripts/release-files.sh check-released
-
-  release-please:
-    needs: built-files
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+      pull-requests: read
     # Has the key of the app, and only gives it to jobs on main.
     environment:
       name: release-please
       deployment: false
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A run that is started again can make a version of a newer commit.
+          fetch-depth: 0
+      # A version is never changed, and "go generate" of a project fails if it has no
+      # built files. So they have to be released before it.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-files.sh check-released
       # The checks do not run for a pull request that the token of the workflow made.
       - id: app-token
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0

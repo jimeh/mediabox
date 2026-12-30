@@ -5,14 +5,15 @@
 #
 #   scripts/release-files.sh check-new          only fails if the release exists, or its
 #                                               tag at another commit
-#   scripts/release-files.sh check-released     only fails if the release is not there for
-#                                               cmd/fetch, and needs no gh
+#   scripts/release-files.sh check-released     only fails if the release is not there, also
+#                                               for a version that is about to be made
 #   scripts/release-files.sh prepare <folder>   puts all files of the release into a new
 #                                               or empty folder, and needs no gh
 #   scripts/release-files.sh publish <folder>   makes the tag and the release with them
 #
 # Only the workflow "Release built files" publishes. It attests the files between the last
-# two steps. For check-new and publish, GH_TOKEN has to be a token that can read or write.
+# two steps. All but prepare need gh, and GH_TOKEN has to be a token that can read, or
+# write for publish.
 set -euo pipefail
 
 mode=${1:-}
@@ -68,14 +69,22 @@ check_new() {
   fi
 }
 
-# Looks where cmd/fetch does, and without a token, so a draft does not count. A release
-# is only published with all of its files, so one of them is enough.
+# Looks where cmd/fetch does, for this commit and for each one that release-please would
+# make a version of next. Those are the merges of its pull requests with this label, and
+# can be older or newer than this one. A release is only published with all of its files,
+# so one of them is enough.
 check_released() {
-  local address=https://github.com/$GH_REPO/releases/download/$tag/SHA256SUMS
-  if ! curl -fsSL --retry 2 "$address" | cmp - "$sums"; then
-    echo "The built files of this commit are not released as $tag. Start the workflow \"Release built files\" first." >&2
-    return 1
-  fi
+  local versions version name
+  versions=$(gh pr list --state merged --label "autorelease: pending" --json mergeCommit --jq '.[].mergeCommit.oid')
+  for version in "$commit" $versions; do
+    name=built-$(git show "$version:$sums" | sha256sum | cut -c 1-16)
+    if ! curl -fsSL --retry 2 "https://github.com/$GH_REPO/releases/download/$name/SHA256SUMS" |
+      cmp - <(git show "$version:$sums"); then
+      echo "The built files of the commit $version are not released as $name. See docs/build.md, \"Release a version\"." >&2
+      return 1
+    fi
+    echo "The built files of the commit $version are released as $name."
+  done
 }
 
 # The release is for the commit, whose build scripts and lists have to be these.
@@ -169,10 +178,7 @@ case $mode in
     check_new
     echo "$tag is new"
     ;;
-  check-released)
-    check_released
-    echo "$tag is released"
-    ;;
+  check-released) check_released ;;
   prepare) prepare ;;
   publish) publish ;;
 esac
