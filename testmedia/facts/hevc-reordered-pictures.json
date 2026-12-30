@@ -1,0 +1,28 @@
+{
+  "Format": "matroska,webm",
+  "Start": "0.000000",
+  "Duration": "29.989000",
+  "DurationFrom": "container",
+  "Streams": [
+    {
+      "Kind": "video",
+      "Codec": "hevc",
+      "Profile": "Main 10",
+      "Level": 63,
+      "TimeBase": "1/1000",
+      "Start": "0.000000",
+      "End": "29.989000",
+      "Video": {
+        "Width": 640,
+        "Height": 360,
+        "SampleAspectRatio": "1/1",
+        "FrameRate": "24000/1001",
+        "PixelFormat": "yuv420p10le",
+        "Depth": 10,
+        "FieldOrder": "progressive",
+        "Range": "tv",
+        "KeyFrame": true
+      }
+    }
+  ]
+}

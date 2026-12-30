@@ -1,0 +1,18 @@
+{
+  "Format": "mpegts",
+  "ReadToEnd": true,
+  "Streams": [
+    {
+      "Kind": "video",
+      "Codec": "h264",
+      "TimeBase": "1/90000",
+      "Video": {}
+    },
+    {
+      "Kind": "audio",
+      "Codec": "mp3",
+      "TimeBase": "1/90000",
+      "Audio": {}
+    }
+  ]
+}

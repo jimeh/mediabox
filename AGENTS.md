@@ -1,0 +1,87 @@
+# Agent instructions
+
+mediabox is a Go package that reads the technical facts of media files with
+FFmpeg, in isolation. FFmpeg is compiled to WebAssembly. It runs as a native
+program that is made from that module, or in wazero.
+
+## What must stay true
+
+- The media file, the module and all output of the native program are untrusted.
+  Check every length before you allocate, and every value before you use it.
+- The module only has the functions `read`, `record` and `warn` of `mediabox`. It
+  gets no file name, network, environment or clock.
+- A run always ends within its limits, also if the caller's storage function
+  never returns. Its reason is set once, in `run.end`.
+- Both runners send every request through `run`. A limit or a check that only one
+  of them has is a mistake.
+- An error text and a `Report` have nothing from the file, no path and no text of
+  the storage. Titles and tags are only in `Tags`. `docs/design.md` has the one
+  exception, a module that was taken over.
+- When the same file can give other facts than before, raise `factsVersion`.
+
+## Where things are
+
+| Path                | Content                                                             |
+| ------------------- | ------------------------------------------------------------------- |
+| `*.go`              | The API, limits, the run that both runners share, checks of records |
+| `internal/wire`     | The frames between the package and the native program               |
+| `internal/native`   | Unpacks and starts the native program                               |
+| `internal/embedded` | The checksums of the built files, which are in its folder `files`   |
+| `cmd/fetch`         | Gets the built files from the release, for projects that use them   |
+| `internal/testbed`  | Only for tests: small modules, and a native program that is faked   |
+| `testmedia/`        | Media files, and the tests that read them                           |
+| `module/`, `host/`  | The module and the native program in C                              |
+| `build/`            | Builds both in a container                                          |
+
+## Commands
+
+[Mise](https://mise.jdx.dev) installs the pinned tools and runs every task. Run
+`mise run setup` first, and `mise run verify` before you finish.
+
+| Task             | What it does                                                           |
+| ---------------- | ---------------------------------------------------------------------- |
+| `setup`          | Installs the pinned tools                                              |
+| `build`          | Builds the module and the programs, and writes their checksums. Docker |
+| `check`          | Runs every check that needs neither Docker nor the built files         |
+| `check:sums`     | Checks that the built files have the committed checksums               |
+| `test`           | Runs the Go tests, and skips those of files that are not built         |
+| `test:built`     | Runs the Go tests, and fails if the built files are missing            |
+| `test:consumer`  | Uses the built files from another module, as a project does            |
+| `test:media`     | Tests with generated media files, and with changed ones. Docker        |
+| `test:public`    | Tests with files that others published. Docker, downloads 45 files     |
+| `fuzz`           | Runs each fuzz test for 30 seconds                                     |
+| `lint`           | Runs the four linters below                                            |
+| `lint:go`        | Lints the Go code for all six platforms                                |
+| `lint:shell`     | Lints the shell scripts                                                |
+| `lint:workflows` | Checks the GitHub Actions workflows                                    |
+| `lint:c`         | Lints the C code. Docker                                               |
+| `format`         | Formats all Go files and shell scripts                                 |
+| `format:check`   | Checks the formatting                                                  |
+| `verify`         | Runs everything that CI runs on Linux. Docker                          |
+
+- The built files are not in Git, but assets of a release. Tests get them from
+  `testbed.BuiltFiles`, and callers of `New` from `cmd/fetch`.
+- The workflow "Release built files" makes the release after `SHA256SUMS` changed.
+  Never run `scripts/release-files.sh publish` yourself, and never change or delete a
+  release. `prepare <folder>` of that script is safe.
+- `test` needs a C compiler for the race detector.
+- An input that `fuzz` finds is written to `testdata/fuzz`. Commit it with the fix.
+
+## Go code
+
+- **Opening files and starting processes** is forbidden in every package without
+  an exception, also in tests. Only `internal/native` may, and for tests
+  `internal/testbed` and `testmedia`. `cmd/fetch` may open files and is the only one
+  that may use the network. The exceptions are in `.golangci.yml`. Never
+  use a `nolint` comment for it, which `lint:go` rejects. The linter knows these
+  functions by name, so add any that are missing.
+- **Tests that depend on time** use `testing/synctest`, with a native program that
+  runs on a goroutine. Real processes and wazero cannot run inside it.
+- **Behaviour of the module** in a test is a `testbed.Script`. The small module
+  and the fake native program both understand it. After a change of a `.wat` file,
+  run `scripts/wat.sh`, which needs the image of `build/toolchain.sh`.
+- **Media files** that others made are only opened in a container without a
+  network. `scripts/test-media.sh` does that, and passes flags to the test binary.
+  With `-update` it writes the facts to `testmedia/facts`. Check each change by
+  hand. What is known to be wrong is in `testmedia/faults.txt`.
+- **No Go file** may be in a folder with C files, because Go would compile those.

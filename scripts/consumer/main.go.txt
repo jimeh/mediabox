@@ -1,0 +1,36 @@
+// A program that uses mediabox like any other. test-consumer.sh builds and runs
+// it.
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/jimeh/mediabox"
+
+	"example.com/consumer/media"
+)
+
+func main() {
+	// A tenth of a second of silence.
+	const size = 4800 * 4
+	wave := []byte("RIFF\x24\x4b\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00\x80\xbb\x00\x00\x00\xee\x02\x00\x04\x00\x10\x00data\x00\x4b\x00\x00")
+	wave = append(wave, make([]byte, size)...)
+	for _, backend := range []mediabox.Backend{mediabox.Native, mediabox.Wazero} {
+		engine, err := mediabox.New(context.Background(), mediabox.Config{Files: media.Files, Backend: backend})
+		if err != nil {
+			log.Fatal(err)
+		}
+		source := mediabox.FromReaderAt(bytes.NewReader(wave), int64(len(wave)))
+		probe, _, err := engine.Probe(context.Background(), source, mediabox.ProbeOptions{})
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(engine.Backend(), engine.Version(), probe.Facts.Format, *probe.Facts.Duration)
+		if err := engine.Close(); err != nil {
+			log.Fatal(err)
+		}
+	}
+}

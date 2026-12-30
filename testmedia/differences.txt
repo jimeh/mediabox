@@ -1,0 +1,61 @@
+# Where mediabox says something else than ffprobe 9.1, and why that is right.
+# TestFFprobe fails for a difference that is not here, and for a line that is not
+# needed any more. Differences that many files have are in the function explained.
+#
+# file | fact | mediabox | ffprobe | reason
+
+# FFmpeg gives a stream the duration of its samples in the order of decoding. In the order of showing, the last picture ends 1 ms later, because the times of this file are whole milliseconds.
+fragments.mp4 | duration | 7204.742000 | 7204.741000 | the last packet ends at 7204.742
+fragments.mp4 | stream 0 duration | 7204.659000 | 7204.658000 | the first picture starts at 0.083 and the last one ends at 7204.742
+fragments-with-index.mp4 | duration | 7204.742000 | 7204.741000 | the last packet ends at 7204.742
+fragments-with-index.mp4 | stream 0 duration | 7204.659000 | 7204.658000 | the first picture starts at 0.083 and the last one ends at 7204.742
+
+# ffprobe stops looking for the start of the picture after 5 s of sound, and then takes the start of the file for it. With "-analyzeduration 10M" it finds 7.007, 60.018292 and 67.025292.
+fragments-start-late.mp4 | duration | 67.025292 | 60.021333 | the last picture ends at 67.025
+fragments-start-late.mp4 | bit rate | 339290 | 378882 | follows from the duration
+fragments-start-late.mp4 | stream 0 start | 7.007000 | 0.000000 | the time of the first picture
+fragments-start-late.mp4 | stream 0 duration | 60.018292 | 60.021333 | follows from the start
+fragments-start-late.mp4 | stream 0 profile | High | | from the first picture, which mediabox reads on for
+fragments-start-late.mp4 | stream 0 level | 12 | | as the profile
+fragments-start-late.mp4 | stream 1 duration | 60.000000 | 60.021333 | the edit list leaves out the 1,024 samples before the sound
+
+# No fragment says its time. FFmpeg counts from 0 then, which is right for this file, but not for one whose start was cut off.
+fragments-without-times.mp4 | duration | | 4.000000 | no time is in the file
+fragments-without-times.mp4 | bit rate | | 770936 | follows from the duration
+fragments-without-times.mp4 | stream 0 bit rate | | 768000 | as for every file with fragments
+fragments-without-times.mp4 | stream 0 end | | 4.000000 | no time is in the file
+
+light-level-too-high.mkv | stream 0 light | 0 400 | 1000 400 | the header has a light level of more than 2^31, which is left out. ffprobe takes both from the first picture
+
+mp4-hidden-start.mp4 | stream 0 end | 26.488000 | 26.484792 | the edit list ends 3 ms after the last picture
+m2ts-sound-starts-late.m2ts | stream 2 end | | 20.010667 | FFmpeg only measures the end of streams that it saw at the start of the file, and ffprobe has read all packets for this comparison
+large-segment.mkv | stream 0 end | | 15.015000 | the last key frame is 233 MB before the end, which is more than the limit
+large-segment.mkv | stream 1 end | | 15.018000 | the last key frame is 233 MB before the end, which is more than the limit
+
+# FFmpeg counts from a picture that comes after the start of the edit list and not from that start, so all its packets are too early (mov_fix_index in mov.c).
+mp4_iibbibb_editlist_videoonly.mp4 | stream 0 end | 12.500000 | 12.000000 | the edit list shows 2.5 s to 15 s, and the last picture ends at 15 s. FFmpeg gives the picture at 3 s the time 0
+mp4_sample_edit_list_no_sync_frame_before_edit.mp4 | stream 0 end | 2.772200 | 2.035000 | the edit list is 2.7722 s long, and the last picture stays until then. FFmpeg gives all pictures a time that is 0.349 s too early
+mp4_sample_edit_list.mp4 | stream 0 end | 2.548333 | 2.601667 | the edit list ends within the last picture
+mp4_sample_edit_list.mp4 | stream 2 end | 2.548333 | | the only packet is before the start of the edit list and lasts until its end
+mp4_sample_edit_list.mp4 | stream 3 end | 2.548333 | | the only packet is before the start of the edit list and lasts until its end
+mp4_sample_with_fake_auxiliary_tracks_interleaved_with_primary_video_tracks.mp4 | stream 0 duration | | 0.000000 | the header has the duration 0, which says nothing
+mp4_sample_with_fake_auxiliary_tracks_interleaved_with_primary_video_tracks.mp4 | stream 0 end | | 0.040000 | the header has the duration 0 for five pictures, and FFmpeg guesses 40 ms for each
+
+# The header of the container and the pictures disagree. The header counts, except for HDR.
+mp4_h265_with_metadata_track.mp4 | stream 2 matrix | smpte170m | bt470bg | from the header, as in ffprobe's list of streams
+mp4_h265_with_metadata_track.mp4 | stream 2 transfer | bt709 | smpte170m | from the header, as in ffprobe's list of streams
+
+# The module has no decoder for these.
+mp4_sample_vvc.mp4 | stream 0 pixel format | | yuv420p10le | VVC
+mp4_sample_vvc.mp4 | stream 0 depth | | 10 | VVC
+flac_bear_with_picture.flac | stream 1 pixel format | | rgb24 | the cover is a PNG
+flac_bear_with_picture.flac | stream 1 depth | | 8 | the cover is a PNG
+flac_bear_with_picture.flac | stream 1 pixel shape | | 1/1 | the cover is a PNG
+flac_bear_with_picture.flac | stream 1 range | | pc | the cover is a PNG
+flac_bear_with_picture.flac | stream 1 matrix | | gbr | the cover is a PNG
+
+# Only a Matroska file with a picture is read at its end.
+mkv_sample_with_dts.mkv | stream 0 end | | 0.469000 | only sound
+mkv_sample_with_dts_hd_ma.mkv | stream 0 end | | 1.002998 | only sound
+mkv_sample_with_dts_x.mkv | stream 0 end | | 1.002998 | only sound
+ts_sample_dts_hd_across_pes.ts | stream 0 end | | 0.000000 | two packets, and the length of none is known

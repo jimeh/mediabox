@@ -1,0 +1,190 @@
+name: CI
+
+on:
+  pull_request:
+    # The defaults, and when a draft becomes ready.
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    # Caches that are made here can be used by every pull request.
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+# Only an older run of the same pull request is cancelled. Runs for a draft are
+# apart, because one for a push can start after the one for "ready for review" and
+# would otherwise cancel it, and macOS and Windows with it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  MISE_LOCKED: "true"
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      # Something that the tests with real files depend on changed.
+      tests: ${{ steps.changes.outputs.tests }}
+      # Something that is in the built files changed.
+      module: ${{ steps.changes.outputs.module }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A pull request is checked out as a merge, whose first parent is the
+          # base branch. On main, that is the commit before.
+          fetch-depth: 2
+      - name: Decide what needs to run
+        id: changes
+        run: |
+          # An error counts as a change.
+          changed() {
+            if git diff --quiet HEAD^1 HEAD -- "$@"; then echo false; else echo true; fi
+          }
+          {
+            echo "tests=$(changed ':!docs' ':(exclude,glob)*.md' ':!LICENSE' ':!LICENSES' ':!NOTICE')"
+            echo "module=$(changed module host build internal/hostile internal/embedded)"
+          } | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum', 'mise.lock') }}
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.12
+      # Without a prefix in front of each line, so that GitHub sees warnings, and
+      # without stopping at the first failure, so that one run shows them all.
+      - run: mise run --output interleave --continue-on-error check
+      - run: mise run test
+
+  # Builds the module and the programs from their source, compares them with the
+  # checksums in the repository, and tests them with media files. The files are
+  # only built again if something changed that is in them.
+  module:
+    needs: go
+    if: github.event_name != 'pull_request' && github.event_name != 'push' || needs.go.outputs.tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # A draft only needs the program for this system.
+      TARGETS: ${{ github.event.pull_request.draft && 'linux_amd64' || 'all' }}
+      MEDIABOX_REQUIRE_BUILT: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: built
+        with:
+          path: |
+            internal/embedded/files
+            internal/hostile/files
+          key: built-${{ env.TARGETS }}-${{ hashFiles('module/**', 'host/**', 'build/**', 'internal/hostile/hostile.c', '.clang-*') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-module-${{ hashFiles('go.sum', 'mise.lock') }}
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.12
+          install_args: go
+      - uses: ./.github/actions/image # zizmor: ignore[self-repository] actionlint does not know the newer form
+        with:
+          name: mediabox-toolchain
+          key: ${{ hashFiles('build/toolchain.Dockerfile', 'build/sources.txt') }}
+          build: build/toolchain.sh
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: if [[ $TARGETS = all ]]; then build/build.sh; else build/build.sh "$TARGETS"; fi
+      # Uses the headers that the build makes. Everything that it looks at is also
+      # in the key of the cache.
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: mise run --skip-tools lint:c
+      - run: if [[ $TARGETS = all ]]; then build/sums.sh --check; else build/sums.sh --check "$TARGETS"; fi
+      - uses: ./.github/actions/image # zizmor: ignore[self-repository] actionlint does not know the newer form
+        with:
+          name: mediabox-testmedia
+          key: ${{ hashFiles('testmedia/Dockerfile') }}
+          build: scripts/image.sh mediabox-testmedia testmedia/Dockerfile
+      - uses: ./.github/actions/image # zizmor: ignore[self-repository] actionlint does not know the newer form
+        with:
+          name: mediabox-ffprobe
+          key: ${{ hashFiles('testmedia/ffprobe.Dockerfile') }}
+          build: scripts/image.sh mediabox-ffprobe testmedia/ffprobe.Dockerfile
+      - run: mise run --skip-tools test:built
+      - run: if [[ $TARGETS = all ]]; then scripts/test-consumer.sh; else scripts/test-consumer.sh "$TARGETS"; fi
+      - run: mise run --skip-tools test:media
+      # For the platforms without Docker.
+      - if: env.TARGETS == 'all'
+        run: |
+          mkdir .build/media/small
+          grep -v '^#' testmedia/small.txt | sed 's|^|.build/media/files/|' | xargs cp -t .build/media/small
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TARGETS == 'all'
+        with:
+          name: built
+          path: |
+            internal/embedded/files
+            internal/hostile/files
+            .build/media/small
+          include-hidden-files: true
+          retention-days: 1
+      # Only files whose license is known. A file that is not in the list any more
+      # stays in the cache until the list changes again, and is not used.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request' || needs.go.outputs.module == 'true'
+        with:
+          path: .build/media/public
+          key: public-${{ hashFiles('testmedia/public.txt') }}
+          restore-keys: public-
+      - if: github.event_name != 'pull_request' || needs.go.outputs.module == 'true'
+        run: mise run --skip-tools test:public
+      - run: mise run --skip-tools fuzz
+
+  # Only when a pull request is ready, or by hand, so that a draft gets its result
+  # sooner.
+  platforms:
+    needs: [go, module]
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+      !github.event.pull_request.draft &&
+      needs.go.outputs.tests == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      MEDIABOX_REQUIRE_BUILT: "1"
+      MEDIABOX_MEDIA: ${{ github.workspace }}/.build/media/small
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/Library/Caches/go-build
+            ~/AppData/Local/go-build
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum', 'mise.lock') }}
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.12
+          install_args: go
+      - run: mise run --skip-tools test:built

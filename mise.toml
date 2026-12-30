@@ -1,0 +1,109 @@
+[settings]
+lockfile = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64"]
+minimum_release_age = "7d"
+
+[tools]
+go = "1.27"
+golangci-lint = "2.16"
+actionlint = "1.7"
+zizmor = "1.33"
+shellcheck = "0.12"
+shfmt = "3.15"
+ruff = "0.17"
+
+[tasks.setup]
+description = "Install the pinned tools"
+run = "mise install"
+
+[tasks.format]
+description = "Format all Go files and shell scripts"
+run = ["golangci-lint fmt", "bash scripts/shell-files.sh shfmt -i 2 -ci -w"]
+
+[tasks."format:check"]
+description = "Check the formatting without changing files"
+run = ["golangci-lint fmt --diff", "bash scripts/shell-files.sh shfmt -i 2 -ci -d"]
+
+[tasks.lint]
+description = "Run every linter. Only lint:c needs Docker"
+depends = ["lint:go", "lint:shell", "lint:workflows", "lint:c"]
+
+[tasks."lint:go"]
+description = "Lint the Go code for all six platforms"
+run = "bash scripts/lint-go.sh"
+
+[tasks."lint:shell"]
+description = "Lint the shell scripts"
+run = "bash scripts/shell-files.sh shellcheck -x"
+
+[tasks."lint:workflows"]
+description = "Check the GitHub Actions workflows"
+# actionlint would also run these two if the machine happens to have them.
+run = '''
+if [ -d .github/workflows ]; then
+  actionlint -shellcheck= -pyflakes=
+  zizmor --offline .github
+fi
+'''
+
+[tasks."lint:c"]
+description = "Lint the C code, in the toolchain image. Needs a build before"
+run = "bash build/lint.sh"
+
+[tasks.check]
+description = "Run every check that needs neither Docker nor the built files"
+depends = ["lint:go", "lint:shell", "lint:workflows", "format:check"]
+
+# The race detector needs a C compiler.
+[tasks.test]
+description = "Run the Go tests with the race detector. Tests of files that are not built are skipped"
+env = { CGO_ENABLED = "1" }
+run = "go test -race -shuffle=on ./..."
+
+[tasks."test:built"]
+description = "Run the Go tests, and fail if the built files are missing"
+env = { CGO_ENABLED = "1", MEDIABOX_REQUIRE_BUILT = "1" }
+run = "go test -race -shuffle=on ./..."
+
+[tasks."test:consumer"]
+description = "Use the built files from another module. Needs those of all platforms"
+run = "bash scripts/test-consumer.sh"
+
+# Both run in containers without a network, see scripts/test-media.sh.
+[tasks."test:media"]
+description = "Test with generated media files, and with changed ones for $MEDIABOX_CHANGE_TIME. Docker"
+run = "bash scripts/test-media.sh"
+
+[tasks."test:public"]
+description = "Test with media files that others published. Docker"
+run = "bash scripts/test-media.sh public"
+
+# One after the other, because Go fuzzes one target at a time.
+[tasks.fuzz]
+description = "Look for output of the native program that breaks the Go code, for a minute"
+run = [
+  "go test -run='^$' -fuzz='^FuzzProgram$' -fuzztime=30s .",
+  "go test -run='^$' -fuzz='^FuzzRecords$' -fuzztime=30s .",
+]
+
+[tasks.build]
+description = "Build the module and all native programs, and write their checksums"
+run = ["bash build/build.sh", "bash build/sums.sh"]
+
+[tasks."check:sums"]
+description = "Check that the built files have the committed checksums"
+run = "bash build/sums.sh --check"
+
+[tasks.verify]
+description = "Run everything that CI runs on Linux"
+run = [
+  { task = "check" },
+  "bash build/build.sh",
+  { task = "lint:c" },
+  { task = "check:sums" },
+  { task = "test:built" },
+  { task = "test:consumer" },
+  { task = "test:media" },
+  { task = "test:public" },
+  { task = "fuzz" },
+]

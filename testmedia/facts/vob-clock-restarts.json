@@ -1,0 +1,43 @@
+{
+  "Format": "mpeg",
+  "Start": "0.528033",
+  "Duration": "16.021334",
+  "DurationFrom": "tail",
+  "Streams": [
+    {
+      "Kind": "video",
+      "Codec": "mpeg2video",
+      "Profile": "Main",
+      "Level": 8,
+      "TimeBase": "1/90000",
+      "Start": "0.005334",
+      "Duration": "16.016000",
+      "End": "16.021334",
+      "Video": {
+        "Width": 720,
+        "Height": 480,
+        "SampleAspectRatio": "1/1",
+        "FrameRate": "30000/1001",
+        "PixelFormat": "yuv420p",
+        "Depth": 8,
+        "FieldOrder": "progressive",
+        "Range": "tv",
+        "KeyFrame": true
+      }
+    },
+    {
+      "Kind": "audio",
+      "Codec": "ac3",
+      "TimeBase": "1/90000",
+      "Start": "0.000000",
+      "Duration": "16.000000",
+      "End": "16.000000",
+      "BitRate": 192000,
+      "Audio": {
+        "SampleRate": 48000,
+        "Channels": 2,
+        "Layout": "stereo"
+      }
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "Format": "mov,mp4,m4a,3gp,3g2,mj2",
+  "Start": "0.000000",
+  "Duration": "4.087417",
+  "DurationFrom": "tail",
+  "Streams": [
+    {
+      "Kind": "video",
+      "Codec": "h264",
+      "Profile": "High",
+      "Level": 12,
+      "TimeBase": "1/24000",
+      "Start": "0.083417",
+      "Duration": "4.004000",
+      "End": "4.087417",
+      "Dispositions": [
+        "default"
+      ],
+      "Video": {
+        "Width": 320,
+        "Height": 180,
+        "SampleAspectRatio": "1/1",
+        "FrameRate": "24000/1001",
+        "PixelFormat": "yuv420p",
+        "Depth": 8,
+        "FieldOrder": "progressive",
+        "Rotation": 90,
+        "KeyFrame": true
+      }
+    },
+    {
+      "Kind": "audio",
+      "Codec": "aac",
+      "Profile": "LC",
+      "TimeBase": "1/48000",
+      "Start": "0.000000",
+      "Duration": "4.083417",
+      "End": "4.083417",
+      "Dispositions": [
+        "default"
+      ],
+      "Language": "deu",
+      "Audio": {
+        "SampleRate": 48000,
+        "Channels": 2,
+        "Layout": "stereo"
+      }
+    }
+  ]
+}

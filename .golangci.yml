@@ -1,0 +1,96 @@
+version: "2"
+
+linters:
+  enable:
+    - exhaustive
+    - forbidigo
+    - nolintlint
+  settings:
+    errcheck:
+      check-type-assertions: true
+    exhaustive:
+      default-signifies-exhaustive: false
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    # Only listed packages may open files or start processes. The names are
+    # matched as "package.Function" or "package.Type.Method". This list needs a
+    # new entry when the standard library gets another such function.
+    forbidigo:
+      analyze-types: true
+      exclude-godoc-examples: false
+      forbid:
+        - pkg: ^os$
+          pattern: ^os\.(Chdir|Chmod|Chown|Chtimes|CopyFS|Create|CreateTemp|DirFS|Lchown|Link|Lstat|Mkdir|MkdirAll|MkdirTemp|NewFile|Open|OpenFile|OpenInRoot|OpenRoot|ReadDir|ReadFile|Readlink|Remove|RemoveAll|Rename|Root|Root\..+|Stat|Symlink|Truncate|WriteFile)$
+          msg: &files Only packages with an exception in .golangci.yml may open files.
+        - pkg: ^os$
+          pattern: ^os\.(FindProcess|StartProcess)$
+          msg: &processes Only packages with an exception in .golangci.yml may start processes.
+        - pkg: ^os/exec$
+          pattern: .
+          msg: *processes
+        - pkg: ^(io/ioutil|plugin)$
+          pattern: .
+          msg: *files
+        # Matches the functions, but not constants such as SIGTERM.
+        - pkg: ^(syscall|golang\.org/x/sys/(unix|windows))$
+          pattern: "[A-Z][a-z]"
+          msg: Only packages with an exception in .golangci.yml may call the system directly.
+        - pkg: ^path/filepath$
+          pattern: ^filepath\.(EvalSymlinks|Glob|Walk|WalkDir)$
+          msg: *files
+        - pkg: ^net(/.+)?$
+          pattern: .
+          msg: Only packages with an exception in .golangci.yml may use the network.
+        - pkg: ^archive/zip$
+          pattern: ^zip\.OpenReader$
+          msg: *files
+        - pkg: ^debug/(buildinfo|elf|macho|pe|plan9obj)$
+          pattern: ^\w+\.(Open|OpenFat|ReadFile)$
+          msg: *files
+        - pkg: ^testing$
+          pattern: \.Chdir$
+          msg: *files
+        # These give a module more than the three functions of mediabox, or keep
+        # files.
+        - pkg: ^github\.com/tetratelabs/wazero$
+          pattern: \.(NewCompilationCacheWithDir|NewFSConfig|NewRuntimeConfig|NewRuntimeConfigInterpreter|WithEnv|WithFSConfig|WithFS|WithStdin)$
+          msg: The module gets nothing but the functions of mediabox, and is never interpreted.
+        - pkg: ^github\.com/tetratelabs/wazero/imports/.+$
+          pattern: .
+          msg: The module gets nothing but the functions of mediabox.
+  exclusions:
+    # A "Code generated" header would otherwise turn off every linter.
+    generated: disable
+    # An exception covers one package, so its path matches the files of that
+    # directory only.
+    rules:
+      # Unpacks and starts the native program. Its tests also start processes that
+      # are killed.
+      - path: ^internal/native/[^/]+\.go$
+        linters: [forbidigo]
+      # Only for tests. Plays the native program, and reads the built files.
+      - path: ^internal/testbed/[^/]+\.go$
+        linters: [forbidigo]
+      # Downloads the built files and writes them into another package. It must not
+      # start processes, so only these two messages are turned off.
+      - path: ^cmd/fetch/[^/]+\.go$
+        linters: [forbidigo]
+        text: may (open files|use the network)\.
+      # Only tests. Read media files, and start ffprobe and strace in a container.
+      - path: ^testmedia/[^/]+_test\.go$
+        linters: [forbidigo]
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/jimeh/mediabox
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false

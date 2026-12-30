@@ -1,0 +1,48 @@
+{
+  "Format": "mpegts",
+  "Start": "1.400000",
+  "Duration": "20.025322",
+  "DurationFrom": "tail",
+  "Streams": [
+    {
+      "Kind": "video",
+      "Codec": "h264",
+      "Profile": "Constrained Baseline",
+      "Level": 30,
+      "TimeBase": "1/90000",
+      "Start": "0.005333",
+      "Duration": "20.019989",
+      "End": "20.025322",
+      "Video": {
+        "Width": 640,
+        "Height": 360,
+        "SampleAspectRatio": "1/1",
+        "FrameRate": "24000/1001",
+        "PixelFormat": "yuv420p",
+        "Depth": 8,
+        "FieldOrder": "progressive",
+        "KeyFrame": true
+      }
+    },
+    {
+      "Kind": "audio",
+      "Codec": "ac3",
+      "TimeBase": "1/90000",
+      "Start": "0.000000",
+      "Duration": "20.000000",
+      "End": "20.000000",
+      "BitRate": 192000,
+      "Audio": {
+        "SampleRate": 48000,
+        "Channels": 2,
+        "Layout": "stereo"
+      }
+    },
+    {
+      "Kind": "audio",
+      "Codec": "dts",
+      "TimeBase": "1/90000",
+      "Audio": {}
+    }
+  ]
+}

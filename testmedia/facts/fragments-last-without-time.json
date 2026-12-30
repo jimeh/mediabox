@@ -1,0 +1,25 @@
+{
+  "Format": "mov,mp4,m4a,3gp,3g2,mj2",
+  "Start": "0.000000",
+  "Duration": "4.000000",
+  "DurationFrom": "tail",
+  "Streams": [
+    {
+      "Kind": "audio",
+      "Codec": "pcm_s16le",
+      "TimeBase": "1/48000",
+      "Start": "0.000000",
+      "Duration": "4.000000",
+      "End": "4.000000",
+      "Dispositions": [
+        "default"
+      ],
+      "Audio": {
+        "SampleRate": 48000,
+        "Channels": 1,
+        "Layout": "1 channels",
+        "Depth": 16
+      }
+    }
+  ]
+}

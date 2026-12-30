@@ -1,0 +1,141 @@
+# Test files
+
+These are recipes for media files, and the tests that read them. Most files are
+small, and each has one property that programs often handle wrongly. Real files have
+these properties too.
+
+The files themselves are not in Git. `make.sh` generates them, and `public.sh`
+downloads files that others published:
+
+```sh
+testmedia/make.sh /some/folder              # the ordinary ones, 400 MB in all
+testmedia/make.sh /some/folder long         # long files and files with fragments
+testmedia/make.sh /some/folder hostile      # files that ask for much work or memory
+testmedia/make.sh /some/folder ts-encrypted # one of them
+testmedia/public.sh /some/other/folder      # files that others published
+```
+
+`make.sh` needs Docker, and makes the files in a container without a network. Both
+scripts check every download against its SHA-256.
+
+These files make up the recipes:
+
+- `make.py` has one function for each file, with the name of the file.
+- `hostile.py` has the functions for the hostile files.
+- `containers.py` reads and writes Matroska, MP4, MPEG transport streams, AVI and
+  Ogg, as far as the recipes need it. It makes the changes that no program would write
+  on purpose.
+- `Dockerfile` has the programs that make the files. They include GPL parts, and
+  nothing of them gets into mediabox.
+- `ffprobe.Dockerfile` builds the `ffprobe` that the facts are compared with.
+
+The packages from Debian have no fixed version, so files that are made at
+another time may differ in their bytes. The recipes check the property of a file
+where a new version of an encoder could lose it.
+
+## Tests
+
+`mise run test:media` tests with the generated files, and `mise run test:public`
+with those that others published and that state a license. Both run
+`scripts/test-media.sh`, which makes or downloads missing files, and only opens
+them in containers without a network.
+
+- `facts/` has the facts of each generated file. They were checked by hand.
+- `faults.txt` lists the recorded facts that are wrong, with the right ones.
+- `differences.txt` lists where mediabox says something else than `ffprobe`, and
+  why.
+- `small.txt` names the files that are small enough for macOS and Windows. The
+  tests also run with a folder that has only these, given in `MEDIABOX_MEDIA`.
+
+To add a recipe, write its function and run `scripts/test-media.sh -update`, which
+writes its file in `facts/`. Check those facts by hand before you commit them.
+
+## Licenses
+
+The files that `make.sh` makes contain only generated pictures and sound. One of
+them needs a download, which is under the Apache License 2.0.
+
+The licenses of the public files are in `public.txt`. Twelve files there state no
+license. `public.sh` leaves them out unless you ask for them with
+`--without-license`. **Never commit, cache or publish them, or files made from
+them.**
+
+## What the files show
+
+### Facts
+
+| File | What is special | What a program should do |
+| --- | --- | --- |
+| `hlg-only-in-pictures.mkv` | HEVC in HLG. The header says BT.2020 with 10 bits, for old televisions, and only a message in each picture says HLG | Report `arib-std-b67` |
+| `hdr10-details-only-in-pictures.mkv` | HDR10 and HDR10+ whose brightness values are not in the header | Look into the first picture |
+| `hevc-sets-only-in-pictures.mkv` | HEVC whose parameter sets are not in the header | Find size and format in the stream |
+| `frame-rate-not-stated.mkv` | The container does not state the frame rate | Report 24000/1001 and not the average of a few pictures |
+| `pictures-not-evenly-spaced.mkv` | Pictures are 40 to 400 ms apart | Not claim a regular rate |
+| `sound-goes-on.mkv` | 12 s of picture and 60 s of sound | Know both ends |
+| `mp4-hidden-start.mp4` | The first 1.5 s must not be shown. They are only there because decoding starts at a key frame | Not count them |
+| `mp4-turned.mp4` | A small MP4 with fragments, German sound and a picture that is turned by 90 degrees | Report the rotation |
+| `m2ts-sound-starts-late.m2ts` | The second sound track of a Blu-ray starts after 10 s | Know that there is a track |
+| `ts-two-programmes.ts` | A broadcast with two programmes, each with a clock of its own | List the tracks of both |
+| `ts-encrypted.ts` | An encrypted broadcast | Say after reading it that it has no size and no key frame |
+| `zlib-tracks.mkv` | Sound and subtitles are compressed with zlib | Unpack them |
+| `chapter-listed-late.mkv` | Chapters that are not in the order of their times | List all four |
+| `tags-damaged.mkv` | Tags that are not UTF-8, very long or too many | Repair, shorten and count them |
+| `tags-large.mkv` | 390 tags of 4 KiB with control characters, which take 9.6 MB as JSON | Leave some out, and still give the facts |
+| `light-level-too-high.mkv` | A maximum brightness of more than 2^31, which no picture can have | Leave it out, and keep the average |
+
+### Order and times
+
+| File | What is special |
+| --- | --- |
+| `hevc-reordered-pictures.mkv` | Many pictures that refer to later ones |
+| `h264-444-old-x264.mkv` | H.264 in 4:4:4 from x264 build 148. Its first picture says so in a note, and decoders need this to correct a fault of old versions |
+| `large-segment.mkv` | 233 MB with one key frame in 15 s |
+| `sound-stored-early.mkv`, `sound-stored-late.mkv`, `sound-stored-very-late.mkv`, `mp4-sound-stored-far-away.mp4` | The sound is stored 0.9 s before, 0.9 s after, 5 s after and up to 2 s away from its picture |
+| `m2ts-equal-decoding-times.m2ts` | Every third key frame has the decoding time of the picture before it, as where two clips were joined |
+| `vob-clock-restarts.vob`, `vob-clock-jumps.vob` | A DVD whose clock starts again after 8 s, and one whose clock jumps from 14 s to 100 s |
+| `vob-few-times.vob` | As on a DVD, only key frames have times |
+| `avi-xvid.avi`, `avi-xvid-packed.avi` | B-frames in AVI. The second one has two pictures in one chunk and then an empty one |
+| `ogm-ac3.ogm`, `ogm-vorbis.ogm` | OGM numbers its pictures in the order of decoding, and only the last one of a page |
+
+### Sound
+
+| File | What is special |
+| --- | --- |
+| `truehd-packet-without-time.mkv` | Two units of TrueHD share a block, so the second one has no time |
+| `dtshd-changes-its-form.mkv` | DTS-HD where some frames have only the lossy core, so the decoder changes between two formats and between 5.1 and 7.1 |
+| `dts-several-packets-in-a-block.mkv` | 8 packets of DTS in a block, which has only one time |
+| `flac-times-off.mkv` | Times that are rounded, up to 1 ms early or late |
+| `small-gap-in-sound.mkv` | The sound pauses for 15 ms at 10.5 s |
+| `sound-in-bursts.mkv`, `sound-with-breaks.mkv` | Signals that some encoders make much louder |
+
+### Long files
+
+| File | What is special |
+| --- | --- |
+| `fragments.mp4` | Two hours in 1,440 fragments without an index. Reading the head of each needs too many requests |
+| `fragments-with-index.mp4` | The same with an index at the end |
+| `fragments-index-stops-early.mp4` | An index that names only the first half of the fragments |
+| `fragments-sound-goes-on.mp4` | 20 s of picture and 120 s of sound, so the last fragments have no picture |
+| `fragments-start-late.mp4` | The picture starts after 7 s and ends at 67 s. `ffprobe` says 60 s |
+| `fragments-false-start.mp4` | The data of the last fragment contains bytes that look like the start of another one |
+| `fragments-cut-off.mp4` | The file ends in the middle of the last fragment |
+| `fragments-one-track-ends-early.mp4` | One of two sound tracks ends after 1 s, and more than 300 fragments with only the other one follow |
+| `fragments-last-without-time.mp4` | The last fragment does not say its time. It follows the one before |
+| `fragments-without-times.mp4` | No fragment says its time |
+| `fragments-after-many-boxes.mp4` | 100 empty boxes come before the header |
+| `sound-goes-on-long.mkv` | 12 s of picture and 8 minutes of sound with 640 kbit/s |
+
+### Hostile files
+
+These files claim more than they have, such as a header of 1 GB, four billion
+samples, or a block that unpacks to 512 MB. A program must end within its limits,
+with an error or a result. Some are sparse files with a hole of up to 1.2 GB, which
+takes no space on the disk.
+
+### Public files
+
+`public.txt` has their addresses. They come from the tests of
+[AndroidX Media](https://github.com/androidx/media) and from
+[Jellyfin](https://repo.jellyfin.org/test-videos/), and those without a license
+from [FFmpeg's samples](https://samples.ffmpeg.org/). They have edit lists,
+HDR10, HDR10+, HLG and Dolby Vision, the kinds of DTS, and damaged files.

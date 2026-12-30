@@ -1,0 +1,39 @@
+{
+  "Format": "ogg",
+  "Start": "0.000000",
+  "Duration": "30.016000",
+  "DurationFrom": "container",
+  "Streams": [
+    {
+      "Kind": "video",
+      "Codec": "mpeg4",
+      "Profile": "Advanced Simple Profile",
+      "Level": 1,
+      "TimeBase": "417083/10000000",
+      "Start": "0.000000",
+      "Duration": "29.946559",
+      "Video": {
+        "Width": 640,
+        "Height": 360,
+        "SampleAspectRatio": "1/1",
+        "FrameRate": "24000/1001",
+        "PixelFormat": "yuv420p",
+        "Depth": 8,
+        "KeyFrame": true
+      }
+    },
+    {
+      "Kind": "audio",
+      "Codec": "ac3",
+      "TimeBase": "1/48000",
+      "Start": "0.000000",
+      "Duration": "30.016000",
+      "BitRate": 192000,
+      "Audio": {
+        "SampleRate": 48000,
+        "Channels": 2,
+        "Layout": "stereo"
+      }
+    }
+  ]
+}

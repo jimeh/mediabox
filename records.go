@@ -1,0 +1,521 @@
+package mediabox
+
+import (
+	"encoding/binary"
+	"encoding/json/v2"
+	"errors"
+	"math"
+	"regexp"
+	"slices"
+	"time"
+
+	"github.com/jimeh/mediabox/internal/wire"
+)
+
+var (
+	technical = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._,:+()/-]{0,95}$`)
+	language  = regexp.MustCompile(`^[A-Za-z0-9-]{1,16}$`)
+)
+
+// These errors end up in the text of an *Error, so none has anything from the
+// record.
+var (
+	errKind    = errors.New("a record of the wrong kind for this job")
+	errOrder   = errors.New("a record in the wrong order")
+	errCount   = errors.New("too many records, or fewer than announced")
+	errContent = errors.New("a record with a value that is not allowed")
+)
+
+// records checks the records of a job and builds its result. What it has built is
+// valid after every record, but only complete after complete.
+type records struct {
+	job      wire.Job
+	started  bool // there was a file record
+	streams  int  // as announced
+	chapters int
+	origin   int64 // the start of the file in microseconds
+	facts    Facts
+	tags     *Tags // nil if nobody asked for them
+	tagCount int
+	packets  Packets
+}
+
+func newRecords(job wire.Job, tags bool) *records {
+	r := &records{job: job}
+	if tags {
+		r.tags = &Tags{}
+	}
+	return r
+}
+
+// add takes the next record.
+func (r *records) add(kind wire.RecordKind, data []byte) error {
+	job := wire.JobProbe
+	if kind == wire.RecordTimeBase || kind == wire.RecordPackets {
+		job = wire.JobPackets
+	}
+	if r.job != job {
+		return errKind
+	}
+	if job == wire.JobProbe && r.started == (kind == wire.RecordFile) {
+		return errOrder
+	}
+	switch kind {
+	case wire.RecordFile:
+		return r.addFile(data)
+	case wire.RecordStream:
+		return r.addStream(data)
+	case wire.RecordChapter:
+		return r.addChapter(data)
+	case wire.RecordFileTags, wire.RecordStreamTags, wire.RecordChapterTags:
+		return r.addTags(kind, data)
+	case wire.RecordTimeBase:
+		return r.addTimeBase(data)
+	case wire.RecordPackets:
+		return r.addPackets(data)
+	}
+	return errKind
+}
+
+// complete says if the module may end here.
+func (r *records) complete() error {
+	if r.job != wire.JobProbe {
+		return nil
+	}
+	if !r.started {
+		return errOrder
+	}
+	if len(r.facts.Streams) != r.streams || len(r.facts.Chapters) != r.chapters {
+		return errCount
+	}
+	return nil
+}
+
+// decode reads an object of JSON. It refuses unknown and repeated names and text
+// that is not UTF-8.
+func decode(data []byte, to any) error {
+	if json.Unmarshal(data, to, json.RejectUnknownMembers(true)) != nil {
+		return errContent
+	}
+	return nil
+}
+
+type fileRecord struct {
+	Format       string         `json:"format"`
+	Start        *int64         `json:"start_us"`
+	Duration     *int64         `json:"duration_us"`
+	DurationFrom DurationSource `json:"duration_from"`
+	BitRate      int64          `json:"bit_rate"`
+	ReadToEnd    bool           `json:"read_to_end"`
+	Streams      int            `json:"streams"`
+	Chapters     int            `json:"chapters"`
+}
+
+func (r *records) addFile(data []byte) error {
+	var f fileRecord
+	if err := decode(data, &f); err != nil {
+		return err
+	}
+	switch f.DurationFrom {
+	case "", DurationFromContainer, DurationFromIndex, DurationFromTail, DurationFromEstimate:
+	default:
+		return errContent
+	}
+	if !technical.MatchString(f.Format) || min(f.BitRate, int64(f.Streams), int64(f.Chapters)) < 0 {
+		return errContent
+	}
+	if f.Streams > wire.MaxStreams || f.Chapters > wire.MaxChapters {
+		return errCount
+	}
+	r.started, r.streams, r.chapters = true, f.Streams, f.Chapters
+	r.facts = Facts{
+		Format:       f.Format,
+		Start:        moment(f.Start, 0),
+		Duration:     length(f.Duration),
+		DurationFrom: f.DurationFrom,
+		BitRate:      f.BitRate,
+		ReadToEnd:    f.ReadToEnd,
+	}
+	if r.facts.Start != nil {
+		r.origin = *f.Start
+	}
+	return nil
+}
+
+// moment turns microseconds into a time after origin. A damaged file can have a
+// time that no Duration can hold, and that is unknown then.
+func moment(us *int64, origin int64) *time.Duration {
+	const most = math.MaxInt64 / int64(time.Microsecond) / 2
+	if us == nil || *us < -most || *us > most {
+		return nil
+	}
+	d := time.Duration(*us-origin) * time.Microsecond
+	return &d
+}
+
+// length is a moment that cannot be negative.
+func length(us *int64) *time.Duration {
+	if us != nil && *us < 0 {
+		return nil
+	}
+	return moment(us, 0)
+}
+
+// rational is a pair of numbers. Its Den is 0 if it was left out.
+type rational [2]int32
+
+func (q *rational) value() Rational {
+	if q == nil {
+		return Rational{}
+	}
+	return Rational{Num: q[0], Den: q[1]}
+}
+
+func (q *rational) valid() bool { return q == nil || q[0] >= 0 && q[1] > 0 }
+
+// positive returns a value for which zero means unknown.
+func (q *rational) positive() Rational {
+	if q == nil || q[0] == 0 {
+		return Rational{}
+	}
+	return q.value()
+}
+
+type streamRecord struct {
+	Index        *int         `json:"index"`
+	Kind         StreamKind   `json:"kind"`
+	Codec        string       `json:"codec"`
+	Profile      string       `json:"profile"`
+	Level        *int32       `json:"level"`
+	TimeBase     *rational    `json:"time_base"`
+	Start        *int64       `json:"start_us"`
+	Duration     *int64       `json:"duration_us"`
+	End          *int64       `json:"end_us"`
+	BitRate      int64        `json:"bit_rate"`
+	Dispositions []string     `json:"dispositions"`
+	Language     *string      `json:"language"`
+	Video        *videoRecord `json:"video"`
+	Audio        *audioRecord `json:"audio"`
+}
+
+type videoRecord struct {
+	Width       int32            `json:"width"`
+	Height      int32            `json:"height"`
+	SAR         *rational        `json:"sar"`
+	FrameRate   *rational        `json:"frame_rate"`
+	PixelFormat string           `json:"pixel_format"`
+	Depth       int32            `json:"depth"`
+	FieldOrder  string           `json:"field_order"`
+	Rotation    int32            `json:"rotation"`
+	Range       string           `json:"range"`
+	Primaries   string           `json:"primaries"`
+	Transfer    string           `json:"transfer"`
+	Matrix      string           `json:"matrix"`
+	Mastering   *masteringRecord `json:"mastering"`
+	Light       *lightRecord     `json:"light"`
+	HDR10Plus   bool             `json:"hdr10_plus"`
+	DolbyVision *dolbyRecord     `json:"dolby_vision"`
+	KeyFrame    bool             `json:"key_frame"`
+}
+
+type masteringRecord struct {
+	Primaries *[6]rational `json:"primaries"`
+	White     *[2]rational `json:"white"`
+	Min       *rational    `json:"min"`
+	Max       *rational    `json:"max"`
+}
+
+type lightRecord struct {
+	MaxCLL  int32 `json:"max_cll"`
+	MaxFALL int32 `json:"max_fall"`
+}
+
+type dolbyRecord struct {
+	Profile       int32 `json:"profile"`
+	Level         int32 `json:"level"`
+	Compatibility int32 `json:"compatibility"`
+	RPU           bool  `json:"rpu"`
+	EL            bool  `json:"el"`
+	BL            bool  `json:"bl"`
+}
+
+type audioRecord struct {
+	SampleRate int32  `json:"sample_rate"`
+	Channels   int32  `json:"channels"`
+	Layout     string `json:"layout"`
+	Depth      int32  `json:"depth"`
+}
+
+func (r *records) addStream(data []byte) error {
+	var s streamRecord
+	if err := decode(data, &s); err != nil {
+		return err
+	}
+	if len(r.facts.Streams) == r.streams {
+		return errCount
+	}
+	if s.Index == nil || *s.Index != len(r.facts.Streams) {
+		return errOrder
+	}
+	switch s.Kind {
+	case KindVideo, KindAudio, KindSubtitle, KindData, KindAttachment, KindUnknown:
+	default:
+		return errContent
+	}
+	if len(s.Dispositions) > wire.MaxDispositions {
+		return errCount
+	}
+	if !names(s.Codec, s.Profile) || !names(s.Dispositions...) || slices.Contains(s.Dispositions, "") ||
+		repeated(s.Dispositions) ||
+		s.BitRate < 0 || !s.TimeBase.valid() ||
+		s.Language != nil && !language.MatchString(*s.Language) ||
+		s.Video != nil && s.Kind != KindVideo || s.Audio != nil && s.Kind != KindAudio {
+		return errContent
+	}
+	stream := Stream{
+		Index:        *s.Index,
+		Kind:         s.Kind,
+		Codec:        s.Codec,
+		Profile:      s.Profile,
+		TimeBase:     s.TimeBase.positive(),
+		Start:        moment(s.Start, r.origin),
+		Duration:     length(s.Duration),
+		End:          moment(s.End, 0),
+		BitRate:      s.BitRate,
+		Dispositions: s.Dispositions,
+	}
+	if s.Level != nil {
+		level := int(*s.Level)
+		stream.Level = &level
+	}
+	if s.Language != nil {
+		stream.Language = *s.Language
+	}
+	var err error
+	switch s.Kind {
+	case KindVideo:
+		stream.Video, err = s.Video.video()
+	case KindAudio:
+		stream.Audio, err = s.Audio.audio()
+	case KindSubtitle, KindData, KindAttachment, KindUnknown:
+	}
+	if err != nil {
+		return err
+	}
+	r.facts.Streams = append(r.facts.Streams, stream)
+	if r.tags != nil {
+		r.tags.Streams = append(r.tags.Streams, nil)
+	}
+	return nil
+}
+
+// repeated says if a text is there twice.
+func repeated(texts []string) bool {
+	for i, text := range texts {
+		if slices.Contains(texts[:i], text) {
+			return true
+		}
+	}
+	return false
+}
+
+// names says if each text is empty or a technical name.
+func names(texts ...string) bool {
+	for _, text := range texts {
+		if text != "" && !technical.MatchString(text) {
+			return false
+		}
+	}
+	return true
+}
+
+func (v *videoRecord) video() (*Video, error) {
+	if v == nil {
+		return &Video{}, nil
+	}
+	switch v.FieldOrder {
+	case "", "progressive", "tt", "bb", "tb", "bt":
+	default:
+		return nil, errContent
+	}
+	if min(v.Width, v.Height, v.Depth, v.Rotation) < 0 || v.Rotation > 359 ||
+		!v.SAR.valid() || !v.FrameRate.valid() ||
+		!names(v.PixelFormat, v.Range, v.Primaries, v.Transfer, v.Matrix) {
+		return nil, errContent
+	}
+	video := &Video{
+		Width:             int(v.Width),
+		Height:            int(v.Height),
+		SampleAspectRatio: v.SAR.positive(),
+		FrameRate:         v.FrameRate.positive(),
+		PixelFormat:       v.PixelFormat,
+		Depth:             int(v.Depth),
+		FieldOrder:        v.FieldOrder,
+		Rotation:          int(v.Rotation),
+		Range:             v.Range,
+		Primaries:         v.Primaries,
+		Transfer:          v.Transfer,
+		Matrix:            v.Matrix,
+		HDR10Plus:         v.HDR10Plus,
+		KeyFrame:          v.KeyFrame,
+	}
+	if m := v.Mastering; m != nil {
+		if !m.Min.valid() || !m.Max.valid() {
+			return nil, errContent
+		}
+		video.Mastering = &Mastering{Min: m.Min.value(), Max: m.Max.value()}
+		colours := []*Chromaticity{&video.Mastering.Red, &video.Mastering.Green, &video.Mastering.Blue}
+		if m.Primaries != nil && !chromaticities(m.Primaries[:], colours...) ||
+			m.White != nil && !chromaticities(m.White[:], &video.Mastering.White) {
+			return nil, errContent
+		}
+	}
+	if l := v.Light; l != nil {
+		if min(l.MaxCLL, l.MaxFALL) < 0 {
+			return nil, errContent
+		}
+		video.Light = &Light{MaxCLL: int(l.MaxCLL), MaxFALL: int(l.MaxFALL)}
+	}
+	if d := v.DolbyVision; d != nil {
+		if min(d.Profile, d.Level, d.Compatibility) < 0 {
+			return nil, errContent
+		}
+		video.DolbyVision = &DolbyVision{
+			Profile: int(d.Profile), Level: int(d.Level), Compatibility: int(d.Compatibility),
+			RPU: d.RPU, EL: d.EL, BL: d.BL,
+		}
+	}
+	return video, nil
+}
+
+// chromaticities copies pairs of values, and says if they are valid.
+func chromaticities(from []rational, to ...*Chromaticity) bool {
+	for i, colour := range to {
+		x, y := &from[2*i], &from[2*i+1]
+		if !x.valid() || !y.valid() {
+			return false
+		}
+		*colour = Chromaticity{X: x.value(), Y: y.value()}
+	}
+	return true
+}
+
+func (a *audioRecord) audio() (*Audio, error) {
+	if a == nil {
+		return &Audio{}, nil
+	}
+	if min(a.SampleRate, a.Channels, a.Depth) < 0 || !names(a.Layout) {
+		return nil, errContent
+	}
+	return &Audio{
+		SampleRate: int(a.SampleRate), Channels: int(a.Channels), Layout: a.Layout, Depth: int(a.Depth),
+	}, nil
+}
+
+func (r *records) addChapter(data []byte) error {
+	var c struct {
+		Index *int   `json:"index"`
+		Start *int64 `json:"start_us"`
+		End   *int64 `json:"end_us"`
+	}
+	if err := decode(data, &c); err != nil {
+		return err
+	}
+	if len(r.facts.Chapters) == r.chapters {
+		return errCount
+	}
+	if c.Index == nil || *c.Index != len(r.facts.Chapters) {
+		return errOrder
+	}
+	r.facts.Chapters = append(r.facts.Chapters, Chapter{Start: moment(c.Start, 0), End: moment(c.End, 0)})
+	if r.tags != nil {
+		r.tags.Chapters = append(r.tags.Chapters, nil)
+	}
+	return nil
+}
+
+func (r *records) addTags(kind wire.RecordKind, data []byte) error {
+	if r.tags == nil {
+		return errKind
+	}
+	var t struct {
+		Index *int        `json:"index"`
+		Tags  [][2]string `json:"tags"`
+	}
+	if err := decode(data, &t); err != nil {
+		return err
+	}
+	owner := &r.tags.File
+	if kind != wire.RecordFileTags {
+		owners := r.tags.Streams
+		if kind == wire.RecordChapterTags {
+			owners = r.tags.Chapters
+		}
+		if t.Index == nil || *t.Index < 0 || *t.Index >= len(owners) {
+			return errOrder
+		}
+		owner = &owners[*t.Index]
+	} else if t.Index != nil {
+		return errContent
+	}
+	if len(t.Tags) > wire.MaxTags-r.tagCount {
+		return errCount
+	}
+	r.tagCount += len(t.Tags)
+	for _, tag := range t.Tags {
+		if len(tag[0]) > wire.MaxTagKey || len(tag[1]) > wire.MaxTagValue {
+			return errContent
+		}
+		*owner = append(*owner, Tag{Key: tag[0], Value: tag[1]})
+	}
+	return nil
+}
+
+func (r *records) addTimeBase(data []byte) error {
+	if len(data) != wire.TimeBaseSize {
+		return errContent
+	}
+	stream := binary.LittleEndian.Uint32(data)
+	base := Rational{
+		Num: int32(binary.LittleEndian.Uint32(data[4:])),
+		Den: int32(binary.LittleEndian.Uint32(data[8:])),
+	}
+	if stream >= wire.MaxStreams || base.Num <= 0 || base.Den <= 0 {
+		return errContent
+	}
+	if missing := int(stream) + 1 - len(r.packets.TimeBases); missing > 0 {
+		r.packets.TimeBases = append(r.packets.TimeBases, make([]Rational, missing)...)
+	}
+	if r.packets.TimeBases[stream] != (Rational{}) {
+		return errOrder
+	}
+	r.packets.TimeBases[stream] = base
+	return nil
+}
+
+func (r *records) addPackets(data []byte) error {
+	if len(data) == 0 || len(data)%wire.PacketSize != 0 {
+		return errContent
+	}
+	const known = PacketKey | PacketCorrupt | PacketDiscard | PacketDisposable
+	for b := range slices.Chunk(data, wire.PacketSize) {
+		stream := binary.LittleEndian.Uint32(b)
+		p := Packet{
+			Flags:    PacketFlags(binary.LittleEndian.Uint32(b[4:])),
+			PTS:      int64(binary.LittleEndian.Uint64(b[8:])),
+			DTS:      int64(binary.LittleEndian.Uint64(b[16:])),
+			Duration: int64(binary.LittleEndian.Uint64(b[24:])),
+			Position: int64(binary.LittleEndian.Uint64(b[32:])),
+			Size:     int64(binary.LittleEndian.Uint32(b[40:])),
+		}
+		if uint64(stream) >= uint64(len(r.packets.TimeBases)) || r.packets.TimeBases[stream] == (Rational{}) {
+			return errOrder
+		}
+		p.Stream = int(stream)
+		if p.Flags&^known != 0 || p.Position < -1 || binary.LittleEndian.Uint32(b[44:]) != 0 {
+			return errContent
+		}
+		r.packets.Packets = append(r.packets.Packets, p)
+	}
+	return nil
+}
