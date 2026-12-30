@@ -9,16 +9,33 @@ import (
 	"unicode/utf8"
 )
 
+// hidden says if a character is a control character, or another one that cannot be
+// seen, such as those that change the direction of the text.
+func hidden(r rune) bool {
+	return !unicode.IsPrint(r) || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
 // clean returns text that is safe in a terminal. Everything that is not constant
-// has to go through it. Text with control characters, or with others that cannot
-// be seen, such as those that change the direction, is quoted and has escapes for
+// has to go through it. Text with hidden characters is quoted and has escapes for
 // them. So is empty text.
 func clean(text string) string {
-	hidden := func(r rune) bool { return !unicode.IsPrint(r) }
-	if text == "" || !utf8.ValidString(text) || strings.ContainsFunc(text, hidden) {
-		return strconv.Quote(text)
+	if text != "" && utf8.ValidString(text) && !strings.ContainsFunc(text, hidden) {
+		return text
 	}
-	return text
+	quoted := strconv.Quote(text)
+	if !strings.ContainsFunc(quoted, hidden) {
+		return quoted
+	}
+	// It leaves some of them as they are.
+	var safe strings.Builder
+	for _, r := range quoted {
+		if hidden(r) {
+			safe.WriteString(strings.Trim(strconv.QuoteRuneToASCII(r), "'"))
+		} else {
+			safe.WriteRune(r)
+		}
+	}
+	return safe.String()
 }
 
 // maxText is how many characters of a tag the summary shows.
@@ -44,7 +61,7 @@ func escape(document []byte) []byte {
 	for len(document) > 0 {
 		r, size := utf8.DecodeRune(document)
 		switch {
-		case r == '\n' || unicode.IsPrint(r):
+		case r == '\n' || !hidden(r):
 			safe = append(safe, document[:size]...)
 		case r > 0xffff:
 			first, second := utf16.EncodeRune(r)

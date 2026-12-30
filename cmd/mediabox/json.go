@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"time"
 
@@ -248,8 +249,17 @@ func audioOf(a *mediabox.Audio) *audio {
 	}
 	return &audio{
 		SampleRate: optional(a.SampleRate), Channels: optional(a.Channels),
-		ChannelLayout: optional(a.Layout), BitDepth: optional(a.Depth),
+		ChannelLayout: optional(layoutOf(a)), BitDepth: optional(a.Depth),
 	}
+}
+
+// layoutOf returns the layout, or nothing if FFmpeg only knows the number of channels.
+// Its text for that is such as "2 channels".
+func layoutOf(a *mediabox.Audio) string {
+	if a.Layout == fmt.Sprintf("%d channels", a.Channels) {
+		return ""
+	}
+	return a.Layout
 }
 
 func tagsOf(t *mediabox.Tags) *tags {

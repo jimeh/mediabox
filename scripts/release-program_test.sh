@@ -180,7 +180,7 @@ patches() { grep '^PATCH' "$HUB/log" || true; }
 uploads() { grep -c '^upload' "$HUB/log" || true; }
 
 expect_published() {
-  expect "what was published" "$(patches)" "PATCH 2 .draft = false .make_latest = \"$1\""
+  expect "what was published" "$(patches)" "PATCH 2 .draft = false .make_latest = \"$1\" .target_commitish = \"main\""
   expect "the files" "$(jq -r '.assets[] | "\(.digest[7:])  \(.name)"' "$HUB/releases/2" | sort -k 2)" \
     "$(cd "$work/release" && sha256sum -- * | sort -k 2)"
 }
@@ -323,15 +323,19 @@ test_test_refuses_a_damaged_archive_or_another_version() {
   echo "$(sha256sum <"$archive" | cut -c 1-64)  $failed_upload" >"$work/release/SHA256SUMS"
   must_fail release_program test v0.2.0 "$work/release"
   expect_error "--version says: mediabox 0.1.0"
-  # An error in the document counts, whatever the exit code is.
-  cat >"$work/program/mediabox" <<'END'
+  # An error in the document counts, whatever the exit code is. So does a document
+  # without facts of the file.
+  local document
+  for document in '{"error": {}}' '{"error": null}'; do
+    cat >"$work/program/mediabox" <<END
 #!/bin/sh
-if [ "$1" = --version ]; then echo mediabox 0.2.0; else echo '{"error": {}}'; fi
+if [ "\$1" = --version ]; then echo mediabox 0.2.0; else echo '$document'; fi
 END
-  tar -czf "$archive" -C "$work/program" mediabox
-  echo "$(sha256sum <"$archive" | cut -c 1-64)  $failed_upload" >"$work/release/SHA256SUMS"
-  must_fail release_program test v0.2.0 "$work/release"
-  expect_error 'It gave another result: {"error": {}}'
+    tar -czf "$archive" -C "$work/program" mediabox
+    echo "$(sha256sum <"$archive" | cut -c 1-64)  $failed_upload" >"$work/release/SHA256SUMS"
+    must_fail release_program test v0.2.0 "$work/release"
+    expect_error ": $document"
+  done
 }
 
 # --- publish ---

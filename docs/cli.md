@@ -85,8 +85,9 @@ Errors are on the standard error, as `mediabox: <file>: <text>`.
 
 A signal ends the run, and the program then removes its temporary files. A second
 signal ends the program at once, and can leave a folder `mediabox-*` in the folder for
-temporary files. A signal that comes while the result is already being printed does not
-stop that, but a second one does.
+temporary files. With `wazero`, it can take some seconds until the first one has an
+effect, because the start cannot be interrupted. A signal that comes while the result
+is already being printed does not stop that, but a second one does.
 
 ## Limits
 
@@ -127,8 +128,8 @@ with it.
 
 `--json` prints exactly one document if the exit code is 0 or 1, or that of a signal.
 That is also so if the file could not be opened. With the exit code 2, there is none. A
-document can only be missing or cut off if the standard output cannot be written, or if
-a second signal ended the program.
+document can only be missing or cut off if the standard output or the standard error
+cannot be written, or if a second signal ended the program.
 
 - **Every field is always there.** `null` means that something is not known or not
   there. A 0, an empty text or `false` never stands for "not known". Where that could
@@ -163,10 +164,13 @@ number grows if a field is removed or renamed, or means something else.
 | Field | Meaning | `null` |
 | --- | --- | --- |
 | `schema_version` | The version of this format | never |
-| `error` | Why there is no result, or only a part, see [`error`](#error) | The list is complete |
+| `error` | Why there is no result, or only a part, see [`error`](#error) | The whole file was read |
 | `streams` | The streams that have packets in this list, in the order of `index` | There is no list |
 | `packets` | The packets in the order of the file | There is no list |
 | `report` | How the run went, see [`report`](#report) | No run started |
+
+As in `probe`, only the first 256 streams count. If a file has more, `report.warnings`
+says so, but there is no error.
 
 **`error` and `packets` can both be set.** If a limit ended the run, or if the file is damaged or
 cut off, the list has the packets up to there, which can be none. Other errors give no list.
@@ -238,8 +242,10 @@ except for `facts.start_seconds`.
 | `duration_from` | Where the duration comes from: `container`, `index`, `tail` (the end of the file), or `estimate`, which is only a guess | Not known |
 | `bit_rate` | Bits per second | Not known |
 | `read_to_end` | `true` if every packet was looked at. `false` means that there can be more in the file than was seen | never |
-| `streams` | The streams, so that the first has the `index` 0 | never |
-| `chapters` | The chapters in the order of the file | never |
+| `streams` | The streams, so that the first has the `index` 0. At most 256 | never |
+| `chapters` | The chapters in the order of the file. At most 4096 | never |
+
+If a file has more streams or chapters, `report.warnings` says that some were left out.
 
 #### A stream
 
@@ -308,7 +314,7 @@ except for `facts.start_seconds`.
 | --- | --- | --- |
 | `sample_rate` | Samples per second | Not known |
 | `channels` | The number of channels | Not known |
-| `channel_layout` | Such as `stereo` or `5.1(side)` | Not known |
+| `channel_layout` | Which channels these are, such as `stereo` or `5.1(side)` | Not known, as for many WAV files |
 | `bit_depth` | Bits of a sample before it was compressed | Not known, as for codecs that do not keep it |
 
 #### A chapter
@@ -337,7 +343,7 @@ an object with the name as a field, because a name can come more than once.
 | `versions.module_sha256` | The checksum of the WebAssembly module | never |
 | `versions.facts` | A number that grows when the same file can give other facts than before | never |
 | `backend` | `native` or `wazero` | never |
-| `read_bytes` | What was read from the file. Bytes that were read twice count twice | never |
+| `read_bytes` | How much was asked for from the file. Bytes that were asked for twice count twice, and those of a read that failed count too | never |
 | `requests` | How often the file was read | never |
 | `output_bytes` | What counted for the limit `output` | never |
 | `peak_memory_bytes` | The largest memory of the module | Not known, as after a run that was stopped |

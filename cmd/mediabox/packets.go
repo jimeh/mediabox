@@ -65,9 +65,14 @@ func writePackets(out io.Writer, r result, version string) error {
 	streams, list := []byte("null"), "null"
 	if r.packets != nil {
 		streams, list = []byte("["), "["
+		// A run that ends early can have a time base without any packet of the stream.
+		listed := make([]bool, len(r.packets.TimeBases))
+		for i := range r.packets.Packets {
+			listed[r.packets.Packets[i].Stream] = true
+		}
 		separator := "\n"
 		for i, base := range r.packets.TimeBases {
-			if base.Den == 0 {
+			if !listed[i] {
 				continue
 			}
 			one, err := json.Marshal(packetStream{Index: i, TimeBase: fractionOf(base)})

@@ -316,6 +316,26 @@ func TestHostileArguments(t *testing.T) {
 	}
 }
 
+// Unicode calls these printable, but nobody can see them. The list does not come from
+// the tables that the command uses.
+func TestInvisible(t *testing.T) {
+	for _, r := range []rune{0x34f, 0x115f, 0x17b4, 0x180b, 0x3164, 0xfe0f, 0xffa0, 0xe0101} {
+		text := "a" + string(r) + "\u00e9"
+		if got := clean(text); strings.ContainsRune(got, r) || !strings.HasPrefix(got, `"a\`) || !strings.HasSuffix(got, "\u00e9\"") {
+			t.Errorf("%U in a text gave %q", r, got)
+		}
+		document, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back string
+		safe := escape(document)
+		if err := json.Unmarshal(safe, &back); err != nil || back != text || bytes.ContainsRune(safe, r) {
+			t.Errorf("%U in JSON gave %q, %v", r, safe, err)
+		}
+	}
+}
+
 func TestArguments(t *testing.T) {
 	c := newCommand(t)
 	program := testbed.Program(t, "script")
@@ -462,6 +482,17 @@ func TestPacketLimits(t *testing.T) {
 		put(t, "media.avi", script))
 	got.want(t, 1, "--limit requests=")
 	if document := got.parse(t); document.Packets == nil || document.reason() != string(mediabox.ReasonRequests) {
+		t.Errorf("it printed %s", got.out)
+	}
+}
+
+// A limit can end the run between a time base and the first packets of its stream.
+func TestNoPacketsOfStream(t *testing.T) {
+	script := listed()
+	script = script[:6+binary.LittleEndian.Uint32(script[2:])].Code(-1094995529)
+	got := call(t, newCommand(t), "packets", "--json", "--program", testbed.Program(t, "script"), put(t, "media.avi", script))
+	got.want(t, 1, "the file is damaged")
+	if document := got.parse(t); document.Streams == nil || document.Packets == nil || len(*document.Streams) > 0 || len(*document.Packets) > 0 {
 		t.Errorf("it printed %s", got.out)
 	}
 }
@@ -671,6 +702,8 @@ func TestBuilt(t *testing.T) {
 	got.want(t, 0, "using the slower wazero, because")
 	if document := got.parse(t); document.Report.Backend != "wazero" || document.Facts.Format != "wav" {
 		t.Errorf("wazero gave %s", got.out)
+	} else if sound := document.Facts.Streams[0].Audio; *sound.Channels != 2 || sound.ChannelLayout != nil {
+		t.Errorf("the file does not say which channels it has, but this does: %s", got.out)
 	}
 
 	c.files = fstest.MapFS{embedded.ModulePath: {Data: module[1:]}}

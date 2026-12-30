@@ -85,7 +85,7 @@ version_at() { git show "$1:$manifest" | jq --exit-status --raw-output '."."'; }
 # through a pull request, and only one commit of it made this version.
 find_commit() {
   local commit type before after
-  git fetch --quiet --no-tags origin "refs/tags/$tag" || fail "The tag $tag cannot be read. Run release-please if there is none."
+  git fetch --quiet --no-tags origin "refs/tags/$tag" || fail "The tag $tag cannot be read. If there is none, see \"When a release fails\" in docs/build.md."
   commit=$(git rev-parse FETCH_HEAD)
   type=$(git cat-file -t "$commit")
   if [[ $type != commit ]]; then fail "The tag $tag points to a $type and not to a commit, so release-please did not make it."; fi
@@ -188,13 +188,17 @@ wav() {
   head -c 8000 /dev/zero | tr '\0' '\200'
 }
 
-# expect_result <argument...>: the program has to give a document without an error.
+# expect_result <pattern> <argument...>: the program has to give a document without an
+# error that also has the pattern.
 expect_result() {
-  local output
-  local good='"error": ?null'
+  local output pattern
+  local want=$1
+  shift
   echo "mediabox $*"
   output=$("$program" "$@") || fail "It failed: $output"
-  if [[ ! $output =~ $good ]]; then fail "It gave another result: $output"; fi
+  for pattern in '"error": ?null' "$want"; do
+    if [[ ! $output =~ $pattern ]]; then fail "It gave another result, without $pattern: $output"; fi
+  done
 }
 
 test_archive() {
@@ -218,9 +222,10 @@ test_archive() {
     cd "$work"
     got=$("$program" --version)
     if [[ ${got%%$'\n'*} != "mediabox $version" ]]; then fail "--version says: $got"; fi
-    expect_result probe --json --backend native silence.wav
-    expect_result probe --json --backend wazero silence.wav
-    expect_result packets --json silence.wav
+    # With the length of the sound, so that the program has read it.
+    expect_result '"duration_seconds": ?1,.*"backend": ?"native"' probe --json --backend native silence.wav
+    expect_result '"duration_seconds": ?1,.*"backend": ?"wazero"' probe --json --backend wazero silence.wav
+    expect_result '"packets": ?\[[[:space:]]*\{"stream": ?0,' packets --json silence.wav
   )
   echo "$archive works."
 }
@@ -317,7 +322,11 @@ publish() {
   newest=$(sort -V <<<"$newest" | tail -n 1)
   latest=false
   if [[ $newest == "$tag" ]]; then latest=true; fi
+  # release-please set the commit of the tag as the target. GitHub does not let the token
+  # of a workflow publish a target whose workflows differ from those of main, such as after
+  # a repair of them. The target has no other use, because the tag is there already.
   url=$(gh api --method PATCH "repos/$GH_REPO/releases/$id" -F draft=false -f "make_latest=$latest" \
+    -f target_commitish=main \
     --jq 'select(.draft == false) | .html_url')
   if [[ ! $url ]]; then fail "GitHub did not publish the release $tag."; fi
   echo "Published $url"

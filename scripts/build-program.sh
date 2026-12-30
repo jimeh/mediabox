@@ -25,8 +25,9 @@ cd "$(dirname "$0")/.."
 source scripts/platforms.sh
 
 # Settings of the user would change the program, or build cmd/fetch for another system.
+# GOENV is the file of "go env -w".
 unset GOOS GOARCH
-export GOFLAGS='' GOWORK=off GOEXPERIMENT='' GOAMD64=v1 GOARM64=v8.0
+export GOENV=off GOFLAGS='' GOWORK=off GOEXPERIMENT='' GOAMD64=v1 GOARM64=v8.0
 
 if ((! $#)); then
   platforms=("$(go env GOHOSTOS)/$(go env GOHOSTARCH)")
@@ -43,13 +44,23 @@ elif [[ $* != all ]]; then
 fi
 
 # Not a number, so that nobody takes it for a release.
-version=${VERSION:-dev-$(git describe --always --dirty --exclude='*')}
+version=${VERSION:-development-$(git describe --always --dirty --exclude='*')}
 if [[ ! $version =~ ^[0-9A-Za-z.+-]+$ ]]; then
   echo "\"$version\" cannot be a version." >&2
   exit 2
 fi
 
-work=$(mktemp -d)
+# go:embed would take any other file too, also one that Git ignores.
+others=$(find cmd/mediabox/files ! -name README.txt ! -name files)
+if [[ $others ]]; then
+  echo "Move these away, because they would get into the program: $others" >&2
+  exit 1
+fi
+
+# In the checkout, so that the paths in the overlay are relative. Go for Windows does not
+# know the absolute ones of Bash.
+mkdir -p .build
+work=$(mktemp -d .build/program.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/files"
 go build -o "$work/fetch" ./cmd/fetch

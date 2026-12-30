@@ -339,16 +339,20 @@ gh workflow run release-program.yml -f tag=v<version>
 | What failed | What is there | What to do |
 | --- | --- | --- |
 | "release-please", before it made the draft | Perhaps the tag, but no release | Run the workflow "release-please" again |
-| "release-please", after it made the draft | A draft, and the merged pull request still has the label `autorelease: pending` | Change the label to `autorelease: tagged` by hand, before "release-please" runs again and makes a second draft, which every push to `main` can cause. Then run the workflow with the tag |
-| "release-please", after it changed the label | A draft, and the label `autorelease: tagged` | Nothing, because the program is released anyway. If that failed too, run the workflow with the tag |
+| "release-please", after it made the draft | A draft, and the merged pull request does not have the label `autorelease: tagged` | Give it that label by hand, and remove `autorelease: pending` if it is there, before "release-please" runs again and makes a second draft, which every push to `main` can cause. Then run the workflow with the tag |
+| "release-please", after it changed the labels | A draft, and the label `autorelease: tagged` | Nothing if "Release the program" ran after it. If that was skipped, run the workflow with the tag |
+| "Release the program" finds no tag | Perhaps a draft without a tag, because GitHub refused the tag, for example by a rule | Repair that. Delete the draft, change the label back to `autorelease: pending`, and run the workflow "release-please" |
 | "Release the program" finds two drafts | Two drafts of the same tag | Check that the label is `autorelease: tagged`. Delete one of the drafts, then run the workflow with the tag |
 | "Release the program" finds no draft | Only the tag | Run the workflow "release-please" if the label is still `autorelease: pending`. Otherwise the draft was deleted, and the next version replaces this one |
 | The build, a test or the upload | The tag and a draft, perhaps with some of the files | Run the failed jobs again within a day, while the built archives are kept, or run the workflow with the tag |
+| GitHub refuses to publish the draft, after all files were attached | A draft with all files, which were compared a moment before | Run the failed job again. If GitHub still refuses, publish the draft by hand |
 | The script or the workflow has a mistake | The same | Repair it on `main`, then run the workflow with the tag. Only the build uses the scripts of the tag |
 | The commit of the tag cannot be built | The same | Delete the draft, but not the tag. The next version replaces it |
 | The draft has files that do not belong to it | The same, and the files that the message names | Find out where they came from. Delete them, then run the workflow with the tag |
 | The tag is not at the commit that made the version | A tag that release-please did not make, or that somebody moved | Find out who did it. Nothing is built or published from it |
 | Something after the release was published | The complete release | Nothing. Another run says that it is published already |
+
+Do not change a draft by hand while "Release the program" runs.
 
 A release that is published is never changed. If its files are wrong, make a new version.
 Another run for it also fails if its archives are not the same any more, for example
