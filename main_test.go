@@ -21,6 +21,11 @@ type file []byte
 
 func (f file) Sum() ([32]byte, error) { return sha256.Sum256(f), nil }
 
+func (f file) Check() error {
+	_, err := f.Load()
+	return err
+}
+
 func (f file) Load() ([]byte, error) {
 	if f == nil {
 		return nil, embedded.ErrMissing

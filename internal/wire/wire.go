@@ -37,6 +37,10 @@ const (
 	MaxTagKey   = 128
 	MaxTagValue = 4096
 
+	// MaxDispositions is the largest number of dispositions of a stream. FFmpeg
+	// keeps them in the bits of a positive number.
+	MaxDispositions = 31
+
 	maxFFmpeg    = 32
 	minHelloSize = 40
 	startSize    = 40

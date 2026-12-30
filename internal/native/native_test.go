@@ -7,13 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -94,18 +95,29 @@ func TestFile(t *testing.T) {
 	wantWorks(t, p)
 	wantLoads(2, "after it was deleted")
 
-	if err := errors.Join(os.Chmod(p.path, 0o700), os.WriteFile(p.path, self[:1000], 0o700)); err != nil {
+	if err := os.RemoveAll(filepath.Dir(folder)); err != nil {
+		t.Fatal(err)
+	}
+	wantWorks(t, p)
+	wantLoads(3, "after its folder was deleted")
+	wantPrivate(t, folder)
+
+	// Afterwards it has the same rights as before, with which Windows does not
+	// replace a file.
+	if err := errors.Join(
+		os.Chmod(p.path, 0o700), os.WriteFile(p.path, self[:1000], 0o700), os.Chmod(p.path, 0o500),
+	); err != nil {
 		t.Fatal(err)
 	}
 	wantWorks(t, open())
-	wantLoads(3, "after it was damaged")
+	wantLoads(4, "after it was damaged")
 
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(p.path, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		wantWorks(t, open())
-		wantLoads(4, "after it was made unusable")
+		wantLoads(5, "after it was made unusable")
 	}
 
 	closeProgram(t, p)
@@ -115,24 +127,90 @@ func TestFile(t *testing.T) {
 	}
 }
 
-func TestTemporaryFile(t *testing.T) {
-	self := testbed.Self(t)
-	p, err := FromFile("", sha256.Sum256(self), func() ([]byte, error) { return self, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(p.temporary)
+func wantPrivate(t *testing.T, folder string) {
+	t.Helper()
+	info, err := os.Stat(folder)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
 		t.Errorf("others can use the folder: %v", info.Mode())
 	}
-	wantWorks(t, p)
-	closeProgram(t, p)
-	if _, err := os.Stat(p.temporary); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the folder is still there: %v", err)
+}
+
+// temporaryFile returns a program in a private folder, and the folder with all
+// of those. The program cannot be written while broken has an error.
+func temporaryFile(t *testing.T, broken *error) (*Program, string) {
+	t.Helper()
+	all := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, all)
 	}
+	self := testbed.Self(t)
+	p, err := FromFile("", sha256.Sum256(self), func() ([]byte, error) { return self, *broken })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, all
+}
+
+// wantFolders fails the test unless the folder has just these.
+func wantFolders(t *testing.T, all string, want ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, entry := range entries {
+		got = append(got, filepath.Join(all, entry.Name()))
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("there are %q, want %q", got, want)
+	}
+}
+
+func TestTemporaryFile(t *testing.T) {
+	var broken error
+	p, all := temporaryFile(t, &broken)
+	wantPrivate(t, p.temporary)
+	wantWorks(t, p)
+	wantFolders(t, all, p.temporary)
+	closeProgram(t, p)
+	wantFolders(t, all)
+}
+
+// Somebody else can take the name of a folder that is gone, so the program does
+// not go back there.
+func TestTemporaryFileThatIsGone(t *testing.T) {
+	var broken error
+	p, all := temporaryFile(t, &broken)
+	old := p.temporary
+	if err := errors.Join(os.RemoveAll(old), os.Mkdir(old, 0o700),
+		os.WriteFile(filepath.Join(old, "other"), nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+
+	broken = errors.New("broken")
+	if _, err := p.Start(t.Context()); !errors.Is(err, broken) {
+		t.Errorf("got %v", err)
+	}
+	wantFolders(t, all, old)
+
+	broken = nil
+	var group sync.WaitGroup
+	for range 4 {
+		group.Go(func() { wantWorks(t, p) })
+	}
+	group.Wait()
+	if p.temporary == old {
+		t.Error("it uses the old name again")
+	}
+	wantPrivate(t, p.temporary)
+	wantFolders(t, all, old, p.temporary)
+	closeProgram(t, p)
+	wantFolders(t, all, old)
 }
 
 func TestFileThatCannotBeWritten(t *testing.T) {

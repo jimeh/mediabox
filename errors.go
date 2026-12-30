@@ -74,6 +74,15 @@ func (e *Error) Error() string {
 // Unwrap returns the cause, or nil if there is none.
 func (e *Error) Unwrap() error { return e.cause }
 
+// closeError is the error of Engine.Close. What it wraps can have a path.
+type closeError struct{ cause error }
+
+func (e *closeError) Error() string {
+	return "mediabox: what the engine used could not be removed"
+}
+
+func (e *closeError) Unwrap() error { return e.cause }
+
 func (r Reason) text() string {
 	switch r {
 	case ReasonCanceled:

@@ -73,8 +73,14 @@ type Config struct {
 }
 
 // Engine runs jobs. Its methods can be called at the same time. The caller
-// decides how many runs that are: each needs a process or a module instance with
-// up to Limits.Memory.
+// decides how many runs that are.
+//
+// With Native, each run has a process of its own with up to Limits.Memory and a
+// little more, and the caller's process only keeps what is read and returned. With
+// Wazero, all of it is memory of the caller's process, and a run can need more
+// than Limits.Memory: up to twice as much while the memory grows and is copied,
+// and about 160 MiB more if a file makes the module call itself for ever. The
+// garbage collector frees it later.
 type Engine struct {
 	backend  Backend
 	fallback error
@@ -119,6 +125,7 @@ func New(ctx context.Context, config Config) (*Engine, error) {
 // builtFile is an embedded file.
 type builtFile interface {
 	Sum() ([32]byte, error)
+	Check() error
 	Load() ([]byte, error)
 }
 
@@ -200,7 +207,10 @@ func (g ready) engine(fallback error) *Engine {
 		}
 		e.mu.Unlock()
 		e.idle.Wait()
-		return e.runner.close()
+		if err := e.runner.close(); err != nil {
+			return &closeError{cause: err}
+		}
+		return nil
 	})
 	return e
 }
@@ -221,7 +231,8 @@ func (e *Engine) Version() Version { return e.version }
 
 // Close ends all runs with ReasonClosed and waits for them, then frees what the
 // engine uses. It does not wait for a Source.ReadAt that does not return. It can
-// be called more than once.
+// be called more than once. The text of its error has no path, but the error that
+// it wraps can have one.
 func (e *Engine) Close() error { return e.shut() }
 
 // ProbeOptions are the options of Engine.Probe.
@@ -259,6 +270,12 @@ type PacketOptions struct {
 // ended the run, or the file is damaged or cut off, the packets so far are returned
 // together with the error. Otherwise they are nil if there is an error. The Report
 // is always set.
+//
+// The module first reads a part of the file to recognize its streams. After that, it
+// returns the packets that it has before each request for more of the file, and
+// after every 128 of them. So if a time or Memory ends the run while the module
+// computes, only packets since the last request can be missing, and if Output does,
+// at most 128.
 func (e *Engine) Packets(ctx context.Context, source Source, options PacketOptions) (*Packets, Report, error) {
 	records := newRecords(wire.JobPackets, false)
 	report, err := e.do(ctx, source, options.Limits, records)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jimeh/mediabox/internal/testbed"
+	"github.com/jimeh/mediabox/internal/wire"
 )
 
 // A storage function that does not return must not keep the run, and its late
@@ -130,6 +131,89 @@ func TestStorageThatReturnsTheContextError(t *testing.T) {
 	wantReason(t, ReasonCanceled, report, err)
 }
 
+// lateContext is a context whose end nobody is told, like one whose callbacks
+// have not run yet.
+type lateContext struct{ context.Context }
+
+func (lateContext) AfterFunc(func()) func() bool { return func() bool { return true } }
+
+// A run that is over does not go on after a read, and does not end well, also if
+// no callback or timer has ended it yet.
+func TestEndThatNobodyWasTold(t *testing.T) {
+	type state struct {
+		run    *run
+		cancel context.CancelFunc
+	}
+	for _, test := range []struct {
+		name   string
+		limits Limits
+		end    func(state)
+		reason Reason
+		cause  error
+	}{
+		{"canceled", DefaultLimits(), func(s state) { s.cancel() }, ReasonCanceled, context.Canceled},
+		{"the total time", Limits{Total: time.Second, Work: time.Hour}, func(state) { time.Sleep(time.Second) }, ReasonTime, nil},
+		// Only work counts here, so it is over before or after a read.
+		{"the time for work", Limits{Total: time.Hour, Work: time.Second}, func(state) { time.Sleep(time.Second) }, ReasonWork, nil},
+	} {
+		begin := func(t *testing.T, during func(state)) state {
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			limits := test.limits
+			limits.Requests, limits.ReadBytes = 10, 10
+			records := newRecords(wire.JobPackets, false)
+			s := state{cancel: cancel}
+			source := Source{Size: 1, ReadAt: func(_ context.Context, p []byte, _ int64) (int, error) {
+				during(s)
+				return len(p), nil
+			}}
+			s.run = newRun(lateContext{ctx}, source, limits, records, nil)
+			s.run.totalTimer.Stop()
+			s.run.workTimer.Stop()
+			return s
+		}
+		want := func(t *testing.T, s state) {
+			t.Helper()
+			var report Report
+			s.run.fill(&report)
+			err := s.run.over()
+			wantReason(t, test.reason, report, err)
+			if test.cause != nil && !errors.Is(err, test.cause) {
+				t.Errorf("%v does not wrap %v", err, test.cause)
+			}
+		}
+		t.Run(test.name+" before a read", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := begin(t, func(state) { t.Error("it read") })
+				test.end(s)
+				if data, err := s.run.read(0, 1); err == nil {
+					t.Errorf("the read returned %q", data)
+				}
+				want(t, s)
+			})
+		})
+		if test.reason != ReasonWork {
+			t.Run(test.name+" during a read", func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					s := begin(t, test.end)
+					if data, err := s.run.read(0, 1); err == nil {
+						t.Errorf("the read returned %q", data)
+					}
+					want(t, s)
+				})
+			})
+		}
+		t.Run(test.name+" before the end", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := begin(t, nil)
+				test.end(s)
+				s.run.finish(outcome{})
+				want(t, s)
+			})
+		})
+	}
+}
+
 func TestFullReadWithEOF(t *testing.T) {
 	source := scriptSource(oneStream)
 	source.ReadAt = func(_ context.Context, p []byte, off int64) (int, error) {
@@ -142,7 +226,9 @@ func TestFullReadWithEOF(t *testing.T) {
 func TestExtension(t *testing.T) {
 	for text, want := range map[string]uint64{
 		"": 0, "ts": 0x7374, ".TS": 0x7374, "mp4": 0x34706d, "12345678": 0x3837363534333231,
-		"123456789": 0, "t s": 0, "é": 0, "..ts": 0,
+		"123456789": 0, "t s": 0, "é": 0, "..ts": 0, "mP4": 0x34706d,
+		// The small letters of these two are "k" and "i" with a dot.
+		"m\u212av": 0, "\u212a": 0, "av\u0130": 0,
 	} {
 		if got := (Source{Extension: text}).extension(); got != want {
 			t.Errorf("%q is %#x, want %#x", text, got, want)

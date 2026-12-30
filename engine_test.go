@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,14 +17,16 @@ import (
 	"github.com/jimeh/mediabox/internal/wire"
 )
 
-// damaged is an embedded file with the wrong content.
-type damaged struct{}
+// damaged is an embedded file whose content is not that of the list.
+type damaged struct{ listed file }
 
-func (damaged) Sum() ([32]byte, error) { return [32]byte{}, nil }
-func (damaged) Load() ([]byte, error)  { return nil, embedded.ErrDamaged }
+func (d damaged) Sum() ([32]byte, error) { return d.listed.Sum() }
+func (damaged) Check() error             { return embedded.ErrDamaged }
+func (damaged) Load() ([]byte, error)    { return nil, embedded.ErrDamaged }
 
 func TestNew(t *testing.T) {
 	guest, self, none := file(testbed.Guest), file(testbed.Self(t)), file(nil)
+	broken := damaged{guest}
 	// A program for no system.
 	text := file("this is not a program")
 	program := func(name string) Config { return Config{Program: testbed.Program(t, name)} }
@@ -45,8 +48,12 @@ func TestNew(t *testing.T) {
 		{"the same without a fallback", Config{Backend: Native}, builtFiles{guest, text}, 0, false, ReasonStart, "cannot be started"},
 		{"nothing works", Config{}, builtFiles{text, text}, 0, false, ReasonStart, "neither"},
 		{"nothing is embedded", Config{}, builtFiles{none, none}, 0, false, ReasonStart, "nothing is embedded"},
-		{"a damaged program", Config{}, builtFiles{guest, damaged{}}, 0, false, ReasonStart, "damaged"},
-		{"a damaged module", Config{Backend: Wazero}, builtFiles{damaged{}, none}, 0, false, ReasonStart, "damaged"},
+		{"a damaged program", Config{}, builtFiles{guest, damaged{self}}, 0, false, ReasonStart, "damaged"},
+		{"a damaged module", Config{}, builtFiles{broken, self}, 0, false, ReasonStart, "damaged"},
+		{"a damaged module with Native", Config{Backend: Native}, builtFiles{broken, self}, 0, false, ReasonStart, "damaged"},
+		{"a damaged module with Wazero", Config{Backend: Wazero}, builtFiles{broken, none}, 0, false, ReasonStart, "damaged"},
+		{"a damaged module and no program", Config{}, builtFiles{broken, none}, 0, false, ReasonStart, "damaged"},
+		{"no module", Config{Backend: Native}, builtFiles{none, self}, 0, false, ReasonStart, "nothing is embedded"},
 		{"a program made from another module", Config{}, builtFiles{file(testbed.WASI), self}, 0, false, ReasonProtocol, "another module"},
 		{"a module that opens files", Config{Backend: Wazero}, builtFiles{file(testbed.WASI), none}, 0, false, ReasonStart, "wazero cannot start"},
 		{"another program", program("other-module"), builtFiles{guest, self}, Native, false, "", ""},
@@ -171,6 +178,30 @@ func TestClose(t *testing.T) {
 				t.Errorf("the second Close: %v", err)
 			}
 		})
+	}
+}
+
+// brokenRunner cannot be closed.
+type brokenRunner struct {
+	runner
+	err error
+}
+
+func (b brokenRunner) close() error { return b.err }
+
+// The system names the path in its errors.
+func TestCloseThatFails(t *testing.T) {
+	cause := &fs.PathError{Op: "unlinkat", Path: "/secret/path", Err: fs.ErrPermission}
+	e := ready{runner: brokenRunner{err: cause}}.engine(nil)
+	for range 2 {
+		err := e.Close()
+		var got *fs.PathError
+		if !errors.Is(err, fs.ErrPermission) || !errors.As(err, &got) || got != cause {
+			t.Errorf("%v does not wrap the cause", err)
+		}
+		if err != nil && err.Error() != "mediabox: what the engine used could not be removed" {
+			t.Errorf("the text is %q", err)
+		}
 	}
 }
 

@@ -124,6 +124,24 @@ func (r *run) workLeft(now time.Time) time.Duration {
 	return r.limits.Work - (now.Sub(r.started) - r.storage)
 }
 
+// overdue ends the run if the caller's context or a time is over, and returns the
+// error of a run that has ended. The callbacks do the same, but can come late, so
+// the run asks here before it goes on after a wait and before a good end.
+func (r *run) overdue() error {
+	r.callerDone()
+	r.mu.Lock()
+	now := time.Now()
+	switch {
+	case r.ended:
+	case now.Sub(r.started) >= r.limits.Total:
+		r.endLocked(ReasonTime, "", nil)
+	case !r.waiting && r.workLeft(now) <= 0:
+		r.endLocked(ReasonWork, "", nil)
+	}
+	r.mu.Unlock()
+	return r.over()
+}
+
 // over returns the error of a run that has ended, and nil before and after a
 // good end.
 func (r *run) over() error {
@@ -137,18 +155,19 @@ func (r *run) over() error {
 
 // wait stops the clock for work while the storage does something.
 func (r *run) wait() error {
+	if err := r.overdue(); err != nil {
+		return err
+	}
 	r.mu.Lock()
-	if now := time.Now(); !r.ended && r.workLeft(now) <= 0 {
-		r.endLocked(ReasonWork, "", nil)
-	} else if !r.ended {
+	if !r.ended {
 		r.workTimer.Stop()
-		r.waiting, r.since = true, now
+		r.waiting, r.since = true, time.Now()
 	}
 	r.mu.Unlock()
 	return r.over()
 }
 
-// resume starts the clock for work again.
+// resume starts the clock for work again, unless the run is over by now.
 func (r *run) resume() error {
 	r.mu.Lock()
 	if !r.ended {
@@ -158,7 +177,7 @@ func (r *run) resume() error {
 		r.workTimer.Reset(r.workLeft(now))
 	}
 	r.mu.Unlock()
-	return r.over()
+	return r.overdue()
 }
 
 // read returns a part of the file. The bytes are only valid until the next read.
@@ -203,8 +222,6 @@ func (r *run) read(offset int64, length uint32) ([]byte, error) {
 	if got.n == len(buffer) && (got.err == nil || errors.Is(got.err, io.EOF)) {
 		return buffer, nil
 	}
-	// The function may have seen the end of the caller's context first.
-	r.callerDone()
 	switch {
 	case got.n < 0 || got.n > len(buffer):
 		r.end(ReasonStorage, "it returned an impossible count", got.err)
@@ -248,7 +265,7 @@ type outcome struct {
 
 // finish ends the run after the module returned, unless it has ended before.
 func (r *run) finish(o outcome) {
-	if r.over() != nil {
+	if r.overdue() != nil {
 		return
 	}
 	switch {

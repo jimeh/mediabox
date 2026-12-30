@@ -56,7 +56,8 @@ for _, stream := range probe.Facts.Streams {
 - `Source.ReadAt` can read from anywhere, such as a file or an object store.
 - `Limits` belong to the caller. The defaults are 256 MiB of memory, 64 MiB in
   1,000 requests, 8 MiB of output, 30 seconds of work and 5 minutes in all.
-- The caller decides how many runs there are at the same time.
+- The caller decides how many runs there are at the same time. With wazero, one can
+  take up to twice its memory limit and 160 MiB from your process.
 
 It works on Linux, macOS and Windows, on amd64 and arm64, and needs Go 1.27 but
 no C compiler.

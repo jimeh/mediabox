@@ -24,6 +24,9 @@ type Source struct {
 	// not return then, its goroutine and up to 256 KiB of memory stay until it
 	// does, and its result is ignored. What ReadAt needs must stay usable until
 	// then, also after Engine.Close.
+	//
+	// A panic in ReadAt ends the whole program, because the caller of the run
+	// cannot recover what happens on another goroutine.
 	ReadAt func(ctx context.Context, p []byte, off int64) (int, error)
 }
 
@@ -41,13 +44,16 @@ func FromReaderAt(r io.ReaderAt, size int64) Source {
 // extension returns the hint as a number with the first character in the lowest
 // byte, or 0 if there is none.
 func (s Source) extension() uint64 {
-	text := strings.ToLower(strings.TrimPrefix(s.Extension, "."))
+	text := strings.TrimPrefix(s.Extension, ".")
 	if len(text) > 8 {
 		return 0
 	}
 	var n uint64
 	for i := range len(text) {
 		c := text[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
 		if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
 			return 0
 		}

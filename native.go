@@ -2,12 +2,10 @@ package mediabox
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"io"
-	"sync"
 
 	"github.com/jimeh/mediabox/internal/native"
 	"github.com/jimeh/mediabox/internal/wire"
@@ -50,6 +48,11 @@ func newNative(ctx context.Context, config Config, files builtFiles) (ready, err
 	if err != nil {
 		return ready{}, loadError(err)
 	}
+	// The program has its own copy of the module. This one has the texts that
+	// warnings are compared with, and is only read when there is one.
+	if err := files.module.Check(); err != nil {
+		return ready{}, loadError(err)
+	}
 	known := knownText(files.module)
 	// There are two ways to start it, and only Linux has the first.
 	var inMemory error
@@ -71,19 +74,6 @@ func newNative(ctx context.Context, config Config, files builtFiles) (ready, err
 		}
 	}
 	return startNative(ctx, program, &module, known)
-}
-
-// knownText returns a function that says if a text is part of the module. It
-// unpacks the module when it is first needed.
-func knownText(module builtFile) func(string) bool {
-	load := sync.OnceValue(func() []byte {
-		data, err := module.Load()
-		if err != nil {
-			return nil
-		}
-		return data
-	})
-	return func(text string) bool { return bytes.Contains(load(), []byte(text)) }
 }
 
 // startNative starts the program once without a job. It closes the program if

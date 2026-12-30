@@ -29,6 +29,12 @@ The package checks the order, the number and every value: unknown names,
 impossible numbers and characters that no technical name has end the run. A
 taken-over module can still return wrong facts that look right.
 
+The text of a warning has to be a constant in the data of the module, up to its
+end. Its start is not compared, because the linker joins texts that end in the
+same way. So a taken-over module can choose among the texts of FFmpeg and their
+ends, of which some are only a few characters long, and how often each comes. It
+can give away a little of the file like that, or with facts that look right.
+
 ## One run
 
 Both runners send every request through the same Go code, so limits and results
@@ -38,12 +44,15 @@ are the same.
   and requests are checked before the caller's function is called.
 - **A slow or hanging storage.** `Source.ReadAt` runs on a goroutine of its own
   with a buffer of its own. A run never waits for it longer than its limits
-  allow. A result that comes later is dropped.
+  allow. A result that comes later is dropped. A panic in it ends the caller's
+  program.
 - **Time.** `Work` is the time without waiting for the storage. `Total` is all of
   it.
 - **Memory.** The module's memory cannot grow above the limit. The runner itself
-  needs some more.
+  needs some more, and [wazero](#wazero) can need much more.
 - **The end.** The first reason counts. It is one of a fixed list, see `Reason`.
+  The caller's context and both times are also checked after every read and before
+  a good end, because a timer can be late.
 
 The module stops extra lookups by itself before a limit would end the run. The
 fact that it looked for is unknown then.
@@ -65,6 +74,11 @@ that go over them.
   is not allowed, it is unpacked into `Config.ProgramDir` or a private temporary
   folder, and its checksum is compared when an engine starts. Somebody who can
   write there can replace it, so protect the folder.
+- An unpacked program that is gone is written again when the next run starts, also
+  if its folder is gone. In place of a temporary folder there is a new one, because
+  somebody else could have taken the name of the old one.
+- The checksum of the embedded module is compared too when an engine starts, because
+  warnings are compared with its texts later.
 
 `Auto` falls back to wazero if the program cannot be unpacked or started, and
 `Engine.FallbackReason` says why. A run that fails is never repeated in wazero.
@@ -74,6 +88,19 @@ that go over them.
 The module is compiled to machine code when an engine starts, which takes
 seconds. Each run gets an instance and a memory of its own. If the system does
 not allow machine code to be made, `New` fails.
+
+All memory of a run belongs to the caller's process, and that can be more than
+`Limits.Memory`:
+
+- When the module's memory grows, it is copied to a larger one. For a moment there
+  are both, together up to twice the limit.
+- When the module calls itself for ever, wazero doubles its stack up to a fixed
+  size, which takes about 160 MiB in all. It has no option for that.
+
+So one run with the default limits can need about 670 MiB until the garbage
+collector has run, and the caller has to plan for that when it starts several at
+once. The native program needs its memory in a process of its own, and nothing of
+it in the caller's.
 
 ## What it does not protect against
 

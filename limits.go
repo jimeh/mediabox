@@ -12,7 +12,9 @@ import (
 // is zero has the value of DefaultLimits. There is no way to turn a limit off.
 type Limits struct {
 	// Memory is the memory of the module, in bytes. It is rounded down to 64 KiB
-	// and can be at most 1 GiB. The runner itself needs some more.
+	// and can be at most 1 GiB. The runner itself needs some more. With Wazero, a
+	// run can take up to twice this and about 160 MiB from the caller's process,
+	// see Engine. With Native, nothing of it is in the caller's process.
 	Memory int64
 	// ReadBytes is how much is read from the file. Bytes that are read twice
 	// count twice.

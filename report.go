@@ -70,7 +70,8 @@ type Warning struct {
 }
 
 const (
-	maxWarnings    = 32
+	maxWarnings = 32
+	// maxWarningText is where the module cuts off a longer text.
 	maxWarningText = 200
 	// maxWarningChecks limits how often the module is searched for a text.
 	maxWarningChecks = 2 * maxWarnings
@@ -78,8 +79,8 @@ const (
 
 // warnings collects the warnings of one run.
 type warnings struct {
-	// known says if a text is part of the module. If it is nil, every text is
-	// accepted.
+	// known says if a text is a constant of the module, see knownText. If it is
+	// nil, every text is accepted.
 	known   func(string) bool
 	list    []Warning
 	dropped int
@@ -113,12 +114,18 @@ func (w *warnings) accept(level uint32, data []byte) bool {
 	added := Warning{Level: int(level), Component: string(component), Template: string(template), Count: 1}
 	if w.known != nil {
 		w.checks++
-		if !w.known(added.Component) || !w.known(added.Template) {
+		if !w.knownComponent(added.Component) || !w.known(added.Template) {
 			return false
 		}
 	}
 	w.list = append(w.list, added)
 	return true
+}
+
+// knownComponent also accepts the name of the module's own code, which the
+// compiler puts into the instructions and not into the data.
+func (w *warnings) knownComponent(text string) bool {
+	return text == "" || text == "mediabox" || w.known(text)
 }
 
 func printable(text []byte) bool {

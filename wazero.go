@@ -165,8 +165,8 @@ func (m *guestMemory) Reallocate(size uint64) []byte {
 // nor the run uses it.
 func (m *guestMemory) Free() {}
 
-// A function below stops the module with a panic when the run has ended. wazero
-// turns that into the error of the call.
+// A function below stops the module with a panic, such as when the run has ended.
+// wazero turns that into the error of the call.
 
 func runOf(ctx context.Context) *run {
 	r, ok := ctx.Value(runKey{}).(*run)
@@ -176,20 +176,22 @@ func runOf(ctx context.Context) *run {
 	return r
 }
 
-// guestBytes returns a part of the module's memory. A pointer outside of it is
-// the same as an access outside of it.
-func guestBytes(r *run, module api.Module, pointer, length uint32) []byte {
+// errOutside stops the module like an access outside of its memory. It does not
+// end the run, because finish knows the reason.
+var errOutside = errors.New("a pointer outside of the memory")
+
+// guestBytes returns a part of the module's memory.
+func guestBytes(module api.Module, pointer, length uint32) []byte {
 	b, ok := module.Memory().Read(pointer, length)
 	if !ok {
-		r.end(ReasonTrap, "", nil)
-		panic(r.over())
+		panic(errOutside)
 	}
 	return b
 }
 
 func guestRead(ctx context.Context, module api.Module, offset int64, pointer, length uint32) int32 {
 	r := runOf(ctx)
-	to := guestBytes(r, module, pointer, length)
+	to := guestBytes(module, pointer, length)
 	data, err := r.read(offset, length)
 	if err != nil {
 		panic(err)
@@ -216,7 +218,7 @@ func guestWarn(ctx context.Context, module api.Module, level, pointer, length ui
 
 // guestOutput returns a record or a warning that may be used.
 func guestOutput(r *run, module api.Module, pointer, length uint32) []byte {
-	data := guestBytes(r, module, pointer, length)
+	data := guestBytes(module, pointer, length)
 	if length > wire.MaxRecord {
 		r.end(ReasonProtocol, "a record that is too large", nil)
 	}

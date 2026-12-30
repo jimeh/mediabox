@@ -27,6 +27,18 @@ func wave() []byte {
 	return append(b, make([]byte, rate*frame)...)
 }
 
+// builtModule returns the embedded module.
+func builtModule(t testing.TB) builtFile {
+	t.Helper()
+	module := embedded.Module()
+	if err := module.Check(); errors.Is(err, embedded.ErrMissing) {
+		testbed.Unbuilt(t, "the module")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	return module
+}
+
 // The embedded files work with both runners and give the same.
 func TestBuiltFiles(t *testing.T) {
 	t.Parallel()

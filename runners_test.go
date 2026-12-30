@@ -1,6 +1,7 @@
 package mediabox
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -40,6 +41,9 @@ func TestRunnersAgree(t *testing.T) {
 		{"a read to outside of the memory", script.ReadOutside(), Limits{}, ReasonTrap, 0},
 		{"a record from outside of the memory", script.RecordOutside(), Limits{}, ReasonTrap, 0},
 		{"a warning from outside of the memory", script.WarnOutside(), Limits{}, ReasonTrap, 0},
+		{"the same read after no memory", script.Grow().ReadOutside(), small, ReasonMemory, 0},
+		{"the same record after no memory", script.Grow().RecordOutside(), small, ReasonMemory, 0},
+		{"the same warning after no memory", script.Grow().WarnOutside(), small, ReasonMemory, 0},
 		{"a loop", script.Loop(), short, ReasonWork, 0},
 		{"a negative offset", script.Read(-1, 1), Limits{}, ReasonOutside, 0},
 		{"the largest offset", script.Read(1<<63-1, 1), Limits{}, ReasonOutside, 0},
@@ -47,7 +51,7 @@ func TestRunnersAgree(t *testing.T) {
 		{"no byte", script.Read(0, 0), Limits{}, ReasonOutside, 0},
 		{"too many requests", script.Read(0, 1).Again(), Limits{Requests: 7}, ReasonRequests, 0},
 		{"too many bytes", script.Read(0, 10).Again(), Limits{ReadBytes: 100}, ReasonBytes, 0},
-		{"too many warnings", script.Warn(24, "", "x").Again(), Limits{Output: 1000}, ReasonOutput, 0},
+		{"too many warnings", script.Warn(24, "", "the index is missing").Again(), Limits{Output: 1000}, ReasonOutput, 0},
 		{"too many records", script.Record(wire.RecordFile, strings.Repeat("x", 500)), Limits{Output: 500}, ReasonOutput, 0},
 		{"a record of an unknown kind", oneStream.Record(99, "{}"), Limits{}, ReasonProtocol, 0},
 		{"packets without being asked", oneStream.Record(wire.RecordPackets, ""), Limits{}, ReasonProtocol, 0},
@@ -83,6 +87,35 @@ func TestRunnersAgree(t *testing.T) {
 				t.Errorf("the results differ:\n%+v\n%+v", probes[0], probes[1])
 			}
 		})
+	}
+}
+
+// The caller cancels while its storage returns all bytes, and nobody has told the
+// run yet.
+func TestCancelDuringAGoodRead(t *testing.T) {
+	for _, e := range []*Engine{
+		newTestEngine(t, Config{Program: testbed.Program(t, "script")}, builtFiles{}),
+		newTestEngine(t, Config{Backend: Wazero}, builtFiles{module: file(testbed.Guest)}),
+	} {
+		for name, script := range map[string]testbed.Script{
+			"the last one": oneStream, "one of many": testbed.Script(nil).Read(0, 1).Again(),
+		} {
+			t.Run(e.Backend().String()+"/"+name, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				source := scriptSource(script)
+				read := source.ReadAt
+				source.ReadAt = func(ctx context.Context, p []byte, off int64) (int, error) {
+					cancel()
+					return read(ctx, p, off)
+				}
+				probe, report, err := e.Probe(lateContext{ctx}, source, ProbeOptions{})
+				wantReason(t, ReasonCanceled, report, err)
+				if probe != nil || report.Requests != 1 {
+					t.Errorf("got %+v after %d requests", probe, report.Requests)
+				}
+			})
+		}
 	}
 }
 
@@ -131,7 +164,14 @@ func TestReportHasNoTextOfTheFile(t *testing.T) {
 		Warn(24, "demuxer", "the packet %d is damaged\n").
 		Warn(16, "", "the index is missing").
 		Warn(24, "demuxer", secret).
-		Warn(24, secret, "the index is missing")
+		Warn(24, secret, "the index is missing").
+		// Parts of constants, which could spell anything.
+		Warn(24, "demuxer", "the ").
+		Warn(24, "demuxer", "m").
+		Warn(24, "de", "the index is missing").
+		// The names of the module's functions, which are not in its data.
+		Warn(24, "demuxer", "mediabox").
+		Warn(24, "demuxer", "memory")
 	for name, script := range map[string]testbed.Script{
 		"a record that is no JSON":   script.Record(wire.RecordFile, secret),
 		"a record with another name": script.Record(wire.RecordFile, `{"`+secret+`":1}`),
@@ -143,7 +183,7 @@ func TestReportHasNoTextOfTheFile(t *testing.T) {
 				{24, "demuxer", "the packet %d is damaged", 2},
 				{16, "", "the index is missing", 1},
 			}
-			if !slices.Equal(report.Warnings, want) || report.DroppedWarnings != 2 {
+			if !slices.Equal(report.Warnings, want) || report.DroppedWarnings != 7 {
 				t.Errorf("got %+v and %d dropped", report.Warnings, report.DroppedWarnings)
 			}
 			for ; err != nil; err = unwrap(err) {

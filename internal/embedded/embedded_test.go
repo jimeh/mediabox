@@ -12,6 +12,7 @@ import (
 
 func TestLoad(t *testing.T) {
 	const name = "module/mediabox.wasm"
+	const long = "internal/embedded/files/" + name
 	pack := func(data []byte) *fstest.MapFile {
 		var b bytes.Buffer
 		w := gzip.NewWriter(&b)
@@ -39,20 +40,24 @@ func TestLoad(t *testing.T) {
 		want error
 	}{
 		{"a good file", packed, sums, nil},
-		{"a longer path in the list", packed, line(good, "internal/embedded/files/"+name), nil},
+		{"longer paths in the list", packed, line(packed.Data, long+".gz") + line(good, long), nil},
 		{"only a placeholder", nil, sums, ErrMissing},
 		{"another content", pack([]byte("other")), sums, ErrDamaged},
 		{"cut off", cut, sums, ErrDamaged},
 		{"not compressed", &fstest.MapFile{Data: good}, sums, ErrDamaged},
 		{"no checksum", packed, "", ErrDamaged},
-		{"half a checksum", packed, "abcd  " + name, ErrDamaged},
+		{"half a checksum", packed, "abcd  " + name + "\nabcd  " + name + ".gz\n", ErrDamaged},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			files := fstest.MapFS{"files/module/placeholder.txt": {}}
 			if test.file != nil {
 				files["files/"+name+".gz"] = test.file
 			}
-			data, err := File{files: files, sums: test.sums, name: name}.Load()
+			file := File{files: files, sums: test.sums, name: name}
+			if err := file.Check(); !errors.Is(err, test.want) {
+				t.Errorf("Check: got %v, want %v", err, test.want)
+			}
+			data, err := file.Load()
 			if !errors.Is(err, test.want) {
 				t.Fatalf("got %v, want %v", err, test.want)
 			}

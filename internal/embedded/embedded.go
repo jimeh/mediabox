@@ -56,10 +56,13 @@ func Program() File {
 }
 
 // Sum returns the SHA-256 that the unpacked file must have.
-func (f File) Sum() ([sha256.Size]byte, error) {
+func (f File) Sum() ([sha256.Size]byte, error) { return f.sum(f.name) }
+
+// sum returns the checksum in the list for a path below the folder "files".
+func (f File) sum(path string) ([sha256.Size]byte, error) {
 	for line := range strings.Lines(f.sums) {
 		text, name, ok := strings.Cut(strings.TrimSpace(line), "  ")
-		if !ok || name != f.name && !strings.HasSuffix(name, "/"+f.name) {
+		if !ok || name != path && !strings.HasSuffix(name, "/"+path) {
 			continue
 		}
 		sum, err := hex.DecodeString(text)
@@ -71,12 +74,34 @@ func (f File) Sum() ([sha256.Size]byte, error) {
 	return [sha256.Size]byte{}, ErrDamaged
 }
 
-// Load unpacks the file and checks it.
-func (f File) Load() ([]byte, error) {
+// Check says if Load would return the file, without unpacking it.
+func (f File) Check() error {
+	packed, err := f.packed()
+	if err != nil {
+		return err
+	}
+	want, err := f.sum(f.name + ".gz")
+	if err != nil {
+		return err
+	}
+	if sha256.Sum256(packed) != want {
+		return ErrDamaged
+	}
+	return nil
+}
+
+func (f File) packed() ([]byte, error) {
 	packed, err := fs.ReadFile(f.files, "files/"+f.name+".gz")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrMissing
-	} else if err != nil {
+	}
+	return packed, err
+}
+
+// Load unpacks the file and checks it.
+func (f File) Load() ([]byte, error) {
+	packed, err := f.packed()
+	if err != nil {
 		return nil, err
 	}
 	want, err := f.Sum()

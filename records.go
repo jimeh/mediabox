@@ -262,7 +262,11 @@ func (r *records) addStream(data []byte) error {
 	default:
 		return errContent
 	}
+	if len(s.Dispositions) > wire.MaxDispositions {
+		return errCount
+	}
 	if !names(s.Codec, s.Profile) || !names(s.Dispositions...) || slices.Contains(s.Dispositions, "") ||
+		repeated(s.Dispositions) ||
 		s.BitRate < 0 || !s.TimeBase.valid() ||
 		s.Language != nil && !language.MatchString(*s.Language) ||
 		s.Video != nil && s.Kind != KindVideo || s.Audio != nil && s.Kind != KindAudio {
@@ -303,6 +307,16 @@ func (r *records) addStream(data []byte) error {
 		r.tags.Streams = append(r.tags.Streams, nil)
 	}
 	return nil
+}
+
+// repeated says if a text is there twice.
+func repeated(texts []string) bool {
+	for i, text := range texts {
+		if slices.Contains(texts[:i], text) {
+			return true
+		}
+	}
+	return false
 }
 
 // names says if each text is empty or a technical name.

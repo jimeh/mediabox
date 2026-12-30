@@ -13,18 +13,29 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 )
 
 // Program is a program that can be started many times, also at the same time.
 type Program struct {
-	path string
 	// image keeps a program in memory that has no file.
 	image *os.File
-	// write puts a missing file back. It is nil if the file is not ours.
-	write func() error
+	// file says how to write the program. It is nil if the file is not ours.
+	file *file
+
+	// mu guards the fields below, and is held while a missing file is written.
+	mu   sync.Mutex
+	path string
 	// temporary is a folder to remove at the end, if there is one.
 	temporary string
+}
+
+// file is what a file has to be.
+type file struct {
+	dir  string // or empty for a private temporary one
+	sum  [sha256.Size]byte
+	load func() ([]byte, error)
 }
 
 // FromPath returns a program that somebody else put at path.
@@ -40,34 +51,90 @@ func FromPath(path string) (*Program, error) {
 // file that is already there if it has the right content. Without a dir it makes
 // a private temporary one. It calls load whenever it has to write the file.
 func FromFile(dir string, sum [sha256.Size]byte, load func() ([]byte, error)) (*Program, error) {
-	p := &Program{}
+	if dir != "" {
+		var err error
+		if dir, err = filepath.Abs(dir); err != nil {
+			return nil, err
+		}
+	}
+	p := &Program{file: &file{dir: dir, sum: sum, load: load}}
+	if dir != "" {
+		p.path = p.file.in(dir)
+		if matches(p.path, sum) {
+			return p, nil
+		}
+	}
+	if err := p.write(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// in returns the path of the file in a folder.
+func (f *file) in(dir string) string {
+	path := filepath.Join(dir, "mediabox-"+hex.EncodeToString(f.sum[:]))
+	if runtime.GOOS == "windows" {
+		path += ".exe"
+	}
+	return path
+}
+
+// write writes the file, and makes its folder if that is missing. Without a
+// folder of the caller, it always takes a new one: in a folder that others can
+// write to, somebody else may have made one with the name of ours since it is
+// gone.
+func (p *Program) write() error {
+	dir := p.file.dir
 	var err error
 	if dir == "" {
 		dir, err = os.MkdirTemp("", "mediabox-")
-		p.temporary = dir
-	} else if dir, err = filepath.Abs(dir); err == nil {
+	} else {
 		err = os.MkdirAll(dir, 0o700)
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	p.path = filepath.Join(dir, "mediabox-"+hex.EncodeToString(sum[:]))
-	if runtime.GOOS == "windows" {
-		p.path += ".exe"
+	path := p.file.in(dir)
+	data, err := p.file.load()
+	if err == nil {
+		err = replace(path, p.file.sum, data)
 	}
-	p.write = func() error {
-		data, err := load()
-		if err != nil {
-			return err
+	if p.file.dir != "" {
+		return err
+	}
+	if err != nil {
+		return errors.Join(err, os.RemoveAll(dir))
+	}
+	if p.temporary != "" {
+		// It is empty if it is still ours, and otherwise it stays.
+		_ = os.Remove(p.temporary)
+	}
+	p.path, p.temporary = path, dir
+	return nil
+}
+
+// restore writes the file again if the one at path, which could not be started,
+// is gone and nobody else has done it since.
+func (p *Program) restore(path string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.path != path {
+		return nil
+	}
+	if p.file.dir != "" {
+		// Another engine with the same folder may have written it.
+		if _, err := os.Stat(path); err == nil {
+			return nil
 		}
-		return replace(p.path, sum, data)
 	}
-	if !matches(p.path, sum) {
-		if err := p.write(); err != nil {
-			return nil, errors.Join(err, p.Close())
-		}
-	}
-	return p, nil
+	return p.write()
+}
+
+// where returns the path of the program.
+func (p *Program) where() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.path
 }
 
 // matches says if path is a file with this content that can be started.
@@ -100,6 +167,11 @@ func replace(path string, sum [sha256.Size]byte, data []byte) error {
 		err = os.Chmod(f.Name(), 0o500)
 	}
 	if err == nil {
+		if runtime.GOOS == "windows" {
+			// Windows does not replace a file that is read-only, as Chmod has made
+			// the last one. There may be none, and Rename says what is wrong.
+			_ = os.Chmod(path, 0o600)
+		}
 		err = os.Rename(f.Name(), path)
 	}
 	if err == nil {
@@ -124,13 +196,14 @@ func (p *Program) Start(ctx context.Context) (*Process, error) {
 	wait := 2 * time.Millisecond
 	restored := false
 	for try := 1; ; try++ {
-		process, err := p.start()
+		path := p.where()
+		process, err := p.start(path)
 		switch {
 		case err == nil:
 			return process, nil
-		case errors.Is(err, fs.ErrNotExist) && p.write != nil && !restored:
+		case errors.Is(err, fs.ErrNotExist) && p.file != nil && !restored:
 			restored = true
-			if err := p.write(); err != nil {
+			if err := p.restore(path); err != nil {
 				return nil, err
 			}
 		// A process that another goroutine starts at the same time can hold the
@@ -150,9 +223,9 @@ func (p *Program) Start(ctx context.Context) (*Process, error) {
 	}
 }
 
-func (p *Program) start() (*Process, error) {
+func (p *Program) start(path string) (*Process, error) {
 	cmd := &exec.Cmd{
-		Path:        p.path,
+		Path:        path,
 		Args:        []string{"mediabox"},
 		Env:         []string{},
 		SysProcAttr: attributes(),
@@ -166,7 +239,9 @@ func (p *Program) start() (*Process, error) {
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, errors.Join(err, in.Close())
+		// Start returns this error, and closes both ends of the first pipe.
+		cmd.Err = err
+		return nil, cmd.Start()
 	}
 	// Start closes the pipes if it fails.
 	if err := cmd.Start(); err != nil {
@@ -178,6 +253,8 @@ func (p *Program) start() (*Process, error) {
 
 // Close removes what the program needed. No process of it may run any more.
 func (p *Program) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	var err error
 	if p.image != nil {
 		err = p.image.Close()

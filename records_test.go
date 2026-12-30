@@ -133,6 +133,13 @@ func TestRecordsThatAreRefused(t *testing.T) {
 	video := func(rest string) entry { return stream(`,"kind":"video","video":{` + rest + `}`) }
 	tags := func(rest string) entry { return entry{wire.RecordFileTags, `{` + rest + `}`} }
 	one := file(`,"streams":1`)
+	dispositions := func(count int) entry {
+		var names []string
+		for i := range count {
+			names = append(names, fmt.Sprintf(`"d%d"`, i))
+		}
+		return stream(`,"kind":"data","dispositions":[` + strings.Join(names, ",") + `]`)
+	}
 	manyTags := tags(`"tags":[` + strings.Repeat(`["",""],`, 2999) + `["",""]]`)
 
 	for _, test := range []struct {
@@ -173,6 +180,8 @@ func TestRecordsThatAreRefused(t *testing.T) {
 		{"a codec of 97 characters", errContent, []entry{one, stream(`,"kind":"data","codec":"` + strings.Repeat("a", 97) + `"`)}},
 		{"a language with a space", errContent, []entry{one, stream(`,"kind":"data","language":"my film"`)}},
 		{"an empty disposition", errContent, []entry{one, stream(`,"kind":"data","dispositions":[""]`)}},
+		{"32 dispositions", errCount, []entry{one, dispositions(32)}},
+		{"a disposition twice", errContent, []entry{one, stream(`,"kind":"data","dispositions":["dub","default","dub"]`)}},
 		{"sound with a picture", errContent, []entry{one, stream(`,"kind":"audio","video":{}`)}},
 		{"a time base of 1/0", errContent, []entry{one, stream(`,"kind":"data","time_base":[1,0]`)}},
 		{"a negative width", errContent, []entry{one, video(`"width":-1`)}},
@@ -188,6 +197,11 @@ func TestRecordsThatAreRefused(t *testing.T) {
 			}
 		})
 	}
+	t.Run("not 31 dispositions", func(t *testing.T) {
+		if err := addAll(newRecords(wire.JobProbe, true), []entry{one, dispositions(31)}); err != nil {
+			t.Errorf("got %v", err)
+		}
+	})
 	t.Run("tags that nobody asked for", func(t *testing.T) {
 		if err := addAll(newRecords(wire.JobProbe, false), []entry{file(``), tags(`"tags":[]`)}); err != errKind {
 			t.Errorf("got %v", err)
@@ -224,10 +238,7 @@ func TestPacketsThatAreRefused(t *testing.T) {
 
 func TestWarnings(t *testing.T) {
 	searched := 0
-	w := warnings{known: func(text string) bool {
-		searched++
-		return !strings.HasPrefix(text, "x")
-	}}
+	w := warnings{known: func(string) bool { return true }}
 	add := func(count int, prefix string) {
 		for i := range count {
 			w.add(16, fmt.Append(nil, "\x00", prefix, i))
@@ -250,9 +261,16 @@ func TestWarnings(t *testing.T) {
 	if len(w.list) != maxWarnings || w.dropped != 7+9 {
 		t.Errorf("got %d and %d dropped", len(w.list), w.dropped)
 	}
+	// The module's own code has this name, which is not in its data.
+	w = warnings{known: func(text string) bool { return text == "a text" }}
+	w.add(24, []byte("mediabox\x00a text"))
+	w.add(24, []byte("a text\x00mediabox"))
+	if len(w.list) != 1 || w.list[0].Component != "mediabox" || w.dropped != 1 {
+		t.Errorf("got %+v and %d dropped", w.list, w.dropped)
+	}
 
 	// A flood of unknown texts must not search the module each time.
-	w = warnings{known: w.known}
+	w = warnings{known: func(string) bool { searched++; return false }}
 	searched = 0
 	add(1000, "x")
 	if len(w.list) != 0 || w.dropped != 1000 || searched > 2*maxWarningChecks {
