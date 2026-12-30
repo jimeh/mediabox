@@ -4,12 +4,13 @@
 # Needs Docker.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=testmedia/download.sh
 . "$here/download.sh"
 mkdir -p "$1/downloads"
 out=$(cd "$1" && pwd)
 shift
 
-[[ -n ${SKIP_IMAGE:-} ]] || docker build -q --platform linux/amd64 -t mediabox-testmedia "$here" >/dev/null
+"$here/../scripts/image.sh" mediabox-testmedia "$here/Dockerfile"
 
 # Files that others published, which some recipes need.
 while read -r sum name url; do

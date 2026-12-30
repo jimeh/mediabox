@@ -1,0 +1,24 @@
+# These checks are left out:
+# - easily-swappable-parameters, signed-bitwise, include-cleaner: too many harmless findings
+# - DeprecatedOrUnsafeBufferHandling: wants functions of Annex K, which no C library here has
+# - unused-parameters: the compiler warns about them already
+# - use-internal-linkage: does not know what a module exports or replaces
+# - no-int-to-ptr: addresses in the module are integers for its host
+Checks: >
+  bugprone-*,
+  clang-analyzer-*,
+  misc-*,
+  performance-*,
+  readability-else-after-return,
+  readability-inconsistent-declaration-parameter-name,
+  readability-misleading-indentation,
+  readability-non-const-parameter,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-signed-bitwise,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  -misc-include-cleaner,
+  -misc-unused-parameters,
+  -misc-use-internal-linkage,
+  -performance-no-int-to-ptr
+WarningsAsErrors: '*'
+HeaderFilterRegex: 'module/.*\.h$'

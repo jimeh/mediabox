@@ -4,6 +4,7 @@
 # license are left out unless the option is given.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=testmedia/download.sh
 . "$here/download.sh"
 all=
 if [[ $1 = --without-license ]]; then

@@ -42,7 +42,7 @@ description = "Check the GitHub Actions workflows"
 run = '''
 if [ -d .github/workflows ]; then
   actionlint -shellcheck= -pyflakes=
-  zizmor --offline .github/workflows
+  zizmor --offline .github
 fi
 '''
 
