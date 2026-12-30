@@ -27,7 +27,22 @@ INFO = element(0x1549A966, [(0x2AD7B1, number(1000000)), (0x4489, struct.pack(">
 
 
 def tracks(*more):
-    return element(0x1654AE6B, [(0xAE, [(0xD7, number(1)), (0x73C5, number(1)), (0x83, number(1)), (0x86, b"V_VP9"), (0xE0, [(0xB0, number(1280)), (0xBA, number(720))]), *more])])
+    return element(
+        0x1654AE6B,
+        [
+            (
+                0xAE,
+                [
+                    (0xD7, number(1)),
+                    (0x73C5, number(1)),
+                    (0x83, number(1)),
+                    (0x86, b"V_VP9"),
+                    (0xE0, [(0xB0, number(1280)), (0xBA, number(720))]),
+                    *more,
+                ],
+            )
+        ],
+    )
 
 
 def cluster(*blocks):
@@ -60,7 +75,12 @@ def add(recipe, ff, picture, tmp, out):
 
     @hostile(".mkv")
     def codec_data_of_500_megabytes():
-        start = head(0x1654AE6B, 501 * MEGABYTE) + head(0xAE, 500 * MEGABYTE + 100) + element(0xD7, number(1)) + element(0x86, b"V_VP9")
+        start = (
+            head(0x1654AE6B, 501 * MEGABYTE)
+            + head(0xAE, 500 * MEGABYTE + 100)
+            + element(0xD7, number(1))
+            + element(0x86, b"V_VP9")
+        )
         return FILE + INFO + start + head(0x63A2, 500 * MEGABYTE), 600 * MEGABYTE
 
     @hostile(".mkv")
@@ -95,7 +115,9 @@ def add(recipe, ff, picture, tmp, out):
     @hostile(".mkv")
     def packed_packets():
         packed = unpacks_to_512_megabytes()
-        return FILE + INFO + tracks((0x6D80, [(0x6240, [(0x5034, [(0x4254, number(0))])])])) + cluster(packed, packed), 0
+        return FILE + INFO + tracks((0x6D80, [(0x6240, [(0x5034, [(0x4254, number(0))])])])) + cluster(
+            packed, packed
+        ), 0
 
     @hostile(".mkv")
     def packed_codec_data():
@@ -109,7 +131,12 @@ def add(recipe, ff, picture, tmp, out):
 
     def with_samples(n):
         d = small()
-        for kind, table in ((b"stsz", (0, 1, n)), (b"stts", (0, 1, n, 1)), (b"ctts", (0, 1, n, 1)), (b"stsc", (0, 1, 1, n, 1))):
+        for kind, table in (
+            (b"stsz", (0, 1, n)),
+            (b"stts", (0, 1, n, 1)),
+            (b"ctts", (0, 1, n, 1)),
+            (b"stsc", (0, 1, 1, n, 1)),
+        ):
             d = replaced_boxes(d, kind, lambda _, table=table: words(*table))
         return d
 
