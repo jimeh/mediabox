@@ -26,7 +26,8 @@ program that is made from that module, or in wazero.
 | `*.go`              | The API, limits, the run that both runners share, checks of records |
 | `internal/wire`     | The frames between the package and the native program               |
 | `internal/native`   | Unpacks and starts the native program                               |
-| `internal/embedded` | The built files and their checksums                                 |
+| `internal/embedded` | The checksums of the built files, which are in its folder `files`   |
+| `cmd/fetch`         | Gets the built files from the release, for projects that use them   |
 | `internal/testbed`  | Only for tests: small modules, and a native program that is faked   |
 | `testmedia/`        | Media files, and the tests that read them                           |
 | `module/`, `host/`  | The module and the native program in C                              |
@@ -45,6 +46,7 @@ program that is made from that module, or in wazero.
 | `check:sums`     | Checks that the built files have the committed checksums               |
 | `test`           | Runs the Go tests, and skips those of files that are not built         |
 | `test:built`     | Runs the Go tests, and fails if the built files are missing            |
+| `test:consumer`  | Uses the built files from another module, as a project does            |
 | `test:media`     | Tests with generated media files, and with changed ones. Docker        |
 | `test:public`    | Tests with files that others published. Docker, downloads 45 files     |
 | `fuzz`           | Runs each fuzz test for 30 seconds                                     |
@@ -57,8 +59,11 @@ program that is made from that module, or in wazero.
 | `format:check`   | Checks the formatting                                                  |
 | `verify`         | Runs everything that CI runs on Linux. Docker                          |
 
-- The built files are not in Git. Without them the package compiles, but `New`
-  returns an error.
+- The built files are not in Git, but assets of a release. Tests get them from
+  `testbed.BuiltFiles`, and callers of `New` from `cmd/fetch`.
+- The workflow "Release built files" makes the release after `SHA256SUMS` changed.
+  Never run `scripts/release-files.sh` without `--dry-run`, and never change or
+  delete a release.
 - `test` needs a C compiler for the race detector.
 - An input that `fuzz` finds is written to `testdata/fuzz`. Commit it with the fix.
 
@@ -66,7 +71,8 @@ program that is made from that module, or in wazero.
 
 - **Opening files and starting processes** is forbidden in every package without
   an exception, also in tests. Only `internal/native` may, and for tests
-  `internal/testbed` and `testmedia`. The exceptions are in `.golangci.yml`. Never
+  `internal/testbed` and `testmedia`. `cmd/fetch` may open files and is the only one
+  that may use the network. The exceptions are in `.golangci.yml`. Never
   use a `nolint` comment for it, which `lint:go` rejects. The linter knows these
   functions by name, so add any that are missing.
 - **Tests that depend on time** use `testing/synctest`, with a native program that

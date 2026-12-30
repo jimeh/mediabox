@@ -154,28 +154,32 @@ func (m medium) open(t testing.TB) mediabox.Source {
 
 var backends = []mediabox.Backend{mediabox.Native, mediabox.Wazero}
 
+// shared is an engine that is started by the first test that needs it.
+type shared struct {
+	once   sync.Once
+	engine *mediabox.Engine
+	err    error
+}
+
 // started has the engines that all tests share, because wazero needs seconds to
 // compile the module. They live as long as the test binary.
-var started = map[mediabox.Backend]func() (*mediabox.Engine, error){
-	mediabox.Native: sync.OnceValues(func() (*mediabox.Engine, error) {
-		return mediabox.New(context.Background(), mediabox.Config{Backend: mediabox.Native})
-	}),
-	mediabox.Wazero: sync.OnceValues(func() (*mediabox.Engine, error) {
-		ctx := experimental.WithCompilationWorkers(context.Background(), runtime.GOMAXPROCS(0))
-		return mediabox.New(ctx, mediabox.Config{Backend: mediabox.Wazero})
-	}),
-}
+var started = map[mediabox.Backend]*shared{mediabox.Native: {}, mediabox.Wazero: {}}
 
 func engine(t testing.TB, backend mediabox.Backend) *mediabox.Engine {
 	t.Helper()
-	e, err := started[backend]()
-	if errors.Is(err, embedded.ErrMissing) {
-		testbed.Unbuilt(t, "the module")
+	files := testbed.BuiltFiles(t)
+	s := started[backend]
+	s.once.Do(func() {
+		ctx := experimental.WithCompilationWorkers(context.Background(), runtime.GOMAXPROCS(0))
+		s.engine, s.err = mediabox.New(ctx, mediabox.Config{Files: files, Backend: backend})
+	})
+	if errors.Is(s.err, embedded.ErrMissing) {
+		testbed.Unbuilt(t, "the native program")
 	}
-	if err != nil {
-		t.Fatal(err, errors.Unwrap(err))
+	if s.err != nil {
+		t.Fatal(s.err, errors.Unwrap(s.err))
 	}
-	return e
+	return s.engine
 }
 
 // probe returns the facts and tags of a healthy file, read with default limits.

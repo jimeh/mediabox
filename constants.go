@@ -12,7 +12,7 @@ func knownText(module builtFile) func(string) bool {
 	load := sync.OnceValue(func() []byte {
 		loaded, err := module.Load()
 		if err != nil {
-			return nil // Check has found nothing wrong, so this cannot happen.
+			return nil // The file is gone since Check, so every warning is dropped.
 		}
 		return bytes.Clone(dataSection(loaded))
 	})

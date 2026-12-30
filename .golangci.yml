@@ -41,7 +41,7 @@ linters:
           msg: *files
         - pkg: ^net(/.+)?$
           pattern: .
-          msg: No package may use the network.
+          msg: Only packages with an exception in .golangci.yml may use the network.
         - pkg: ^archive/zip$
           pattern: ^zip\.OpenReader$
           msg: *files
@@ -72,6 +72,11 @@ linters:
       # Only for tests. Plays the native program, and reads the built files.
       - path: ^internal/testbed/[^/]+\.go$
         linters: [forbidigo]
+      # Downloads the built files and writes them into another package. It must not
+      # start processes, so only these two messages are turned off.
+      - path: ^cmd/fetch/[^/]+\.go$
+        linters: [forbidigo]
+        text: may (open files|use the network)\.
       # Only tests. Read media files, and start ffprobe and strace in a container.
       - path: ^testmedia/[^/]+_test\.go$
         linters: [forbidigo]

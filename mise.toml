@@ -65,6 +65,10 @@ description = "Run the Go tests, and fail if the built files are missing"
 env = { CGO_ENABLED = "1", MEDIABOX_REQUIRE_BUILT = "1" }
 run = "go test -race -shuffle=on ./..."
 
+[tasks."test:consumer"]
+description = "Use the built files from another module. Needs those of all platforms"
+run = "bash scripts/test-consumer.sh"
+
 # Both run in containers without a network, see scripts/test-media.sh.
 [tasks."test:media"]
 description = "Test with generated media files, and with changed ones for $MEDIABOX_CHANGE_TIME. Docker"
@@ -98,6 +102,7 @@ run = [
   { task = "lint:c" },
   { task = "check:sums" },
   { task = "test:built" },
+  { task = "test:consumer" },
   { task = "test:media" },
   { task = "test:public" },
   { task = "fuzz" },

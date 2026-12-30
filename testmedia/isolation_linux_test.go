@@ -90,7 +90,9 @@ func TestOneRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := medium{name: filepath.Base(path), path: path, size: info.Size()}
-	config := mediabox.Config{Backend: mediabox.Native, Program: os.Getenv("MEDIABOX_ONE_PROGRAM")}
+	config := mediabox.Config{
+		Files: testbed.BuiltFiles(t), Backend: mediabox.Native, Program: os.Getenv("MEDIABOX_ONE_PROGRAM"),
+	}
 	e, err := mediabox.New(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)

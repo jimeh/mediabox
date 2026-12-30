@@ -9,7 +9,9 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/binary"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -378,7 +380,21 @@ func HostileProgram(t testing.TB) []byte {
 	return hostile(t, name+".gz")
 }
 
-func hostile(t testing.TB, name string) []byte {
+// BuiltFiles returns what mediabox.Config.Files needs, as the build wrote it. It
+// skips the test if the module is not built. A program can still be missing.
+func BuiltFiles(t testing.TB) fs.FS {
+	t.Helper()
+	files := os.DirFS(filepath.Join(root(t), "internal", "embedded", "files"))
+	if _, err := fs.Stat(files, "module/mediabox.wasm.gz"); errors.Is(err, fs.ErrNotExist) {
+		Unbuilt(t, "the module")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// root returns the root of the repository.
+func root(t testing.TB) string {
 	t.Helper()
 	folder, err := os.Getwd()
 	if err != nil {
@@ -386,14 +402,18 @@ func hostile(t testing.TB, name string) []byte {
 	}
 	for {
 		if _, err := os.Stat(filepath.Join(folder, "go.mod")); err == nil {
-			break
+			return folder
 		}
 		if filepath.Dir(folder) == folder {
 			t.Fatal("the root of the repository was not found")
 		}
 		folder = filepath.Dir(folder)
 	}
-	packed, err := os.ReadFile(filepath.Join(folder, "internal", "hostile", "files", filepath.FromSlash(name)))
+}
+
+func hostile(t testing.TB, name string) []byte {
+	t.Helper()
+	packed, err := os.ReadFile(filepath.Join(root(t), "internal", "hostile", "files", filepath.FromSlash(name)))
 	if err != nil {
 		Unbuilt(t, "the hostile module")
 	}

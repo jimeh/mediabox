@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jimeh/mediabox/internal/embedded"
@@ -17,7 +18,7 @@ import (
 	"github.com/jimeh/mediabox/internal/wire"
 )
 
-// damaged is an embedded file whose content is not that of the list.
+// damaged is a built file whose content is not that of the list.
 type damaged struct{ listed file }
 
 func (d damaged) Sum() ([32]byte, error) { return d.listed.Sum() }
@@ -47,13 +48,13 @@ func TestNew(t *testing.T) {
 		{"a native program that does not start", Config{}, builtFiles{guest, text}, Wazero, true, "", ""},
 		{"the same without a fallback", Config{Backend: Native}, builtFiles{guest, text}, 0, false, ReasonStart, "cannot be started"},
 		{"nothing works", Config{}, builtFiles{text, text}, 0, false, ReasonStart, "neither"},
-		{"nothing is embedded", Config{}, builtFiles{none, none}, 0, false, ReasonStart, "nothing is embedded"},
+		{"no files", Config{}, builtFiles{none, none}, 0, false, ReasonStart, "Config.Files has no built files"},
 		{"a damaged program", Config{}, builtFiles{guest, damaged{self}}, 0, false, ReasonStart, "damaged"},
 		{"a damaged module", Config{}, builtFiles{broken, self}, 0, false, ReasonStart, "damaged"},
 		{"a damaged module with Native", Config{Backend: Native}, builtFiles{broken, self}, 0, false, ReasonStart, "damaged"},
 		{"a damaged module with Wazero", Config{Backend: Wazero}, builtFiles{broken, none}, 0, false, ReasonStart, "damaged"},
 		{"a damaged module and no program", Config{}, builtFiles{broken, none}, 0, false, ReasonStart, "damaged"},
-		{"no module", Config{Backend: Native}, builtFiles{none, self}, 0, false, ReasonStart, "nothing is embedded"},
+		{"no module", Config{Backend: Native}, builtFiles{none, self}, 0, false, ReasonStart, "Config.Files has no built files"},
 		{"a program made from another module", Config{}, builtFiles{file(testbed.WASI), self}, 0, false, ReasonProtocol, "another module"},
 		{"a module that opens files", Config{Backend: Wazero}, builtFiles{file(testbed.WASI), none}, 0, false, ReasonStart, "wazero cannot start"},
 		{"another program", program("other-module"), builtFiles{guest, self}, Native, false, "", ""},
@@ -84,6 +85,37 @@ func TestNew(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The files of the caller are checked before anything of them is used.
+func TestConfigFiles(t *testing.T) {
+	other := fstest.MapFS{embedded.ModulePath: {Data: []byte("of another version")}}
+	for _, test := range []struct {
+		name    string
+		files   fs.FS
+		backend Backend
+		text    string
+	}{
+		{"none", nil, Auto, "Config.Files has no built files"},
+		{"none with Native", nil, Native, "Config.Files has no built files"},
+		{"none with Wazero", nil, Wazero, "Config.Files has no built files"},
+		{"an empty folder", fstest.MapFS{}, Auto, "Config.Files has no built files"},
+		{"of another version", other, Auto, "of another version"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := New(t.Context(), Config{Files: test.files, Backend: test.backend})
+			var got *Error
+			if !errors.As(err, &got) || got.Reason != ReasonStart || !strings.Contains(got.Error(), test.text) {
+				t.Errorf("got %v", err)
+			}
+		})
+	}
+	// A program of the caller needs no files.
+	e, err := New(t.Context(), Config{Program: testbed.Program(t, "script")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanUp(t, e)
 }
 
 // Only a program that cannot start on this system is a reason to use wazero.

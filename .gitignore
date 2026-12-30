@@ -1,9 +1,6 @@
 *.tmp
 # What the build keeps to be faster the next time.
 /.build/
-# Built files are not on the main branch. A placeholder in each folder lets Go
-# embed it before the build.
-/internal/embedded/files/*/*
-!/internal/embedded/files/*/placeholder.txt
-/internal/hostile/files/*/*
-!/internal/hostile/files/*/placeholder.txt
+# Built files are assets of a release, and not in Git.
+/internal/embedded/files/
+/internal/hostile/files/

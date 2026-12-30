@@ -29,81 +29,144 @@ CI builds the files again whenever something changed that is in them, and
 compares them with the checksums in the repository. After a change, run
 `mise run build` and commit `internal/embedded/SHA256SUMS`.
 
-## Why `main` has no built files
+The files are in `internal/embedded/files`, which Git ignores. The tests use them
+from there, and so can another project, with `-from` as described below.
+
+## Why the built files are not in Git
 
 All of them together are about 25 MB. In Git, every change would make each clone
-larger for ever, and nobody can review them. A program that downloads them would
-break a plain `go build`, and Git LFS does not work with Go modules.
+larger for ever, and nobody can review them. Git LFS does not work with Go
+modules.
 
-Instead, the workflow "Built files", which is only started by hand, adds a branch
-`dist/<commit of main>`. It has one commit more, with the built files and the
-source of FFmpeg and zlib. A branch is never moved or deleted, because others use
-its commit. There is one branch for each build, because Go downloads a single
-commit if it is the last one of a branch, and otherwise the whole history.
+Instead, they are the assets of a GitHub release, and mediabox only contains their
+checksums. The tag of the release is `built-` and the start of the checksum of
+`internal/embedded/SHA256SUMS`, so each version of mediabox finds its files by
+itself. A release is never changed or deleted, because older versions still need
+it. Commits that only change Go code have the same checksums, and need no new
+release.
 
-`scripts/dist.sh` tests the same commit from another module and then makes the
-branch locally. It stops if the branch is there already, and pushes nothing.
+After `SHA256SUMS` has changed on `main`, start the workflow "Release built files"
+by hand. It builds everything from the source without a cache, tests the files on
+all six platforms, and makes the release. It stops if there is one already.
+`scripts/release-files.sh --dry-run` shows what would be in it.
 
-To clone without these branches:
-
-```sh
-git clone --single-branch https://github.com/jimeh/mediabox
-```
+**There is no release yet.** Until there is one, build the files and use `-from`.
 
 ## Use it in another project
 
-```sh
-go get github.com/jimeh/mediabox@<commit of a dist/ branch>
+A project has a package that only holds the files, for example:
+
+```go
+// Package media has the built files of mediabox.
+package media
+
+//go:generate go run github.com/jimeh/mediabox/cmd/fetch -platforms linux/amd64,darwin/arm64
 ```
 
-The module is a download of about 25 MB with the programs for all platforms. A
-built program only has those for its own platform, which makes it about 6 MB
-larger, and wazero.
+`go generate ./...` downloads the module and the native program for each of these
+platforms, checks them, and writes them into the folder of that package. It also
+writes Go files that embed them:
+
+| File | Content |
+| --- | --- |
+| `module/mediabox.wasm.gz` | The module |
+| `linux_amd64/mediabox.gz` and others | The native programs |
+| `files_linux_amd64.go` and others | `Files` with the module and one program |
+| `files_other.go` | `Files` with only the module, for every other platform |
+
+So a built program only has the files for its own platform, which make it about
+6 MB larger. Pass them to mediabox:
+
+```go
+engine, err := mediabox.New(ctx, mediabox.Config{Files: media.Files})
+```
+
+- Run `go generate` in each fresh checkout and in CI before you build, or commit the
+  files. It has to run again after an update of mediabox, because `New` only takes
+  the files of its own version. Files that are right already are not downloaded
+  again.
+- If you do not commit the files, put them in `.gitignore`:
+
+  ```gitignore
+  /internal/media/*/
+  /internal/media/files_*.go
+  ```
+
+- Do not set `GOOS` or `GOARCH` for `go generate`, because it would build the command
+  for that system and could not run it. `-platforms` names the systems.
+- Without `-platforms` you get all six. On a system that is not in the list, mediabox
+  uses wazero.
+- A library that uses mediabox should let its caller pass the files. It cannot run
+  `go generate` for those who import it.
+
+### With files that you built
+
+`-from` takes the files from a folder and needs no network. They have to be those of
+the same version of mediabox:
+
+```sh
+git clone https://github.com/jimeh/mediabox
+cd mediabox
+git checkout <the version that your project uses>
+build/build.sh
+```
+
+```go
+//go:generate go run github.com/jimeh/mediabox/cmd/fetch -from /path/to/mediabox/internal/embedded/files
+```
 
 ### While this repository is private
 
-`go` has to read it with Git, and must not ask the public proxy and checksum
-database:
+This section goes away if the repository becomes public.
+
+Both `go` and `go generate` have to read the repository. `go` uses Git for that, and
+must not ask the public proxy and checksum database:
 
 ```sh
 go env -w GOPRIVATE=github.com/jimeh/mediabox
 ```
 
-The CI of another repository needs the right to read this one, and nothing else.
-A **read-only deploy key** gives just that:
+`go generate` reads the release with the token in `GH_TOKEN`, or else in
+`GITHUB_TOKEN`. It only sends it to `api.github.com`. On your own computer, that can
+be the token of the GitHub CLI:
 
-1. Make a key pair without a password: `ssh-keygen -t ed25519 -f mediabox -N ""`.
-2. Add `mediabox.pub` here as a deploy key, without write access.
-3. Add the content of `mediabox` as a secret of the other repository, such as
-   `MEDIABOX_KEY`.
-4. In its workflow, before the first `go` command:
+```sh
+GH_TOKEN=$(gh auth token) go generate ./...
+```
+
+The CI of another repository needs a token for both. A deploy key is not enough,
+because it cannot read releases.
+
+1. Make a fine-grained personal access token that can only access this repository,
+   with only the permission "Contents: read".
+2. Add it as a secret of the other repository, such as `MEDIABOX_TOKEN`.
+3. In its workflow, before the first other `go` command:
 
    ```yaml
    - env:
-       KEY: ${{ secrets.MEDIABOX_KEY }}
-       GH_TOKEN: ${{ github.token }}
+       GH_TOKEN: ${{ secrets.MEDIABOX_TOKEN }}
      run: |
-       install -m 700 -d ~/.ssh
-       install -m 600 /dev/null ~/.ssh/mediabox
-       printf '%s\n' "$KEY" >~/.ssh/mediabox
-       gh api meta --jq '.ssh_keys[] | "github.com " + .' >>~/.ssh/known_hosts
-       git config --global core.sshCommand "ssh -i ~/.ssh/mediabox -o IdentitiesOnly=yes"
-       git config --global url."git@github.com:jimeh/mediabox".insteadOf https://github.com/jimeh/mediabox
+       git config --global url."https://x-access-token:$GH_TOKEN@github.com/jimeh/mediabox".insteadOf https://github.com/jimeh/mediabox
        go env -w GOPRIVATE=github.com/jimeh/mediabox
+       go generate ./...
    ```
 
-GitHub does not give secrets to workflows that start from a fork. A key can only
-belong to one repository, and removing it ends the access.
+Git keeps the token in the configuration of that runner, so do this only on one that
+is thrown away after the job. GitHub does not give secrets to workflows that start
+from a fork. The token has an end date, and removing it ends the access.
 
 ## Licenses
+
+The code of mediabox itself is under the [MIT license](../LICENSE).
 
 [NOTICE](../NOTICE) lists what the built files contain, and [LICENSES](../LICENSES)
 has the texts. FFmpeg is used under the LGPL 2.1 or later and is not changed.
 Whoever passes on a program that contains mediabox has to do what the LGPL asks:
 
 - Say that FFmpeg is in it, and pass on the license.
-- Offer the source. A `dist/` branch has the archives and all build scripts next
-  to the files that were built from them.
+- Offer the source. Each release has the archives of FFmpeg and zlib next to the
+  files that were built from them, and the source archive of its tag has all build
+  scripts.
 - Let others use a changed FFmpeg. Build one as described above, and give the path
   of the program in `Config.Program`. A program that contains mediabox should let
   its users set that.

@@ -20,7 +20,8 @@ The programs also contain:
 - On Linux, musl, https://musl.libc.org/, MIT license (musl.txt).
 - On Windows, parts of mingw-w64, https://www.mingw-w64.org/ (mingw-w64.txt).
 
-Every commit that contains built files also contains the source archives of
-FFmpeg and zlib that they were built from, in the folder "sources", and all
-scripts that build them, in the folder "build". docs/build.md says how to build
-them again, also with a changed FFmpeg, and how to use the result.
+The built files are assets of a GitHub release, whose tag starts with "built-".
+The release also has the source archives of FFmpeg and zlib that they were built
+from. The source archive of its tag has this file, the folder LICENSES and all
+scripts of the build, in the folder "build". docs/build.md says how to build the
+files again, also with a changed FFmpeg, and how to use the result.

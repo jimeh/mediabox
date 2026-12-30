@@ -21,14 +21,15 @@ import (
 // The native program closes files that the caller has open and that every program
 // inherits, such as those that a C library opened.
 func TestInheritedFiles(t *testing.T) {
-	if errors.Is(embedded.Program().Check(), embedded.ErrMissing) {
+	built := embedded.Program(testbed.BuiltFiles(t))
+	if errors.Is(built.Check(), embedded.ErrMissing) {
 		testbed.Unbuilt(t, "the native program")
 	}
-	sum, err := embedded.Program().Sum()
+	sum, err := built.Sum()
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := FromFile(t.TempDir(), sum, embedded.Program().Load)
+	p, err := FromFile(t.TempDir(), sum, built.Load)
 	if err != nil {
 		t.Fatal(err)
 	}

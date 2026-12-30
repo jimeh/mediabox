@@ -82,6 +82,6 @@ A stream's language is also in `Facts`, if it has the form of a code.
 
 A `Report` has FFmpeg's warnings as the text in its source code, such as
 `Packet corrupt (stream = %d)`, without the values. So a report has no text from
-the file and can be logged. Texts that do not occur in the embedded module are
+the file and can be logged. Texts that do not occur in the module are
 dropped. Only a file that takes over the module could give away a little in
 warnings, see [the design](design.md#the-boundary).

@@ -8,14 +8,16 @@
 // which are checked. It gets no file name, and has no access to files, the
 // network, the environment or the clock.
 //
-// The built files are not in the source tree. New returns an error if they were
-// not embedded.
+// The module and the native programs are not in this package. The command
+// github.com/jimeh/mediabox/cmd/fetch writes them into a package of the caller,
+// who passes them in Config.Files.
 package mediabox
 
 import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"sync"
 
 	"github.com/jimeh/mediabox/internal/embedded"
@@ -54,8 +56,16 @@ func (b Backend) String() string {
 	return "unknown"
 }
 
-// Config is the configuration of an Engine. Its zero value is a good default.
+// Config is the configuration of an Engine. It needs Files, or a Program instead.
+// The zero value of everything else is a good default.
 type Config struct {
+	// Files has the module and the native program for this platform, as
+	// github.com/jimeh/mediabox/cmd/fetch writes them. Both are compared with the
+	// checksums of this version of mediabox. Without the program, Auto uses Wazero.
+	// Files has to stay readable until Close, also by several goroutines at the
+	// same time, because the native program can be written again. A run can wait for
+	// that, so an embed.FS is best. It is not read if Program is set.
+	Files fs.FS
 	// Backend is Auto by default.
 	Backend Backend
 	// ProgramDir keeps the unpacked native program where the system cannot run it
@@ -64,7 +74,7 @@ type Config struct {
 	// users who may run code as the caller should be able to write there.
 	// If it is empty, a private temporary folder is used, which Close removes.
 	ProgramDir string
-	// Program is the path of a native program to run instead of the embedded one,
+	// Program is the path of a native program to run instead of the one in Files,
 	// such as one built with a changed FFmpeg. It is trusted. Auto does not fall
 	// back to Wazero then, and Wazero cannot be combined with it. The texts of
 	// warnings are not compared with the module, which this package does not know,
@@ -119,10 +129,10 @@ type ready struct {
 // New prepares the module or the native program, and starts it once to see that
 // it works. The context is only for that.
 func New(ctx context.Context, config Config) (*Engine, error) {
-	return newEngine(ctx, config, builtFiles{module: embedded.Module(), program: embedded.Program()})
+	return newEngine(ctx, config, builtFiles{module: embedded.Module(config.Files), program: embedded.Program(config.Files)})
 }
 
-// builtFile is an embedded file.
+// builtFile is the module or a native program.
 type builtFile interface {
 	Sum() ([32]byte, error)
 	Check() error
@@ -131,7 +141,7 @@ type builtFile interface {
 
 type builtFiles struct{ module, program builtFile }
 
-// ffmpeg is the version of the embedded module.
+// ffmpeg is the version in the module of this version.
 const ffmpeg = "9.1"
 
 func newEngine(ctx context.Context, config Config, files builtFiles) (*Engine, error) {
@@ -183,13 +193,13 @@ func unavailable(err error) bool {
 	return e.Reason == ReasonStart || e.Reason == ReasonCrash || e.Reason == ReasonWork
 }
 
-// loadError is the error for an embedded file that Load did not return.
+// loadError is the error for a built file that Load did not return.
 func loadError(err error) error {
-	detail := "the embedded file cannot be read"
+	detail := "a file in Config.Files cannot be read"
 	if errors.Is(err, embedded.ErrMissing) {
-		detail = "nothing is embedded in this build of the package"
+		detail = "Config.Files has no built files for this version and platform, get them with cmd/fetch"
 	} else if errors.Is(err, embedded.ErrDamaged) {
-		detail = "an embedded file is damaged"
+		detail = "a file in Config.Files is damaged or of another version, get it again with cmd/fetch"
 	}
 	return &Error{Reason: ReasonStart, detail: detail, cause: err}
 }

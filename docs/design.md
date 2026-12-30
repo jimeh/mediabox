@@ -35,6 +35,15 @@ same way. So a taken-over module can choose among the texts of FFmpeg and their
 ends, of which some are only a few characters long, and how often each comes. It
 can give away a little of the file like that, or with facts that look right.
 
+## The built files
+
+The caller passes the module and the native program in `Config.Files`, because they
+are not part of this package. The package has their checksums and refuses all other
+files, so a file that was changed or is of another version never runs. The command
+`cmd/fetch`, which downloads them, compares the same checksums before it writes
+anything. It sends a token only to the API of GitHub, and not to where that
+redirects. `Config.Program` is the one way to run something else, and is trusted.
+
 ## One run
 
 Both runners send every request through the same Go code, so limits and results
@@ -77,7 +86,7 @@ that go over them.
 - An unpacked program that is gone is written again when the next run starts, also
   if its folder is gone. In place of a temporary folder there is a new one, because
   somebody else could have taken the name of the old one.
-- The checksum of the embedded module is compared too when an engine starts, because
+- The checksum of the module is compared too when an engine starts, because
   warnings are compared with its texts later.
 
 `Auto` falls back to wazero if the program cannot be unpacked or started, and

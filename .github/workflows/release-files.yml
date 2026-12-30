@@ -1,9 +1,15 @@
-name: Built files
+name: Release built files
 
-# Builds everything from the source, tests it on every platform, and adds the
-# branch dist/<commit>, which other modules can use. Only started by hand.
+# Builds everything from the source, tests it on every platform, and makes the
+# release that cmd/fetch downloads the files from. Only started by hand, after the
+# checksums in internal/embedded changed.
 on:
   workflow_dispatch:
+
+# A second run waits, and then finds the release of the first one.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -20,6 +26,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-files.sh --check-new
       # Nothing comes from a cache here.
       - run: build/build.sh
       - run: build/sums.sh --check
@@ -66,12 +75,13 @@ jobs:
       - run: go test ./...
         shell: bash
 
+  # The only job that can write, so it runs nothing that was built, and no Go.
   publish:
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write # to add the branch
+      contents: write # to make the release and its tag
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,19 +89,6 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: built
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        with:
-          version: 2026.12.12
-          install_args: go
-          cache: false
-      # Builds and runs programs, so it does not get the token that can write.
-      - run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          scripts/dist.sh
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh auth setup-git
-          # Without --force, so a branch that exists is never changed.
-          git push origin "dist/$GITHUB_SHA"
+        run: scripts/release-files.sh

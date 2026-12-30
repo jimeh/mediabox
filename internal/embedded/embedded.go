@@ -1,13 +1,13 @@
-// Package embedded has the built module and the native program for the platform
-// that the caller is built for. A source tree without built files compiles too,
-// and has only placeholders.
+// Package embedded knows the built files of this version: their checksums, which
+// are embedded here, and where each file is in a folder or file system that has
+// them. It has none of the files itself.
 package embedded
 
 import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
-	"embed"
+	_ "embed"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -17,50 +17,76 @@ import (
 )
 
 var (
-	// ErrMissing means that this source tree has no built files.
-	ErrMissing = errors.New("nothing is embedded")
+	// ErrMissing means that a built file is not there.
+	ErrMissing = errors.New("a built file is missing")
 	// ErrDamaged means that a built file is not the one in SHA256SUMS.
-	ErrDamaged = errors.New("an embedded file is damaged")
+	ErrDamaged = errors.New("a built file is damaged, or of another version")
 )
 
-// maxSize is far above the size of any built file. It limits what a damaged file
-// can unpack to.
-const maxSize = 64 << 20
+// MaxSize is far above the size of any built file, packed or not. It limits what
+// a damaged file can unpack to, and how much of a wrong one is downloaded.
+const MaxSize = 64 << 20
 
 //go:embed SHA256SUMS
 var sums string
 
-//go:embed files/module
-var module embed.FS
+// ModulePath is the path of the packed module.
+const ModulePath = "module/mediabox.wasm.gz"
+
+// Platforms are those that have a native program, as GOOS/GOARCH.
+var Platforms = []string{
+	"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64", "windows/arm64",
+}
+
+// ProgramPath returns the path of the packed native program for a platform.
+func ProgramPath(goos, goarch string) string {
+	path := goos + "_" + goarch + "/mediabox"
+	if goos == "windows" {
+		path += ".exe"
+	}
+	return path + ".gz"
+}
+
+// PackedSum returns the SHA-256 that the packed file with this path must have.
+func PackedSum(path string) ([sha256.Size]byte, error) { return find(sums, path) }
+
+// Release returns the tag of the GitHub release that has the files. It comes from
+// their checksums, so versions with the same files use the same release.
+func Release() string { return release(sums) }
+
+func release(sums string) string {
+	sum := sha256.Sum256([]byte(sums))
+	return "built-" + hex.EncodeToString(sum[:8])
+}
 
 // File is one built file.
 type File struct {
 	files fs.FS
 	sums  string
-	// name is the path below the folder "files", without ".gz".
-	name string
+	// path is that of the packed file, which ends in ".gz".
+	path string
 }
 
-// Module returns the WebAssembly module.
-func Module() File {
-	return File{files: module, sums: sums, name: "module/mediabox.wasm"}
+// Module returns the WebAssembly module. Without files, it is missing.
+func Module(files fs.FS) File {
+	return File{files: files, sums: sums, path: ModulePath}
 }
 
-// Program returns the native program for this platform.
-func Program() File {
-	name := runtime.GOOS + "_" + runtime.GOARCH + "/mediabox"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	return File{files: program, sums: sums, name: name}
+// Program returns the native program for this platform. Without files, it is
+// missing.
+func Program(files fs.FS) File {
+	return File{files: files, sums: sums, path: ProgramPath(runtime.GOOS, runtime.GOARCH)}
 }
 
 // Sum returns the SHA-256 that the unpacked file must have.
-func (f File) Sum() ([sha256.Size]byte, error) { return f.sum(f.name) }
+func (f File) Sum() ([sha256.Size]byte, error) {
+	return find(f.sums, strings.TrimSuffix(f.path, ".gz"))
+}
 
-// sum returns the checksum in the list for a path below the folder "files".
-func (f File) sum(path string) ([sha256.Size]byte, error) {
-	for line := range strings.Lines(f.sums) {
+// find returns the checksum in a list for a path, which is only the end of the one
+// in the list.
+func find(sums, path string) ([sha256.Size]byte, error) {
+	for line := range strings.Lines(sums) {
 		text, name, ok := strings.Cut(strings.TrimSpace(line), "  ")
 		if !ok || name != path && !strings.HasSuffix(name, "/"+path) {
 			continue
@@ -80,7 +106,7 @@ func (f File) Check() error {
 	if err != nil {
 		return err
 	}
-	want, err := f.sum(f.name + ".gz")
+	want, err := find(f.sums, f.path)
 	if err != nil {
 		return err
 	}
@@ -91,7 +117,10 @@ func (f File) Check() error {
 }
 
 func (f File) packed() ([]byte, error) {
-	packed, err := fs.ReadFile(f.files, "files/"+f.name+".gz")
+	if f.files == nil {
+		return nil, ErrMissing
+	}
+	packed, err := fs.ReadFile(f.files, f.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrMissing
 	}
@@ -112,7 +141,7 @@ func (f File) Load() ([]byte, error) {
 	if err != nil {
 		return nil, ErrDamaged
 	}
-	data, err := io.ReadAll(io.LimitReader(unpacker, maxSize))
+	data, err := io.ReadAll(io.LimitReader(unpacker, MaxSize))
 	if err != nil || sha256.Sum256(data) != want {
 		return nil, ErrDamaged
 	}

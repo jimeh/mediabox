@@ -57,7 +57,9 @@ run() {
     --cpus "${CPUS:-2}" --memory 4g --memory-swap 4g --pids-limit 512 \
     --tmpfs /tmp:exec,mode=1777,size=1g \
     --volume "$binary:/test:ro" --volume "$PWD/testmedia:/testmedia:ro" \
-    --volume "$PWD/go.mod:/go.mod:ro" --volume "$PWD/internal/hostile/files:/internal/hostile/files:ro" \
+    --volume "$PWD/go.mod:/go.mod:ro" \
+    --volume "$PWD/internal/embedded/files:/internal/embedded/files:ro" \
+    --volume "$PWD/internal/hostile/files:/internal/hostile/files:ro" \
     --volume "$PWD/testmedia/facts:/testmedia/facts:$facts" --volume "$PWD/.build/found:/found" \
     --env MEDIABOX_MEDIA=/media --env MEDIABOX_REQUIRE_BUILT=1 \
     --env MEDIABOX_FOUND=/found --env MEDIABOX_CHANGE_TIME --env MEDIABOX_CHANGE_SEED \

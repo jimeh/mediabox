@@ -20,8 +20,30 @@ This is a small module without a promise of support. Its API can change.
 
 ## Use it
 
+This package does not contain the module and the native programs. Your project
+gets them with `go generate`, into a small package of its own, such as
+`internal/media/media.go`:
+
 ```go
-engine, err := mediabox.New(ctx, mediabox.Config{})
+// Package media has the built files of mediabox.
+package media
+
+//go:generate go run github.com/jimeh/mediabox/cmd/fetch -platforms linux/amd64,darwin/arm64
+```
+
+```sh
+go get github.com/jimeh/mediabox
+go generate ./...
+```
+
+This downloads the files, compares them with the checksums of your version of
+mediabox, and writes them there with a variable `Files` that embeds them. Run it in
+each fresh checkout and in CI before you build, or commit the files.
+[docs/build.md](docs/build.md#use-it-in-another-project) has the details, and what
+to do while this repository is private or has no release.
+
+```go
+engine, err := mediabox.New(ctx, mediabox.Config{Files: media.Files})
 if err != nil {
 	return err
 }
@@ -62,10 +84,6 @@ for _, stream := range probe.Facts.Streams {
 It works on Linux, macOS and Windows, on amd64 and arm64, and needs Go 1.27 but
 no C compiler.
 
-**The `main` branch has no built files.** `New` returns an error there. Use a
-commit of a `dist/` branch, which has them, as
-[docs/build.md](docs/build.md#use-it-in-another-project) describes.
-
 ## More
 
 - [How it works and what it protects against](docs/design.md)
@@ -75,5 +93,7 @@ commit of a `dist/` branch, which has them, as
 
 ## Licenses
 
-FFmpeg is used under the LGPL 2.1 or later, without its GPL parts.
-[NOTICE](NOTICE) lists everything that the built files contain.
+The code of mediabox itself is under the [MIT license](LICENSE).
+
+FFmpeg, which is in the built files, is used under the LGPL 2.1 or later, without
+its GPL parts. [NOTICE](NOTICE) lists everything that they contain.
