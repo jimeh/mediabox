@@ -102,7 +102,7 @@ func startNative(
 }
 
 func (n *nativeRunner) check(ctx context.Context, known func(string) bool) (ready, error) {
-	r := newRun(ctx, Source{}, DefaultLimits(), newRecords(wire.JobCheck, false), nil)
+	r := newRun(ctx, Source{}, DefaultLimits(), newRecords(wire.JobCheck, 0), nil)
 	r.callerDone()
 	hello := n.talk(r, wire.Start{Version: wire.Version, MaxPages: wire.MaxPages})
 	if err := r.over(); err != nil {

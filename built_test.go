@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"math/rand/v2"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 
 	"github.com/jimeh/mediabox/internal/embedded"
 	"github.com/jimeh/mediabox/internal/testbed"
+	"github.com/jimeh/mediabox/internal/wire"
 )
 
 // wave returns one second of silence as a WAV file.
@@ -25,6 +28,148 @@ func wave() []byte {
 	b = append(b, "\x04\x00\x10\x00data"...)
 	b = binary.LittleEndian.AppendUint32(b, rate*frame)
 	return append(b, make([]byte, rate*frame)...)
+}
+
+// element returns an element of Matroska. Its size always takes 8 bytes.
+func element(id string, content ...[]byte) []byte {
+	data := bytes.Join(content, nil)
+	return append(binary.BigEndian.AppendUint64([]byte(id), 1<<56|uint64(len(data))), data...)
+}
+
+const (
+	kindOfVideo    = 1
+	kindOfSubtitle = 17
+)
+
+// matroskaTrack is a track without a CodecPrivate if that is nil.
+type matroskaTrack struct {
+	kind    byte
+	codec   string
+	private []byte
+}
+
+// matroska returns a file with these tracks and one packet of the first one.
+func matroska(tracks []matroskaTrack, packet []byte) []byte {
+	var entries [][]byte
+	for i, track := range tracks {
+		number := []byte{byte(i + 1)}
+		parts := [][]byte{
+			element("\xd7", number), element("\x73\xc5", number), element("\x83", []byte{track.kind}),
+			element("\x86", []byte(track.codec)), element("\x53\x6e", []byte("a name")),
+		}
+		if track.private != nil {
+			parts = append(parts, element("\x63\xa2", track.private))
+		}
+		if track.kind == kindOfVideo {
+			parts = append(parts, element("\xe0", element("\xb0", []byte{128}), element("\xba", []byte{96})))
+		}
+		entries = append(entries, element("\xae", parts...))
+	}
+	return slices.Concat(
+		element("\x1a\x45\xdf\xa3", element("\x42\x82", []byte("matroska"))),
+		element("\x18\x53\x80\x67",
+			element("\x15\x49\xa9\x66", element("\x2a\xd7\xb1", []byte{0x0f, 0x42, 0x40})), // 1 ms
+			element("\x16\x54\xae\x6b", entries...),
+			element("\x1f\x43\xb6\x75", element("\xe7", []byte{0}),
+				element("\xa3", []byte("\x81\x00\x00\x80"), packet))), // track 1, time 0, a key frame
+	)
+}
+
+// h264Picture returns a grey picture of 128x96 in H.264, with the parameter sets in
+// front of it. Its samples are not compressed.
+func h264Picture() []byte {
+	b := []byte("\x00\x00\x00\x01\x67\x42\x00\x0a\xf8\x41\xa2" + "\x00\x00\x00\x01\x68\xce\x38\x80" +
+		"\x00\x00\x00\x01\x65\x88\x84\x21\xa0")
+	for i := range 128 * 96 / 256 {
+		if i > 0 {
+			b = append(b, 0x0d, 0x00)
+		}
+		b = append(b, bytes.Repeat([]byte{0x80}, 384)...)
+	}
+	return append(b, 0x80)
+}
+
+// flash returns an FLV file with a little silence. FFmpeg only knows its stream when
+// it has read the first packet.
+func flash() []byte {
+	b := []byte("FLV\x01\x04\x00\x00\x00\x09\x00\x00\x00\x00")
+	for i := range byte(10) {
+		// A tag of sound with 1025 bytes at 10 ms each. 0x3f is PCM with 44.1 kHz, 16
+		// bits and two channels.
+		b = append(b, 8, 0, 4, 1, 0, 0, 10*i, 0, 0, 0, 0, 0x3f)
+		b = append(b, make([]byte, 1024)...)
+		b = append(b, 0, 0, 4, 12) // the size of the tag
+	}
+	return b
+}
+
+// testCodecHeaders reads the headers of a Matroska file with the real module.
+func testCodecHeaders(t *testing.T, e *Engine) {
+	const most = wire.MaxCodecHeader
+	random := rand.NewChaCha8([32]byte{})
+	private := func(size int) []byte {
+		b := make([]byte, size)
+		_, _ = random.Read(b) // never fails
+		return b
+	}
+	text := []byte("[Script Info]\x00\xff\xfe\r\n")
+	tracks := []matroskaTrack{
+		{kindOfVideo, "V_MPEG4/ISO/AVC", nil}, // has it only in its packet
+		{kindOfSubtitle, "S_TEXT/ASS", text},
+		{kindOfSubtitle, "S_TEXT/UTF8", nil},
+		{kindOfSubtitle, "S_TEXT/ASS", private(most + 1)},
+	}
+	want := []CodecHeader{{}, {len(text), text}, {}, {Size: most + 1}}
+	keep := func(size int) {
+		data := private(size)
+		tracks = append(tracks, matroskaTrack{kindOfSubtitle, "S_TEXT/ASS", data})
+		want = append(want, CodecHeader{size, data})
+	}
+	leaveOut := func(size int) {
+		tracks = append(tracks, matroskaTrack{kindOfSubtitle, "S_TEXT/ASS", private(size)})
+		want = append(want, CodecHeader{Size: size})
+	}
+	for range wire.MaxCodecHeaders/most - 1 {
+		keep(most)
+	}
+	leaveOut(most)
+	keep(most - len(text)) // and now nothing is left
+	leaveOut(1)
+
+	data := matroska(tracks, h264Picture())
+	probe := func(asked bool) (*Probe, Report) {
+		source := FromReaderAt(bytes.NewReader(data), int64(len(data)))
+		probe, report, err := e.Probe(t.Context(), source, ProbeOptions{Tags: true, CodecHeaders: asked})
+		wantReason(t, "", report, err)
+		report.OutputBytes, report.PeakMemory = 0, 0
+		report.Total, report.Work, report.Storage = 0, 0, 0
+		return probe, report
+	}
+	plain, plainReport := probe(false)
+	found, report := probe(true)
+	if plain.CodecHeaders != nil {
+		t.Errorf("got %s without being asked", sizes(plain.CodecHeaders))
+	}
+	// FFmpeg has found the parameter sets in the packet, but only later.
+	if video := found.Facts.Streams[0].Video; video == nil || video.PixelFormat != "yuv420p" || !video.KeyFrame {
+		t.Errorf("the picture was not read: %+v", video)
+	}
+	if !reflect.DeepEqual(found.CodecHeaders, want) {
+		t.Errorf("got\n%s, want\n%s", sizes(found.CodecHeaders), sizes(want))
+	}
+	if !reflect.DeepEqual(found.Facts, plain.Facts) || !reflect.DeepEqual(found.Tags, plain.Tags) {
+		t.Errorf("the facts or tags are others:\n%+v\n%+v", found.Facts, plain.Facts)
+	}
+	if !reflect.DeepEqual(report, plainReport) {
+		t.Errorf("the reports differ:\n%+v\n%+v", report, plainReport)
+	}
+
+	late, report, err := e.Probe(t.Context(), FromReaderAt(bytes.NewReader(flash()), int64(len(flash()))),
+		ProbeOptions{CodecHeaders: true})
+	wantReason(t, "", report, err)
+	if len(late.Facts.Streams) != 1 || !reflect.DeepEqual(late.CodecHeaders, []CodecHeader{{}}) {
+		t.Errorf("got %s for %+v", sizes(late.CodecHeaders), late.Facts)
+	}
 }
 
 // builtModule returns the real module.
@@ -90,5 +235,9 @@ func TestBuiltFiles(t *testing.T) {
 	}
 	if !reflect.DeepEqual(probes[0], probes[1]) || !reflect.DeepEqual(lists[0], lists[1]) {
 		t.Errorf("the results differ:\n%+v\n%+v", probes[0], probes[1])
+	}
+
+	for _, e := range []*Engine{native, inside} {
+		t.Run("codec headers/"+e.Backend().String(), func(t *testing.T) { testCodecHeaders(t, e) })
 	}
 }

@@ -6,7 +6,6 @@
 #include "mediabox.h"
 
 enum { JOB_PROBE = 1, JOB_PACKETS = 2 };
-enum { FLAG_TAGS = 1 };
 
 // The numbers of errno here are those of WASI. The host gets the ones that are usual elsewhere.
 static int error_code(int err) {
@@ -47,7 +46,7 @@ __attribute__((export_name("run"))) int32_t run(int32_t job, int32_t flags, int6
     log_start();
     input_start(size, read_bytes, requests);
     if (job == JOB_PROBE)
-        err = probe_run((uint64_t)extension, flags & FLAG_TAGS);
+        err = probe_run((uint64_t)extension, flags);
     else if (job == JOB_PACKETS)
         err = packets_run((uint64_t)extension);
     return err < 0 ? error_code(err) : 0;

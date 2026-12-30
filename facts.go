@@ -11,6 +11,9 @@ type Probe struct {
 	Facts Facts
 	// Tags is nil unless ProbeOptions.Tags asked for them.
 	Tags *Tags
+	// CodecHeaders is nil unless ProbeOptions.CodecHeaders asked for them. It has
+	// one for each of Facts.Streams, in the same order.
+	CodecHeaders []CodecHeader
 }
 
 // Facts describes a file. Names of formats, codecs and the like are those of
@@ -229,6 +232,25 @@ type Tags struct {
 
 // Tag is one name and its text, such as "title". A name can come more than once.
 type Tag struct{ Key, Value string }
+
+// CodecHeader is what a decoder needs to know before the first packet of a stream,
+// such as the content of the avcC box in MP4 or the CodecPrivate in Matroska. It is
+// what FFmpeg calls extradata, at the moment when it has read the header of the
+// file. docs/probing.md says where that is not what the file has.
+//
+// There is no header if Size is 0. If Size is not 0 but Data is nil, the header was
+// left out, because it has more than 256 KiB or did not fit into the 2 MiB for all
+// streams together.
+//
+// The bytes are untrusted, and nothing in them was checked. They can hold text,
+// such as a title or the notes of an encoder. For a stream of KindAttachment they
+// are the whole attached file.
+type CodecHeader struct {
+	// Size is the real size in bytes, also if the header was left out.
+	Size int
+	// Data has exactly Size bytes, or is nil. A header is never cut.
+	Data []byte
+}
 
 // Packets is the structure of a file.
 type Packets struct {

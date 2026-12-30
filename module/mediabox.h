@@ -25,6 +25,14 @@ enum {
     MAX_STREAMS = 256,
     MAX_CHAPTERS = 4096,
     MAX_TAGS = 4096,
+    MAX_CODEC_HEADER = 256 << 10,
+    MAX_CODEC_HEADERS = 2 << 20, // all together
+};
+
+// What a job is asked for beside the facts.
+enum Flag {
+    FLAG_TAGS = 1,
+    FLAG_CODEC_HEADERS = 2,
 };
 
 enum RecordKind {
@@ -36,6 +44,7 @@ enum RecordKind {
     RECORD_CHAPTER_TAGS = 6,
     RECORD_TIME_BASE = 7,
     RECORD_PACKETS = 8,
+    RECORD_CODEC_HEADER = 9,
 };
 
 // What is known about a stream beside FFmpeg's AVStream. The times are in ticks of the stream,
@@ -55,7 +64,7 @@ typedef struct StreamFacts {
 
 // --- run.c ---
 
-int probe_run(uint64_t extension, bool with_tags);
+int probe_run(uint64_t extension, int flags);
 int packets_run(uint64_t extension);
 
 // --- packets.c ---
@@ -139,5 +148,8 @@ bool json_text(const char *value, size_t max);
 size_t json_length(void);
 // Closes the record and hands it over.
 int json_send(enum RecordKind kind);
+// Gives the RECORD_MAX bytes in which records are built, for one that is not JSON. There must be no
+// record in them that was begun and not sent.
+uint8_t *json_buffer(void);
 
 #endif

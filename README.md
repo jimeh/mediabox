@@ -24,7 +24,8 @@ access to other files, the network, the environment or the clock, and it is
 stopped when it reaches a limit.
 
 - **Probe files.** Get the technical facts of a file as Go structs. Titles and
-  other tags are kept separate, and only returned if you ask for them.
+  other tags are kept separate, and only returned if you ask for them. So are the
+  raw headers of the codecs.
 - **List packets.** Get the time, size and position of every packet, without any
   picture or sound data.
 - **Read from anywhere.** A source is one function that reads a range of bytes,

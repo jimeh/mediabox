@@ -99,6 +99,45 @@ including control characters.
 
 A warning in the report says if tags were changed or left out.
 
+## Codec headers
+
+Many codecs have a header that a decoder needs before the first packet, such as the
+parameter sets of H.264 and HEVC. FFmpeg calls it extradata. If you set
+`ProbeOptions.CodecHeaders`, `Probe.CodecHeaders` has it as raw bytes for each
+stream, in the order of `Facts.Streams`. It can help to find out what is wrong with
+a file when you do not have the file itself.
+
+| `Size` | `Data` | What it means |
+| --- | --- | --- |
+| 0 | `nil` | FFmpeg had no header for the stream |
+| more than 0 | `Size` bytes | The whole header |
+| more than 0 | `nil` | The header was left out, and `Size` is its real size |
+
+A header is left out if it has more than 256 KiB, or if it does not fit into what is
+left of 2 MiB for all streams of the file together. A smaller one of a later stream
+can still fit. A header is never cut. All of them count for `Limits.Output`, together
+with the facts, tags and warnings. If you ask for tags too, or have set a lower limit,
+a file with much of both can need a higher one.
+
+**Treat the bytes as untrusted, and as private.** mediabox does not look into them.
+They can hold text, such as a title or the notes of an encoder. For a stream of the
+kind `attachment`, they are the whole attached file, such as a font.
+
+The bytes are those that FFmpeg has after it read the header of the file, and before it
+read on to find more facts:
+
+- A stream often has no header if its parameters are only in the packets. That is usual
+  for the video in MPEG-TS and FLV, and for files without a container. The same goes for
+  a stream that only shows up later in the file.
+- For most streams in MP4 and Matroska, they are the bytes in the file, such as the
+  content of `avcC` or `hvcC`, or the CodecPrivate.
+- In some cases FFmpeg changes them. It unpacks a compressed CodecPrivate, leaves out a
+  `BITMAPINFOHEADER` or `WAVEFORMATEX` in front of the codec's own part, puts the head
+  of a box in front of ALAC in Matroska, and turns the palette of a DVD subtitle in MP4
+  into text.
+- For some codecs it makes a header from other fields, such as for AAC, TTA and WavPack
+  in Matroska, for AVC-Intra, and for Opus in MPEG-TS.
+
 ## Warnings
 
 A `Report` has FFmpeg's warnings as the text in its source code, such as

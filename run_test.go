@@ -164,7 +164,7 @@ func TestEndThatNobodyWasTold(t *testing.T) {
 			t.Cleanup(cancel)
 			limits := test.limits
 			limits.Requests, limits.ReadBytes = 10, 10
-			records := newRecords(wire.JobPackets, false)
+			records := newRecords(wire.JobPackets, 0)
 			s := state{cancel: cancel}
 			source := Source{Size: 1, ReadAt: func(_ context.Context, p []byte, _ int64) (int, error) {
 				during(s)

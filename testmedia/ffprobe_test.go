@@ -2,6 +2,7 @@ package testmedia
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -36,6 +37,9 @@ type (
 		Tags     tags   `json:"tags"`
 	}
 	probedStream struct {
+		HeaderSize int    `json:"extradata_size"`
+		HeaderHash string `json:"extradata_hash"`
+
 		Kind        string         `json:"codec_type"`
 		Codec       string         `json:"codec_name"`
 		Profile     string         `json:"profile"`
@@ -495,6 +499,46 @@ func TestFFprobe(t *testing.T) {
 		for _, row := range allowed {
 			if _, known := names[row[1]]; row[0] == m.name && !known {
 				t.Errorf("a line about a fact that neither has: %s", strings.Join(row, " | "))
+			}
+		}
+	})
+}
+
+// Both runners return the same codec headers, and those are the ones that ffprobe
+// has when it only opens the file.
+func TestCodecHeaders(t *testing.T) {
+	files := media(t, "files", "long", "public")
+	each(t, files, func(t *testing.T, m medium) {
+		theirs := ask(t, m, "-nofind_stream_info", "-show_entries", "stream=index,extradata_size,extradata_hash",
+			"-show_data_hash", "sha256").Streams
+		for _, backend := range backends {
+			found, report, err := engine(t, backend).Probe(t.Context(), m.open(t), mediabox.ProbeOptions{CodecHeaders: true})
+			if err != nil {
+				t.Fatalf("%v: %v, %+v", backend, err, report)
+			}
+			if len(found.CodecHeaders) != len(found.Facts.Streams) || len(theirs) > len(found.CodecHeaders) {
+				t.Fatalf("%v: %d codec headers for %d streams, and ffprobe has %d",
+					backend, len(found.CodecHeaders), len(found.Facts.Streams), len(theirs))
+			}
+			for i, header := range found.CodecHeaders {
+				var want probedStream // the streams that only show up later have none
+				if i < len(theirs) {
+					want = theirs[i]
+				}
+				if header.Size != want.HeaderSize {
+					t.Errorf("%v: stream %d has %d bytes, and ffprobe says %d", backend, i, header.Size, want.HeaderSize)
+				}
+				if header.Data == nil {
+					// Only a large one may be left out. All of these files together have
+					// less than the limit for all.
+					if header.Size > 0 && header.Size <= 256<<10 {
+						t.Errorf("%v: stream %d is left out with %d bytes", backend, i, header.Size)
+					}
+					continue
+				}
+				if hash := fmt.Sprintf("SHA256:%x", sha256.Sum256(header.Data)); hash != want.HeaderHash {
+					t.Errorf("%v: stream %d has %s, and ffprobe says %s", backend, i, hash, want.HeaderHash)
+				}
 			}
 		}
 	})

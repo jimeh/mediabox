@@ -22,18 +22,25 @@ changes.
 | Import | What it does |
 | --- | --- |
 | `mediabox.read` | Asks for up to 256 KiB of the file |
-| `mediabox.record` | Returns a record: facts, tags or packets |
+| `mediabox.record` | Returns a record: facts, tags, codec headers or packets |
 | `mediabox.warn` | Returns the constant text of a warning, without the values in it |
 
 The module does not get WASI, the usual system interface of WebAssembly, so it has
 no function for files, sockets, clocks or random numbers. Some containers can ask
 FFmpeg to open other files. The module refuses that too.
 
-A record is a JSON object of at most 64 KiB, or a list of packets in binary form.
-The package checks the order and number of the records, and every value in them.
+A record has at most 64 KiB. It is a JSON object, or has a binary form for packets and
+for a part of a codec header. The package checks the order and number of the records,
+and every value in them.
 An unknown name, an impossible number or a character that no technical name has
 ends the run. A module that was taken over can still return wrong facts that look
 right.
+
+The bytes of a codec header are the only part of a record that the package does not
+look into. It checks their size before it takes memory for them, and only returns them
+in `Probe.CodecHeaders`, if the caller asked. The limits for each header and for
+all together are fixed. The package decides by itself which headers have to be left
+out, and refuses a module that decides otherwise.
 
 The text of a warning has to be a constant in the data of the module, or the end
 of one. The package cannot ask for the whole constant, because the linker stores a

@@ -30,6 +30,7 @@ var (
 // valid after every record, but only complete after complete.
 type records struct {
 	job      wire.Job
+	flags    uint8
 	started  bool // there was a file record
 	streams  int  // as announced
 	chapters int
@@ -38,12 +39,20 @@ type records struct {
 	tags     *Tags // nil if nobody asked for them
 	tagCount int
 	packets  Packets
+
+	codecHeaders []CodecHeader // nil if nobody asked for them
+	headerBytes  int           // of all codec headers that are not left out
+	missing      int           // of the last codec header
 }
 
-func newRecords(job wire.Job, tags bool) *records {
-	r := &records{job: job}
-	if tags {
+// newRecords takes the flags that the module gets for the job.
+func newRecords(job wire.Job, flags uint8) *records {
+	r := &records{job: job, flags: flags}
+	if flags&wire.FlagTags != 0 {
 		r.tags = &Tags{}
+	}
+	if flags&wire.FlagCodecHeaders != 0 {
+		r.codecHeaders = []CodecHeader{}
 	}
 	return r
 }
@@ -57,7 +66,8 @@ func (r *records) add(kind wire.RecordKind, data []byte) error {
 	if r.job != job {
 		return errKind
 	}
-	if job == wire.JobProbe && r.started == (kind == wire.RecordFile) {
+	// The file record ends the codec headers, and comes before everything else.
+	if job == wire.JobProbe && r.started == (kind == wire.RecordFile || kind == wire.RecordCodecHeader) {
 		return errOrder
 	}
 	switch kind {
@@ -73,6 +83,8 @@ func (r *records) add(kind wire.RecordKind, data []byte) error {
 		return r.addTimeBase(data)
 	case wire.RecordPackets:
 		return r.addPackets(data)
+	case wire.RecordCodecHeader:
+		return r.addCodecHeader(data)
 	}
 	return errKind
 }
@@ -125,6 +137,9 @@ func (r *records) addFile(data []byte) error {
 		return errContent
 	}
 	if f.Streams > wire.MaxStreams || f.Chapters > wire.MaxChapters {
+		return errCount
+	}
+	if r.codecHeaders != nil && (len(r.codecHeaders) != f.Streams || r.missing > 0) {
 		return errCount
 	}
 	r.started, r.streams, r.chapters = true, f.Streams, f.Chapters
@@ -468,6 +483,50 @@ func (r *records) addTags(kind wire.RecordKind, data []byte) error {
 		}
 		*owner = append(*owner, Tag{Key: tag[0], Value: tag[1]})
 	}
+	return nil
+}
+
+// addCodecHeader takes the next part of a header, or its size alone if there is
+// none or if it is left out.
+func (r *records) addCodecHeader(data []byte) error {
+	if r.codecHeaders == nil {
+		return errKind
+	}
+	if len(data) < wire.CodecHeaderHead {
+		return errContent
+	}
+	stream, size := binary.LittleEndian.Uint32(data), binary.LittleEndian.Uint32(data[4:])
+	data = data[wire.CodecHeaderHead:]
+	if size > math.MaxInt32 {
+		return errContent
+	}
+	if r.missing == 0 {
+		if stream >= wire.MaxStreams || int(stream) != len(r.codecHeaders) {
+			return errOrder
+		}
+		r.codecHeaders = append(r.codecHeaders, CodecHeader{Size: int(size)})
+		// The module has the same limits, and must not decide otherwise.
+		if size <= wire.MaxCodecHeader && int(size) <= wire.MaxCodecHeaders-r.headerBytes {
+			r.missing = int(size)
+			r.headerBytes += int(size)
+		}
+		if r.missing == 0 && len(data) == 0 {
+			return nil
+		}
+	}
+	last := len(r.codecHeaders) - 1
+	header := &r.codecHeaders[last]
+	if int(stream) != last || int(size) != header.Size {
+		return errOrder
+	}
+	if len(data) == 0 || len(data) > r.missing {
+		return errContent
+	}
+	if header.Data == nil {
+		header.Data = make([]byte, 0, size)
+	}
+	header.Data = append(header.Data, data...)
+	r.missing -= len(data)
 	return nil
 }
 
