@@ -9,10 +9,13 @@ if [[ ! -f .build/work/c/embedded/module_info.h ]]; then
   exit 1
 fi
 
+# Docker refuses more than there are.
+cores=$(nproc)
+readonly jobs=$((${JOBS:-3} < cores ? ${JOBS:-3} : cores))
 docker run --rm --init --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
-  --cpus "${JOBS:-3}" --memory 4g --tmpfs /tmp:mode=1777,size=256m --env HOME=/tmp \
-  --env JOBS="${JOBS:-3}" \
+  --cpus "$jobs" --memory 4g --tmpfs /tmp:mode=1777,size=256m --env HOME=/tmp \
+  --env JOBS="$jobs" \
   --volume "$PWD/module:/src/module:ro" --volume "$PWD/host:/src/host:ro" \
   --volume "$PWD/internal/hostile:/src/internal/hostile:ro" \
   --volume "$PWD/.clang-format:/src/.clang-format:ro" \

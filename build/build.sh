@@ -5,12 +5,14 @@
 #   build/build.sh linux_amd64 ...    only these
 #   build/build.sh --clean-check ...  builds again from nothing in another directory and compares
 #
-# JOBS limits the processor cores, 3 by default. Objects stay in .build/ for the next time.
+# JOBS limits the processor cores, at most 3 by default. Objects stay in .build/ for the next time.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 readonly all_targets=(linux_amd64 linux_arm64 darwin_amd64 darwin_arm64 windows_amd64 windows_arm64)
-readonly jobs=${JOBS:-3}
+# Docker refuses more than there are.
+cores=$(nproc)
+readonly jobs=$((${JOBS:-3} < cores ? ${JOBS:-3} : cores))
 
 # Runs the build in the image, without a network or any rights, as the user who called it.
 #   run_build <directory on the host> <directory in the container> <target>...

@@ -9,8 +9,8 @@ build/sums.sh --check          # compares them with internal/embedded/SHA256SUMS
 ```
 
 It needs Docker on Linux and nothing else. `mise run build` also writes the
-checksums. `JOBS` is the number of processor cores that it uses, 3 by default.
-Objects stay in `.build/`, so later builds only do what changed.
+checksums. `JOBS` is the number of processor cores that it uses, at most 3 by
+default. Objects stay in `.build/`, so later builds only do what changed.
 
 1. `build/toolchain.Dockerfile` makes an image with the compilers and the source
    of FFmpeg and zlib. `build/sources.txt` pins them by their SHA-256.
