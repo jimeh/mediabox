@@ -191,7 +191,8 @@ func replace(path string, sum [sha256.Size]byte, data []byte) error {
 const busyTries = 10
 
 // Start starts a process. It has no environment, no arguments and no open files
-// but its pipes.
+// but its pipes. On Windows it still gets SYSTEMROOT, which Go adds, and on arm64
+// PROCESSOR_ARCHITECTURE, which Windows adds.
 func (p *Program) Start(ctx context.Context) (*Process, error) {
 	wait := 2 * time.Millisecond
 	restored := false

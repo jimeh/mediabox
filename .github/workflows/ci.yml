@@ -29,10 +29,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      # Something that the tests with real files depend on changed.
-      tests: ${{ steps.changes.outputs.tests }}
-      # Something that is in the built files changed.
+      # Whether these two jobs have to run, and the tests with public files.
       module: ${{ steps.changes.outputs.module }}
+      platforms: ${{ steps.changes.outputs.platforms }}
+      public: ${{ steps.changes.outputs.public }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,15 +42,31 @@ jobs:
           fetch-depth: 2
       - name: Decide what needs to run
         id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           # An error counts as a change.
           changed() {
             if git diff --quiet HEAD^1 HEAD -- "$@"; then echo false; else echo true; fi
           }
-          {
-            echo "tests=$(changed ':!docs' ':(exclude,glob)*.md' ':!LICENSE' ':!LICENSES' ':!NOTICE')"
-            echo "module=$(changed module host build internal/hostile internal/embedded)"
-          } | tee -a "$GITHUB_OUTPUT"
+          # Something that the tests with real files depend on changed.
+          tests=$(changed ':!docs' ':(exclude,glob)*.md' ':!LICENSE' ':!LICENSES' ':!NOTICE')
+          module=true
+          platforms=false
+          public=true
+          case $EVENT in
+            push) module=$tests ;;
+            pull_request)
+              module=$tests
+              # A draft gets its result sooner without the platforms.
+              if [[ $DRAFT != true ]]; then platforms=$tests; fi
+              # Something that is in the built files changed.
+              public=$(changed module host build internal/hostile internal/embedded)
+              ;;
+            workflow_dispatch) platforms=true ;;
+          esac
+          printf '%s\n' "module=$module" "platforms=$platforms" "public=$public" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -71,7 +87,7 @@ jobs:
   # only built again if something changed that is in them.
   module:
     needs: go
-    if: github.event_name != 'pull_request' && github.event_name != 'push' || needs.go.outputs.tests == 'true'
+    if: needs.go.outputs.module == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -99,7 +115,7 @@ jobs:
         with:
           version: 2026.12.12
           install_args: go
-      - uses: ./.github/actions/image # zizmor: ignore[self-repository] actionlint does not know the newer form
+      - uses: $/.github/actions/image
         with:
           name: mediabox-toolchain
           key: ${{ hashFiles('build/toolchain.Dockerfile', 'build/sources.txt') }}
@@ -111,12 +127,12 @@ jobs:
       - if: steps.built.outputs.cache-hit != 'true'
         run: mise run --skip-tools lint:c
       - run: if [[ $TARGETS = all ]]; then build/sums.sh --check; else build/sums.sh --check "$TARGETS"; fi
-      - uses: ./.github/actions/image # zizmor: ignore[self-repository] actionlint does not know the newer form
+      - uses: $/.github/actions/image
         with:
           name: mediabox-testmedia
           key: ${{ hashFiles('testmedia/Dockerfile') }}
           build: scripts/image.sh mediabox-testmedia testmedia/Dockerfile
-      - uses: ./.github/actions/image # zizmor: ignore[self-repository] actionlint does not know the newer form
+      - uses: $/.github/actions/image
         with:
           name: mediabox-ffprobe
           key: ${{ hashFiles('testmedia/ffprobe.Dockerfile') }}
@@ -142,28 +158,23 @@ jobs:
       # Only files whose license is known. A file that is not in the list any more
       # stays in the cache until the list changes again, and is not used.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name != 'pull_request' || needs.go.outputs.module == 'true'
+        if: needs.go.outputs.public == 'true'
         with:
           path: .build/media/public
           key: public-${{ hashFiles('testmedia/public.txt') }}
           restore-keys: public-
-      - if: github.event_name != 'pull_request' || needs.go.outputs.module == 'true'
+      - if: needs.go.outputs.public == 'true'
         run: mise run --skip-tools test:public
       - run: mise run --skip-tools fuzz
 
-  # Only when a pull request is ready, or by hand, so that a draft gets its result
-  # sooner.
+  # Every platform of release-files.yml, except the one that the job above tests.
   platforms:
     needs: [go, module]
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' &&
-      !github.event.pull_request.draft &&
-      needs.go.outputs.tests == 'true')
+    if: needs.go.outputs.platforms == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
@@ -180,11 +191,47 @@ jobs:
         with:
           path: |
             ~/go/pkg/mod
+            ~/.cache/go-build
             ~/Library/Caches/go-build
             ~/AppData/Local/go-build
-          key: go-${{ runner.os }}-${{ hashFiles('go.sum', 'mise.lock') }}
+          key: go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'mise.lock') }}
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: 2026.12.12
           install_args: go
       - run: mise run --skip-tools test:built
+
+  # The only check that the ruleset of main requires. It always runs, because
+  # GitHub counts a skipped job as passed. A result stays with its commit, also when
+  # a draft becomes ready or a pull request for another branch is changed to main.
+  # Those test less, so only a ready pull request for main gets the name "required".
+  required:
+    name: >-
+      ${{ github.event_name == 'pull_request' && github.base_ref == 'main' &&
+      !github.event.pull_request.draft && 'required' || 'summary' }}
+    needs: [go, module, platforms]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the results of the other jobs
+        env:
+          GO: ${{ needs.go.result }}
+          MODULE: ${{ needs.module.result }}
+          MODULE_NEEDED: ${{ needs.go.outputs.module }}
+          PLATFORMS: ${{ needs.platforms.result }}
+          PLATFORMS_NEEDED: ${{ needs.go.outputs.platforms }}
+        run: |
+          failed=0
+          check() {
+            echo "$1: $2, needed: $3"
+            # Only an explicit "false" lets a job be skipped.
+            case $2:$3 in
+              success:* | skipped:false) ;;
+              *) failed=1 ;;
+            esac
+          }
+          check go "$GO" true
+          check module "$MODULE" "$MODULE_NEEDED"
+          check platforms "$PLATFORMS" "$PLATFORMS_NEEDED"
+          exit "$failed"

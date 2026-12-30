@@ -1,10 +1,20 @@
 """Reads and writes just enough of Matroska, Ogg, MPEG-TS and MP4 to make files that ordinary programs do not make."""
 
 import struct
+from pathlib import Path
 
 # --- Matroska ---
 
-EBML, SEGMENT, SEEKHEAD, SEEK, INFO, TRACKS, CLUSTER, CUES = 0x1A45DFA3, 0x18538067, 0x114D9B74, 0x4DBB, 0x1549A966, 0x1654AE6B, 0x1F43B675, 0x1C53BB6B
+EBML, SEGMENT, SEEKHEAD, SEEK, INFO, TRACKS, CLUSTER, CUES = (
+    0x1A45DFA3,
+    0x18538067,
+    0x114D9B74,
+    0x4DBB,
+    0x1549A966,
+    0x1654AE6B,
+    0x1F43B675,
+    0x1C53BB6B,
+)
 CHAPTERS, TAGS = 0x1043A770, 0x1254C367
 TRACK, VIDEO, COLOUR = 0xAE, 0xE0, 0x55B0
 CODEC_PRIVATE, DEFAULT_DURATION, MASTERING, MAX_CLL, MAX_FALL = 0x63A2, 0x23E383, 0x55D0, 0x55BC, 0x55BD
@@ -57,7 +67,7 @@ class Matroska:
     """A file with 1 ms as the unit of its times. The blocks can be changed and moved before it is written again."""
 
     def __init__(self, path):
-        d = open(path, "rb").read()
+        d = Path(path).read_bytes()
         self.blocks, self.chapters, self.tags = [], None, None
         for kind, o, end in _elements(d):
             if kind == EBML:
@@ -117,7 +127,9 @@ class Matroska:
             parts.append((CHAPTERS, element(CHAPTERS, self.chapters)))
         if self.tags:
             parts.append((TAGS, element(TAGS, self.tags)))
-        seek = lambda places: element(SEEKHEAD, [(SEEK, [(0x53AB, k.to_bytes(4, "big")), (0x53AC, _uint(at))]) for k, at in places])
+        seek = lambda places: element(
+            SEEKHEAD, [(SEEK, [(0x53AB, k.to_bytes(4, "big")), (0x53AC, _uint(at))]) for k, at in places]
+        )
         at, places = len(seek([(k, 0) for k, _ in parts] + [(CUES, 0)])), []
         for k, x in parts:
             places.append((k, at))
@@ -127,17 +139,24 @@ class Matroska:
             starts.append(at)
             at += len(x)
         places.append((CUES, at))
-        cues = element(CUES, [(0xBB, [(0xB3, _uint(t)), (0xB7, [(0xF7, b"\1"), (0xF1, _uint(starts[i]))])]) for t, i in rows])
+        cues = element(
+            CUES, [(0xBB, [(0xB3, _uint(t)), (0xB7, [(0xF7, b"\1"), (0xF1, _uint(starts[i]))])]) for t, i in rows]
+        )
         everything = seek(places) + b"".join(x for _, x in parts) + b"".join(body) + cues
-        open(path, "wb").write(element(EBML, self.head) + element(SEGMENT, everything))
+        Path(path).write_bytes(element(EBML, self.head) + element(SEGMENT, everything))
 
     @staticmethod
     def _simple(b, base):
         more = b""
         if len(b.frames) > 1:  # Xiph lacing: the size of each frame but the last
-            more = bytes([len(b.frames) - 1]) + b"".join(b"\xff" * (len(f) // 255) + bytes([len(f) % 255]) for f in b.frames[:-1])
+            more = bytes([len(b.frames) - 1]) + b"".join(
+                b"\xff" * (len(f) // 255) + bytes([len(f) % 255]) for f in b.frames[:-1]
+            )
         flags = (0x80 if b.key else 0) | (2 if more else 0)
-        return element(0xA3, (0x80 | b.track).to_bytes(1, "big") + struct.pack(">hB", b.time - base, flags) + more + b"".join(b.frames))
+        return element(
+            0xA3,
+            (0x80 | b.track).to_bytes(1, "big") + struct.pack(">hB", b.time - base, flags) + more + b"".join(b.frames),
+        )
 
 
 def without(elements, *kinds):
@@ -193,7 +212,7 @@ class TransportStream:
     """The packets of 188 bytes, whose times, clocks and contents can be changed."""
 
     def __init__(self, path):
-        d = open(path, "rb").read()
+        d = Path(path).read_bytes()
         self.extra = 0 if d[0] == 0x47 else 4  # M2TS has 4 bytes before each packet
         size = 188 + self.extra
         self.packets = [bytearray(d[o : o + size]) for o in range(0, len(d), size)]
@@ -228,7 +247,7 @@ class TransportStream:
                 p[o : o + 6] = ((x >> 15) + ticks << 15 | x & 0x7FFF).to_bytes(6, "big")
 
     def write(self, path):
-        open(path, "wb").write(b"".join(self.packets))
+        Path(path).write_bytes(b"".join(self.packets))
 
 
 def _time(p, o):
@@ -246,7 +265,7 @@ class Avi:
     """The chunks of an AVI file, which can be changed. The index is made again."""
 
     def __init__(self, path):
-        d = open(path, "rb").read()
+        d = Path(path).read_bytes()
         self.lists, self.chunks = [], []
         o = 12
         while o + 8 <= len(d):
@@ -268,8 +287,17 @@ class Avi:
         for (kind, data), key in zip(self.chunks, self.keys, strict=True):
             index += kind + struct.pack("<III", key, len(movi), len(data))
             movi += kind + struct.pack("<I", len(data)) + data + b"\0" * (len(data) & 1)
-        body = b"AVI " + b"".join(self.lists) + b"LIST" + struct.pack("<I", len(movi)) + movi + b"idx1" + struct.pack("<I", len(index)) + index
-        open(path, "wb").write(b"RIFF" + struct.pack("<I", len(body)) + body)
+        body = (
+            b"AVI "
+            + b"".join(self.lists)
+            + b"LIST"
+            + struct.pack("<I", len(movi))
+            + movi
+            + b"idx1"
+            + struct.pack("<I", len(index))
+            + index
+        )
+        Path(path).write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
 
 
 # --- Ogg ---

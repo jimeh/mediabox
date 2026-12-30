@@ -84,7 +84,9 @@ that go over them.
 - One thread always reads the input. When the caller's process ends for any
   reason, the pipe closes and the program ends, even in the middle of its work.
 - It starts with an empty environment, no arguments and no open files except its
-  pipes. On Linux and macOS it then gives up the ability to open files.
+  pipes. On Linux and macOS it then gives up the ability to open files. On Windows
+  it still gets `SYSTEMROOT`, which Go copies from the caller's environment, and on
+  arm64 `PROCESSOR_ARCHITECTURE`, which Windows sets.
 - On Linux it runs from memory that nobody can change. Elsewhere, and where that
   is not allowed, it is unpacked into `Config.ProgramDir` or a private temporary
   folder, and its checksum is compared when an engine starts. Somebody who can

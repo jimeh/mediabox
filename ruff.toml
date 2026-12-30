@@ -1,0 +1,4 @@
+# Without this file, ruff would use the settings of the user.
+line-length = 120
+# The Python of testmedia/Dockerfile.
+target-version = "py313"

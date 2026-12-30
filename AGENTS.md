@@ -40,7 +40,7 @@ program that is made from that module, or in wazero.
 
 | Task             | What it does                                                           |
 | ---------------- | ---------------------------------------------------------------------- |
-| `setup`          | Installs the pinned tools                                              |
+| `setup`          | Installs the pinned tools and the pre-commit hook                      |
 | `build`          | Builds the module and the programs, and writes their checksums. Docker |
 | `check`          | Runs every check that needs neither Docker nor the built files         |
 | `check:sums`     | Checks that the built files have the committed checksums               |
@@ -50,15 +50,22 @@ program that is made from that module, or in wazero.
 | `test:media`     | Tests with generated media files, and with changed ones. Docker        |
 | `test:public`    | Tests with files that others published. Docker, downloads 45 files     |
 | `fuzz`           | Runs each fuzz test for 30 seconds                                     |
-| `lint`           | Runs the four linters below                                            |
+| `lint`           | Runs the linters below                                                 |
 | `lint:go`        | Lints the Go code for all six platforms                                |
 | `lint:shell`     | Lints the shell scripts                                                |
+| `lint:python`    | Lints the Python files                                                 |
+| `lint:docker`    | Lints the Dockerfiles. Does not need Docker                            |
 | `lint:workflows` | Checks the GitHub Actions workflows                                    |
 | `lint:c`         | Lints the C code. Docker                                               |
-| `format`         | Formats all Go files and shell scripts                                 |
+| `format`         | Formats all Go files, shell scripts and Python files                   |
 | `format:check`   | Checks the formatting                                                  |
 | `verify`         | Runs everything that CI runs on Linux. Docker                          |
 
+- The pre-commit hook in `lefthook.yml` checks the staged files, and lints Go only
+  for your own platform. `check` does the rest.
+- The CI job `required` is the only check that a merge needs, and is called `summary`
+  for drafts and for other base branches. A new job that has to pass must be in its
+  `needs` and its script.
 - The built files are not in Git, but assets of a release. Tests get them from
   `testbed.BuiltFiles`, and callers of `New` from `cmd/fetch`.
 - The workflow "Release built files" makes the release after `SHA256SUMS` changed.
