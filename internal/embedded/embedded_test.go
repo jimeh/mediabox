@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -67,6 +68,35 @@ func TestLoad(t *testing.T) {
 				t.Errorf("got %q", data)
 			}
 		})
+	}
+}
+
+// endless is a file system whose only file never ends. It counts what is read.
+type endless struct{ read int }
+
+func (e *endless) Open(string) (fs.File, error) { return e, nil }
+func (e *endless) Stat() (fs.FileInfo, error)   { return nil, errors.ErrUnsupported }
+func (e *endless) Close() error                 { return nil }
+func (e *endless) Read(p []byte) (n int, _ error) {
+	if e.read > 2*MaxSize {
+		return 0, errors.New("far more than the limit was read")
+	}
+	e.read += len(p)
+	return len(p), nil
+}
+
+func TestTooLarge(t *testing.T) {
+	for name, load := range map[string]func(File) error{
+		"Check": File.Check,
+		"Load": func(f File) error {
+			_, err := f.Load()
+			return err
+		},
+	} {
+		files := &endless{}
+		if err := load(Module(files)); !errors.Is(err, ErrDamaged) || files.read != MaxSize+1 {
+			t.Errorf("%s: got %v after %d bytes", name, err, files.read)
+		}
 	}
 }
 

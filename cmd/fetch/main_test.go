@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -144,7 +145,7 @@ const (
 func release(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 	for path, text := range built {
-		if assetName(path) == name {
+		if assets[path] == name {
 			answer(w, text)
 			return
 		}
@@ -195,7 +196,8 @@ func TestDownload(t *testing.T) {
 			var h *hub
 			h = newHub(t, test.web, private(func() string { return h.storage.URL }), release)
 			c := newCommand(t, h)
-			if code, out := call(t, c, test.env, "-platforms", "linux/amd64"); code != 0 {
+			const says = "fetch: the files of release " + tag + " are ready for linux/amd64 (2 downloaded)\n"
+			if code, out := call(t, c, test.env, "-platforms", "linux/amd64"); code != 0 || out != says {
 				t.Fatalf("it ended with %d: %s", code, out)
 			}
 			wantNames(t, content(t, c.folder), embedded.ModulePath, linux, "files_linux_amd64.go", "files_other.go")
@@ -287,20 +289,20 @@ func TestIncompleteRelease(t *testing.T) {
 func TestRunAgain(t *testing.T) {
 	h := newHub(t, release, nil, nil)
 	c := newCommand(t, h)
-	run := func(platforms string) map[string]string {
+	run := func(platforms, says string) map[string]string {
 		t.Helper()
-		if code, out := call(t, c, nil, "-platforms", platforms); code != 0 {
+		if code, out := call(t, c, nil, "-platforms", platforms); code != 0 || !strings.Contains(out, says) {
 			t.Fatalf("it ended with %d: %s", code, out)
 		}
 		return content(t, c.folder)
 	}
-	first := run("linux/amd64,windows/amd64")
+	first := run("linux/amd64,windows/amd64", "linux/amd64, windows/amd64 (3 downloaded)")
 	wantNames(t, first, embedded.ModulePath, linux, windows,
 		"files_linux_amd64.go", "files_windows_amd64.go", "files_other.go")
 
 	put(t, c.folder, linux, "damaged")
 	h.requests = nil
-	if again := run("linux/amd64,windows/amd64"); !maps.Equal(again, first) {
+	if again := run("linux/amd64,windows/amd64", "(1 downloaded)"); !maps.Equal(again, first) {
 		t.Errorf("the files are now %q", again)
 	}
 	if want := []string{"web " + direct + "mediabox_linux_amd64.gz"}; !slices.Equal(h.requests, want) {
@@ -309,16 +311,16 @@ func TestRunAgain(t *testing.T) {
 
 	// Everything is there, so nothing asks the server any more.
 	h.web.Close()
-	if again := run("windows/amd64,linux/amd64"); !maps.Equal(again, first) {
+	if again := run("windows/amd64,linux/amd64", "(already there)"); !maps.Equal(again, first) {
 		t.Errorf("the files are now %q", again)
 	}
 	put(t, c.folder, "windows_amd64/notes.txt", "of somebody else")
 	put(t, c.folder, "files_plan9_386.go", "of somebody else")
-	wantNames(t, run("linux/amd64"), embedded.ModulePath, linux, "files_linux_amd64.go", "files_other.go",
+	wantNames(t, run("linux/amd64", "for linux/amd64 (already there)"), embedded.ModulePath, linux, "files_linux_amd64.go", "files_other.go",
 		"windows_amd64/notes.txt", "files_plan9_386.go")
 	h = newHub(t, release, nil, nil)
 	c.github.web = h.web.URL
-	run("darwin/arm64")
+	run("darwin/arm64", "(1 downloaded)")
 	if _, err := os.Stat(filepath.Join(c.folder, "linux_amd64")); !os.IsNotExist(err) {
 		t.Errorf("the empty folder is still there: %v", err)
 	}
@@ -343,13 +345,110 @@ func TestForeignGoFile(t *testing.T) {
 	}
 }
 
+// symlink makes a link. Windows only lets some users do that.
+func symlink(t *testing.T, to, name string) {
+	t.Helper()
+	if err := os.Symlink(to, name); err != nil && runtime.GOOS == "windows" {
+		t.Skip(err)
+	} else if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A link could lead to files of somebody else, and Go does not embed one. Nothing
+// is written or removed if there is one, or anything else that does not belong
+// there, also for a platform that is not wanted.
+func TestNoPlainFile(t *testing.T) {
+	const good, dangling, file, folder = "a good link", "a dangling link", "a file", "a folder"
+	for _, test := range []struct{ kind, name string }{
+		{good, "module"},
+		{good, "linux_amd64"},
+		{good, "windows_amd64"},
+		{good, embedded.ModulePath},
+		{good, linux},
+		{good, windows},
+		{good, "files_linux_amd64.go"},
+		{good, "files_windows_amd64.go"},
+		{good, "files_other.go"},
+		{dangling, "windows_amd64"},
+		{dangling, "files_other.go"},
+		{file, "module"},
+		{folder, windows},
+		{folder, "files_other.go"},
+	} {
+		t.Run(test.kind+" "+test.name, func(t *testing.T) {
+			elsewhere := t.TempDir()
+			for path, text := range built {
+				put(t, elsewhere, path, text)
+			}
+			for _, name := range []string{"files_linux_amd64.go", "files_windows_amd64.go", "files_other.go"} {
+				put(t, elsewhere, name, header+"\n")
+			}
+			before := content(t, elsewhere)
+
+			h := newHub(t, release, nil, nil)
+			c := newCommand(t, h)
+			target := filepath.Join(c.folder, filepath.FromSlash(test.name))
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			switch test.kind {
+			case good:
+				symlink(t, filepath.Join(elsewhere, filepath.FromSlash(test.name)), target)
+			case dangling:
+				symlink(t, filepath.Join(elsewhere, "missing"), target)
+			case file:
+				put(t, c.folder, test.name, "")
+			case folder:
+				if err := os.Mkdir(target, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old, err := os.Lstat(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			code, out := call(t, c, nil, "-platforms", "linux/amd64")
+			if code != 1 || !strings.Contains(out, test.name+" is not") || !strings.Contains(out, "nothing was changed") {
+				t.Errorf("it ended with %d: %s", code, out)
+			}
+			if len(h.requests) != 0 {
+				t.Errorf("the requests are %q", h.requests)
+			}
+			if after := content(t, elsewhere); !maps.Equal(after, before) {
+				t.Errorf("the other folder now has %q", after)
+			}
+			if now, err := os.Lstat(target); err != nil || now.Mode() != old.Mode() {
+				t.Errorf("%s has changed: %v", test.name, err)
+			}
+			if entries, err := os.ReadDir(c.folder); err != nil || len(entries) != 1 {
+				t.Errorf("the folder has %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+// The folder that the command runs in may be reached through a link.
+func TestLinkedFolder(t *testing.T) {
+	c := newCommand(t, newHub(t, release, nil, nil))
+	target := c.folder
+	c.folder = filepath.Join(t.TempDir(), "link")
+	symlink(t, target, c.folder)
+	if code, out := call(t, c, nil, "-platforms", "linux/amd64"); code != 0 {
+		t.Fatalf("it ended with %d: %s", code, out)
+	}
+	wantNames(t, content(t, target), embedded.ModulePath, linux, "files_linux_amd64.go", "files_other.go")
+}
+
 func TestFrom(t *testing.T) {
 	from := t.TempDir()
 	for path, text := range built {
 		put(t, from, path, text)
 	}
 	c := newCommand(t, newHub(t, nil, nil, nil))
-	if code, out := call(t, c, nil, "-from", from, "-platforms", "darwin/arm64"); code != 0 {
+	if code, out := call(t, c, nil, "-from", from, "-platforms", "darwin/arm64"); code != 0 ||
+		!strings.Contains(out, "(2 copied from "+from+")") {
 		t.Fatalf("it ended with %d: %s", code, out)
 	}
 	wantNames(t, content(t, c.folder), embedded.ModulePath, mac, "files_darwin_arm64.go", "files_other.go")
@@ -384,6 +483,8 @@ func TestUsage(t *testing.T) {
 		{"an empty platform", []string{"-platforms", "linux/amd64,"}, 2, `""`},
 		{"another argument", []string{"linux/amd64"}, 2, "linux/amd64"},
 		{"an unknown flag", []string{"-to", "x"}, 2, "-to"},
+		// What go generate makes of a variable that is not set.
+		{"an empty folder", []string{"-from", ""}, 2, "-from"},
 		{"no package", []string{"-package", ""}, 2, "-package"},
 		{"a keyword as the package", []string{"-package", "func"}, 2, `"func"`},
 		{"more than a name", []string{"-package", "media\nvar x int"}, 2, "cannot be"},
@@ -438,15 +539,26 @@ var Files embed.FS
 	}
 }
 
-// The release script gives the files these names.
-func TestAssetNames(t *testing.T) {
-	for path, want := range map[string]string{
-		embedded.ModulePath: "mediabox.wasm.gz",
-		linux:               "mediabox_linux_amd64.gz",
-		windows:             "mediabox_windows_amd64.exe.gz",
-	} {
-		if got := assetName(path); got != want {
-			t.Errorf("%s: got %s, want %s", path, got, want)
+// The list has the module and one program for each platform, and nothing twice.
+func TestAssets(t *testing.T) {
+	want := []string{embedded.ModulePath}
+	for _, platform := range embedded.Platforms {
+		want = append(want, programPath(platform))
+	}
+	var paths, names []string
+	for line := range strings.Lines(assetList) {
+		fields := strings.Split(strings.TrimSuffix(line, "\n"), " ")
+		if len(fields) != 2 || fields[1] == "" || strings.Contains(fields[1], "/") {
+			t.Fatalf("the line %q is not a path and a name", line)
 		}
+		if slices.Contains(names, fields[1]) {
+			t.Errorf("the name %s is there twice", fields[1])
+		}
+		paths, names = append(paths, fields[0]), append(names, fields[1])
+	}
+	slices.Sort(want)
+	slices.Sort(paths)
+	if !slices.Equal(paths, want) {
+		t.Errorf("the paths are %q, want %q", paths, want)
 	}
 }

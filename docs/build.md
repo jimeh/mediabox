@@ -47,7 +47,9 @@ release.
 
 After `SHA256SUMS` has changed on `main`, start the workflow "Release built files"
 by hand. It builds everything from the source without a cache, tests the files on
-all six platforms, and makes the release. It stops if there is one already.
+all six platforms, and makes the tag and the release. It stops if there is a
+release already. If a run was interrupted while it made the release, delete the
+draft that it left by hand, and run the failed job again.
 `scripts/release-files.sh --dry-run` shows what would be in it.
 
 **There is no release yet.** Until there is one, build the files and use `-from`.
@@ -82,9 +84,7 @@ engine, err := mediabox.New(ctx, mediabox.Config{Files: media.Files})
 ```
 
 - Run `go generate` in each fresh checkout and in CI before you build, or commit the
-  files. It has to run again after an update of mediabox, because `New` only takes
-  the files of its own version. Files that are right already are not downloaded
-  again.
+  files. Files that are right already are not downloaded again.
 - If you do not commit the files, put them in `.gitignore`:
 
   ```gitignore
@@ -98,6 +98,30 @@ engine, err := mediabox.New(ctx, mediabox.Config{Files: media.Files})
   uses wazero.
 - A library that uses mediabox should let its caller pass the files. It cannot run
   `go generate` for those who import it.
+- A program that others install with `go install` has to commit the files, because
+  that does not run `go generate` either.
+- A project with a `vendor` folder needs
+  `go get -tool github.com/jimeh/mediabox/cmd/fetch` before `go mod vendor`.
+  Otherwise the command is not in that folder, and `go generate` cannot run it.
+
+### Pinning
+
+The version of mediabox in `go.mod` is the pin. It contains the checksums of the
+files, and the release follows from them. `go.sum` covers mediabox itself. So the
+same `go.mod` and `go.sum` always give the same files or an error, and nothing ever
+looks for the latest release.
+
+To change the version, get another one and run `go generate` again, because `New`
+only takes the files of its own version:
+
+```sh
+go get github.com/jimeh/mediabox@<version>
+go generate ./...
+```
+
+The second command is also needed after a tool such as Dependabot or Renovate has
+changed `go.mod`. Leave out `@<version>` in the directive: the command of another
+version could write files that `New` refuses.
 
 ### With files that you built
 
@@ -167,9 +191,14 @@ Whoever passes on a program that contains mediabox has to do what the LGPL asks:
 - Offer the source. Each release has the archives of FFmpeg and zlib next to the
   files that were built from them, and the source archive of its tag has all build
   scripts.
-- Let others use a changed FFmpeg. Build one as described above, and give the path
-  of the program in `Config.Program`. A program that contains mediabox should let
+- Let others use a changed FFmpeg. Build one as described above, unpack the program,
+  and give its path in `Config.Program`. A program that contains mediabox should let
   its users set that.
+
+  ```sh
+  gzip -d <internal/embedded/files/linux_amd64/mediabox.gz >mediabox
+  chmod +x mediabox
+  ```
 
 The programs that make the test files have GPL parts. They only run in a
 container, and nothing of them gets into the built files.

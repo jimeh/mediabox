@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/jimeh/mediabox/internal/embedded"
 )
 
 const repository = "jimeh/mediabox"
@@ -37,22 +36,24 @@ type github struct {
 // errNotFound means that the server answered with 404.
 var errNotFound = errors.New("not found")
 
-// assetName returns the name that a file has in the release. For
-// "linux_amd64/mediabox.gz" that is "mediabox_linux_amd64.gz".
-// scripts/release-files.sh gives the files the same names.
-func assetName(path string) string {
-	if path == embedded.ModulePath {
-		return "mediabox.wasm.gz"
+//go:embed assets.txt
+var assetList string
+
+// assets has the name in the release for each path. scripts/release-files.sh reads
+// the same list.
+var assets = func() map[string]string {
+	names := map[string]string{}
+	for line := range strings.Lines(assetList) {
+		path, name, _ := strings.Cut(strings.TrimSpace(line), " ")
+		names[path] = name
 	}
-	platform, file, _ := strings.Cut(path, "/")
-	name, ending, _ := strings.Cut(file, ".")
-	return name + "_" + platform + "." + ending
-}
+	return names
+}()
 
 // download returns the file with this path. Without a token it only works if the
 // repository is public, and with one it still tries that first.
 func (g *github) download(ctx context.Context, path string) ([]byte, error) {
-	name := assetName(path)
+	name := assets[path]
 	data, err := g.get(ctx, http.DefaultTransport,
 		g.web+"/"+repository+"/releases/download/"+g.release+"/"+name, "", g.limit)
 	if errors.Is(err, errNotFound) && g.token != "" {

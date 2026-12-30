@@ -54,13 +54,13 @@ type options struct {
 
 // main returns the exit code.
 func (c command) main(ctx context.Context, arguments []string, env func(string) string, out io.Writer) int {
-	problems := log.New(out, "fetch: ", 0)
+	messages := log.New(out, "fetch: ", 0)
 	o, err := parse(arguments, env, out)
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
 	}
 	if err != nil {
-		problems.Print(err)
+		messages.Print(err)
 		return 2
 	}
 	get := func(ctx context.Context, path string) ([]byte, error) { return c.copyOf(o.from, path) }
@@ -72,10 +72,18 @@ func (c command) main(ctx context.Context, arguments []string, env func(string) 
 		c.github.limit = c.limit
 		get = c.github.download
 	}
-	if err := c.run(ctx, o, get); err != nil {
-		problems.Print(err)
+	got, err := c.run(ctx, o, get)
+	if err != nil {
+		messages.Print(err)
 		return 1
 	}
+	how := "already there"
+	if got > 0 && o.from != "" {
+		how = fmt.Sprintf("%d copied from %s", got, o.from)
+	} else if got > 0 {
+		how = fmt.Sprintf("%d downloaded", got)
+	}
+	messages.Printf("the files of release %s are ready for %s (%s)", c.github.release, strings.Join(o.platforms, ", "), how)
 	return 0
 }
 
@@ -93,6 +101,15 @@ func parse(arguments []string, env func(string) string, out io.Writer) (options,
 			flags.Usage()
 		}
 		return o, err
+	}
+	if o.from == "" {
+		// go generate makes this of a variable that is not set. The release is only
+		// meant if the flag is not there at all.
+		given := false
+		flags.Visit(func(f *flag.Flag) { given = given || f.Name == "from" })
+		if given {
+			return o, errors.New("-from names no folder")
+		}
 	}
 	if flags.NArg() > 0 {
 		return o, fmt.Errorf("%q is not a flag", flags.Arg(0))

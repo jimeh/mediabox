@@ -1,0 +1,7 @@
+module/mediabox.wasm.gz mediabox.wasm.gz
+linux_amd64/mediabox.gz mediabox_linux_amd64.gz
+linux_arm64/mediabox.gz mediabox_linux_arm64.gz
+darwin_amd64/mediabox.gz mediabox_darwin_amd64.gz
+darwin_arm64/mediabox.gz mediabox_darwin_arm64.gz
+windows_amd64/mediabox.exe.gz mediabox_windows_amd64.exe.gz
+windows_arm64/mediabox.exe.gz mediabox_windows_arm64.exe.gz

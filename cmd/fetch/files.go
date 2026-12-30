@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,15 +33,12 @@ func programPath(platform string) string {
 
 // run writes all files that are not there yet, and removes those of platforms that
 // are not wanted. The Go files come last, so they never embed one that is missing.
-func (c command) run(ctx context.Context, o options, get func(context.Context, string) ([]byte, error)) error {
-	names := []string{otherFile}
-	for _, platform := range embedded.Platforms {
-		names = append(names, goFile(platform))
-	}
-	for _, name := range names {
-		if err := c.ours(name); err != nil {
-			return err
-		}
+// It returns how many built files it had to get.
+func (c command) run(
+	ctx context.Context, o options, get func(context.Context, string) ([]byte, error),
+) (got int, err error) {
+	if err := c.inspect(); err != nil {
+		return 0, fmt.Errorf("%w, so nothing was changed", err)
 	}
 
 	paths := []string{embedded.ModulePath}
@@ -48,8 +46,12 @@ func (c command) run(ctx context.Context, o options, get func(context.Context, s
 		paths = append(paths, programPath(platform))
 	}
 	for _, path := range paths {
-		if err := c.provide(ctx, path, get); err != nil {
-			return err
+		missing, err := c.provide(ctx, path, get)
+		if err != nil {
+			return got, err
+		}
+		if missing {
+			got++
 		}
 	}
 
@@ -57,7 +59,7 @@ func (c command) run(ctx context.Context, o options, get func(context.Context, s
 		text := source(o.name, "", embedded.ModulePath+" "+programPath(platform),
 			"the module, and the native program for "+platform)
 		if err := c.write(goFile(platform), []byte(text)); err != nil {
-			return err
+			return got, err
 		}
 	}
 	var others []string
@@ -66,7 +68,7 @@ func (c command) run(ctx context.Context, o options, get func(context.Context, s
 	}
 	text := source(o.name, strings.Join(others, " && "), embedded.ModulePath, "only the module, which wazero runs")
 	if err := c.write(otherFile, []byte(text)); err != nil {
-		return err
+		return got, err
 	}
 
 	for _, platform := range embedded.Platforms {
@@ -76,29 +78,70 @@ func (c command) run(ctx context.Context, o options, get func(context.Context, s
 		program := filepath.Join(c.folder, filepath.FromSlash(programPath(platform)))
 		for _, name := range []string{filepath.Join(c.folder, goFile(platform)), program} {
 			if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
+				return got, err
 			}
 		}
 		// It stays if something else is in it.
 		_ = os.Remove(filepath.Dir(program))
 	}
+	return got, nil
+}
+
+// inspect looks at every name that this command could write or remove, also for
+// platforms that are not wanted. All of them have to be missing, or plain files
+// in plain folders: a link could lead to files of somebody else, and Go does not
+// embed one. It also returns an error for a Go file without the header.
+func (c command) inspect() error {
+	goFiles, packed := []string{otherFile}, []string{embedded.ModulePath}
+	for _, platform := range embedded.Platforms {
+		goFiles = append(goFiles, goFile(platform))
+		packed = append(packed, programPath(platform))
+	}
+	for _, name := range packed {
+		folder, _, _ := strings.Cut(name, "/")
+		if there, err := c.plain(folder, os.ModeDir); err != nil {
+			return err
+		} else if !there {
+			continue
+		}
+		if _, err := c.plain(name, 0); err != nil {
+			return err
+		}
+	}
+	for _, name := range goFiles {
+		if there, err := c.plain(name, 0); err != nil {
+			return err
+		} else if !there {
+			continue
+		}
+		text, err := os.ReadFile(filepath.Join(c.folder, name))
+		if err != nil {
+			return err
+		}
+		if !bytes.HasPrefix(text, []byte(header)) {
+			return fmt.Errorf("%s was not written by this command", name)
+		}
+	}
 	return nil
 }
 
-// ours returns an error if there is a Go file with this name that this command
-// did not write.
-func (c command) ours(name string) error {
-	text, err := os.ReadFile(filepath.Join(c.folder, name))
+// plain says if there is something with this name. It returns an error if that is
+// of another type than a folder, which is os.ModeDir, or a file, which is 0.
+func (c command) plain(name string, want fs.FileMode) (bool, error) {
+	info, err := os.Lstat(filepath.Join(c.folder, filepath.FromSlash(name)))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	if !bytes.HasPrefix(text, []byte(header)) {
-		return fmt.Errorf("%s is there, but was not written by this command, so nothing was changed", name)
+	if info.Mode().Type() == want {
+		return true, nil
 	}
-	return nil
+	if want == os.ModeDir {
+		return true, fmt.Errorf("%s is not a folder", name)
+	}
+	return true, fmt.Errorf("%s is not a regular file", name)
 }
 
 // source returns the text of a Go file. The constraint can be empty.
@@ -118,27 +161,29 @@ var Files embed.FS
 `
 }
 
-// provide gets a file, unless the right one is there.
-func (c command) provide(ctx context.Context, path string, get func(context.Context, string) ([]byte, error)) error {
+// provide gets a file and returns true, unless the right one is there.
+func (c command) provide(
+	ctx context.Context, path string, get func(context.Context, string) ([]byte, error),
+) (bool, error) {
 	want, err := c.sum(path)
 	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return false, fmt.Errorf("%s: %w", path, err)
 	}
 	found, err := sumOf(filepath.Join(c.folder, filepath.FromSlash(path)))
 	if err == nil && found == want {
-		return nil
+		return false, nil
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return false, err
 	}
 	data, err := get(ctx, path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if sha256.Sum256(data) != want {
-		return fmt.Errorf("%s does not have the checksum of this version of mediabox", path)
+		return false, fmt.Errorf("%s does not have the checksum of this version of mediabox", path)
 	}
-	return c.write(path, data)
+	return true, c.write(path, data)
 }
 
 func sumOf(path string) (sum [sha256.Size]byte, err error) {

@@ -23,8 +23,8 @@ var (
 	ErrDamaged = errors.New("a built file is damaged, or of another version")
 )
 
-// MaxSize is far above the size of any built file, packed or not. It limits what
-// a damaged file can unpack to, and how much of a wrong one is downloaded.
+// MaxSize is far above the size of any built file, packed or not. It limits how
+// much of a wrong file is read or downloaded, and what it can unpack to.
 const MaxSize = 64 << 20
 
 //go:embed SHA256SUMS
@@ -120,11 +120,22 @@ func (f File) packed() ([]byte, error) {
 	if f.files == nil {
 		return nil, ErrMissing
 	}
-	packed, err := fs.ReadFile(f.files, f.path)
+	file, err := f.files.Open(f.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrMissing
 	}
-	return packed, err
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }() // it was only read
+	packed, err := io.ReadAll(io.LimitReader(file, MaxSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(packed) > MaxSize {
+		return nil, ErrDamaged
+	}
+	return packed, nil
 }
 
 // Load unpacks the file and checks it.

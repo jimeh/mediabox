@@ -3,9 +3,10 @@
 # files, for the current commit. cmd/fetch downloads them from there. The tag comes
 # from their checksums, so a release never has to change.
 #
-#   scripts/release-files.sh --check-new   only fails if the release or its tag exists
+#   scripts/release-files.sh --check-new   only fails if the release exists, or its
+#                                          tag at another commit
 #   scripts/release-files.sh --dry-run     does everything except what needs gh
-#   scripts/release-files.sh               makes the release
+#   scripts/release-files.sh               makes the tag and the release
 #
 # The workflow "Release built files" is what makes a release. GH_TOKEN has to be a
 # token that can.
@@ -22,24 +23,39 @@ readonly sums=internal/embedded/SHA256SUMS
 # Where cmd/fetch looks for the release, and the name that internal/embedded gives it.
 export GH_REPO=jimeh/mediabox
 tag=built-$(sha256sum <"$sums" | cut -c 1-16)
+commit=$(git rev-parse HEAD)
 
-# Fails unless GitHub says that there is no such thing.
-#   absent <path in the API of the repository>
-absent() {
+# Prints what the tag points to, or nothing if there is none.
+tagged() {
   local answer
-  if answer=$(gh api --silent "repos/$GH_REPO/$1" 2>&1); then
-    echo "$tag exists already, and a release is never changed." >&2
-    return 1
+  if answer=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha' 2>&1); then
+    echo "$answer"
   elif [[ $answer != *"(HTTP 404)"* ]]; then
     echo "$answer" >&2
     return 1
   fi
 }
 
+# Stops if there is such a release, or if the tag is at another commit. A tag at this
+# one is what a run leaves that failed after it made the tag. Only a token that can
+# write sees drafts, so --check-new does not find them in the workflow. Sets found to
+# what the tag points to, or to nothing.
 check_new() {
-  absent "releases/tags/$tag"
-  # A release would use a tag that is there, and not the current commit.
-  absent "git/ref/tags/$tag"
+  local releases
+  releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+    --jq ".[] | select(.tag_name == \"$tag\") | if .draft then \"draft\" else \"release\" end")
+  if [[ $releases == *release* ]]; then
+    echo "The release $tag exists already, and a release is never changed." >&2
+    return 1
+  elif [[ $releases ]]; then
+    echo "There is a draft of the release $tag, which an interrupted run left. Delete it by hand first." >&2
+    return 1
+  fi
+  found=$(tagged)
+  if [[ $found && $found != "commit $commit" ]]; then
+    echo "The tag $tag exists already, but at \"$found\" and not at the commit $commit." >&2
+    return 1
+  fi
 }
 
 if [[ $mode == --check-new ]]; then
@@ -49,24 +65,19 @@ if [[ $mode == --check-new ]]; then
 fi
 
 build/sums.sh --check
-# The release is for the commit, whose build scripts and list have to be these.
-if ! git diff --quiet HEAD -- "$sums" module host build; then
+# The release is for the commit, whose build scripts and lists have to be these.
+if ! git diff --quiet HEAD -- "$sums" cmd/fetch/assets.txt module host build; then
   echo "Commit your changes first." >&2
   exit 1
 fi
-commit=$(git rev-parse HEAD)
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/assets"
 cp "$sums" "$work/assets/"
-# The names are those of assetName in cmd/fetch.
-cp internal/embedded/files/module/mediabox.wasm.gz "$work/assets/"
-for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64 windows_amd64 windows_arm64; do
-  ending=gz
-  if [[ $target == windows_* ]]; then ending=exe.gz; fi
-  cp "internal/embedded/files/$target/mediabox.$ending" "$work/assets/mediabox_$target.$ending"
-done
+while read -r file name; do
+  cp "internal/embedded/files/$file" "$work/assets/$name"
+done <cmd/fetch/assets.txt
 for wanted in ffmpeg zlib; do
   read -r _ _ url sum < <(grep "^$wanted " build/sources.txt)
   file=$work/assets/${url##*/}
@@ -92,5 +103,10 @@ if [[ $mode == --dry-run ]]; then
 fi
 
 check_new
-gh release create "$tag" --target "$commit" --latest=false --title "$title" --notes-file "$work/notes.md" \
+# A release would use a tag that is there and ignore the commit that it was given. This
+# call only creates, so it fails if somebody has made the tag since it was looked for.
+if [[ ! $found ]]; then
+  gh api --silent "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$commit"
+fi
+gh release create "$tag" --verify-tag --latest=false --title "$title" --notes-file "$work/notes.md" \
   "$work"/assets/*
