@@ -71,6 +71,9 @@ program that is made from that module, or in wazero.
 - The workflow "Release built files" makes the release after `SHA256SUMS` changed.
   Never run `scripts/release-files.sh publish` yourself, and never change or delete a
   release. `prepare <folder>` of that script is safe.
+- release-please makes the versions of the package, from the titles of the commits. Its
+  workflow stops while the built files of `main` are not released. Merging its pull
+  request makes a release, so never do that yourself.
 - `test` needs a C compiler for the race detector.
 - An input that `fuzz` finds is written to `testdata/fuzz`. Commit it with the fix.
 

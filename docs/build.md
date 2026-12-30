@@ -5,9 +5,6 @@ platform. They are not in Git and not part of the Go package. This page describe
 how a project gets them, how to build them yourself, how they are released, and
 what their licenses ask for.
 
-**There is no release of the built files yet.** Until there is one,
-[build them yourself](#build-the-files-yourself).
-
 ## Use mediabox in another project
 
 Create a package in your project that only holds the built files, for example:
@@ -171,7 +168,7 @@ gh attestation verify mediabox_linux_amd64.gz --repo jimeh/mediabox
 `fetch` does not need them, because it checks the files against the checksums in
 its own version of mediabox.
 
-### Make a release
+### Release the built files
 
 Only mediabox itself needs this. After `SHA256SUMS` has changed on `main`, start the
 workflow "Release built files" by hand. It builds everything from source without a
@@ -183,6 +180,39 @@ by hand, and run the failed job again.
 
 To see what would be in a release, `scripts/release-files.sh prepare <folder>` puts
 its files into a folder and publishes nothing.
+
+## Release a version
+
+Only mediabox itself needs this. The versions of the Go package have tags such as
+`v0.1.0`, which [release-please](https://github.com/googleapis/release-please)
+makes. The order matters, because `go generate` in a project fails for a version
+whose built files are not released, and neither the version nor its tag can be
+changed later:
+
+1. If `SHA256SUMS` has changed on `main`,
+   [release the built files](#release-the-built-files) and wait until that is done.
+2. Run the workflow "release-please" again if it failed before, and check that its pull
+   request lists all changes.
+3. Merge that pull request, which has the next version and its changelog. This makes the
+   tag and the release.
+
+The workflow "release-please" runs after every push to `main`. It first checks that
+the built files are released, for that commit and for a version that it is about to
+make. If they are not, it fails, and neither updates its pull request nor makes a
+version. So it fails after each change of `SHA256SUMS` until step 2.
+
+If its pull request was merged too early, release the built files and run the workflow
+again. Once `SHA256SUMS` has changed again on `main`, the files of that merge cannot be
+released any more. Then remove the label `autorelease: pending` from the merged pull
+request, which skips that version.
+
+The version comes from the titles of the commits. Before `v1.0.0`, `fix:`, `perf:` and
+`revert:` raise the last number, and `feat:` and breaking changes the one in the middle.
+Other types, such as `docs:` or `chore:`, do not lead to a new version.
+
+release-please ignores the releases of the built files, because their tags are not
+versions. The newest version is always the latest release on GitHub. Only before the
+first version does GitHub show the built files as that.
 
 ## Licenses
 
@@ -205,14 +235,70 @@ container, and nothing of them gets into the built files.
 
 ### Use a changed FFmpeg
 
-Change the build and run it as [described above](#build-the-files-yourself). The
-checksums no longer match, so `Config.Files` does not accept the result. Unpack the
-native program instead:
+`Config.Files` only accepts files with the checksums in mediabox. There are two ways
+to use others:
+
+| | `Config.Program` | A fork of mediabox |
+| --- | --- | --- |
+| Who it is for | Users of a finished program that lets them set the path | Projects that build their own program |
+| What you change | The path of one native program | `go.mod`, and you build your program again |
+| Is it checked? | No, mediabox trusts the program | Yes, against the checksums in the fork |
+| Backends | Only the native program | The native program and wazero |
+
+For both, first change the build in a checkout of mediabox:
+
+- `build/sources.txt` has the address and the checksum of the FFmpeg source. Put those
+  of your own archive there.
+- `build/configure-ffmpeg.sh` has the parts of FFmpeg that are built, such as the
+  formats and codecs.
+
+If you distribute the result, offer the source of your FFmpeg and your changes to the
+build. The release of mediabox only has the original ones.
+
+#### With `Config.Program`
+
+[Build the program](#build-the-files-yourself) for your platform, and unpack it:
 
 ```sh
 gzip -d <internal/embedded/files/linux_amd64/mediabox.gz >mediabox
 chmod +x mediabox
 ```
 
-Then give its path in `Config.Program`. mediabox trusts that program and does not
-fall back to wazero if it cannot be started.
+Then give its path in `Config.Program`. mediabox does not fall back to wazero if it
+cannot be started.
+
+#### With a fork
+
+1. In the fork, build the files for all six platforms, and commit your changes
+   together with the new checksums:
+
+   ```sh
+   build/build.sh
+   build/sums.sh
+   git commit --all
+   ```
+
+   Keep the module path `github.com/jimeh/mediabox` in the `go.mod` of the fork. If you
+   use another version of FFmpeg, also change `ffmpeg` in `mediabox.go`, which is the
+   version that wazero reports.
+
+2. In your project, replace mediabox with the fork, either with a folder or with a
+   commit that you pushed:
+
+   ```sh
+   # One of these two:
+   go mod edit -replace github.com/jimeh/mediabox=/path/to/fork
+   go mod edit -replace github.com/jimeh/mediabox=github.com/<you>/mediabox@<commit>
+
+   go mod tidy
+   ```
+
+3. Add `-from` with the folder of the built files to the `go:generate` line, as
+   [described above](#build-the-files-yourself), and run `go generate ./...`. Without
+   `-from`, the command looks for a release that does not exist.
+
+Each computer that runs `go generate` needs the built files, so either commit what it
+writes, or build the fork there too.
+
+A `replace` only counts in the `go.mod` of the program that is built. If a library
+uses mediabox, the programs that use the library need the `replace` too.

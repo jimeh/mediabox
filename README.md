@@ -4,6 +4,7 @@
 
 **Read the technical facts of media files with FFmpeg, in isolation.**
 
+[![GitHub Release](https://img.shields.io/github/v/release/jimeh/mediabox?filter=v*&logo=github&label=Release)](https://github.com/jimeh/mediabox/releases/latest)
 [![Go Reference](https://img.shields.io/badge/pkg.go.dev-reference-007d9c?logo=go&logoColor=white)](https://pkg.go.dev/github.com/jimeh/mediabox)
 [![GitHub Issues](https://img.shields.io/github/issues/jimeh/mediabox?logo=github&label=Issues)](https://github.com/jimeh/mediabox/issues)
 [![GitHub Pull Requests](https://img.shields.io/github/issues-pr/jimeh/mediabox?logo=github&label=PRs)](https://github.com/jimeh/mediabox/pulls)
@@ -47,10 +48,6 @@ mediabox needs Go 1.27, but no C compiler. There are native programs for Linux,
 macOS and Windows, each on amd64 and arm64. Other platforms use wazero.
 
 ## Quick start
-
-> [!IMPORTANT]
-> There is no release of the built files yet, so the download in step 3 fails.
-> Until there is one, [build the files yourself](docs/build.md#build-the-files-yourself).
 
 The module and the native programs are not part of the Go package. Your project
 gets them with `go generate` and embeds them.
