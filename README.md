@@ -49,10 +49,6 @@ macOS and Windows, each on amd64 and arm64. Other platforms use wazero.
 
 ## Quick start
 
-> [!IMPORTANT]
-> There is no release of the built files yet, so the download in step 3 fails.
-> Until there is one, [build the files yourself](docs/build.md#build-the-files-yourself).
-
 The module and the native programs are not part of the Go package. Your project
 gets them with `go generate` and embeds them.
 

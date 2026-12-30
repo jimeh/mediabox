@@ -5,9 +5,6 @@ platform. They are not in Git and not part of the Go package. This page describe
 how a project gets them, how to build them yourself, how they are released, and
 what their licenses ask for.
 
-**There is no release of the built files yet.** Until there is one,
-[build them yourself](#build-the-files-yourself).
-
 ## Use mediabox in another project
 
 Create a package in your project that only holds the built files, for example:
@@ -214,7 +211,8 @@ The version comes from the titles of the commits. Before `v1.0.0`, `fix:`, `perf
 Other types, such as `docs:` or `chore:`, do not lead to a new version.
 
 release-please ignores the releases of the built files, because their tags are not
-versions. They are also never the latest release.
+versions. The newest version is always the latest release on GitHub. Only before the
+first version does GitHub show the built files as that.
 
 ## Licenses
 
