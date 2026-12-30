@@ -53,8 +53,10 @@ static void read_measured_times(Probe *probe) {
         bool seen = cffstream(st)->first_dts != AV_NOPTS_VALUE;
         if (facts->start == AV_NOPTS_VALUE && seen)
             facts->start = st->start_time;
+        // The index has the times of decoding. Those of a film are not the ones of showing, which
+        // pictures_read() finds.
         else if (facts->start == AV_NOPTS_VALUE && is_format(probe->ic, "mov") &&
-                 avformat_index_get_entries_count(st) > 0)
+                 !stream_is_moving(st) && avformat_index_get_entries_count(st) > 0)
             facts->start = avformat_index_get_entry(st, 0)->timestamp;
         if (measured && seen && st->duration > 0)
             facts->duration = st->duration;
@@ -431,11 +433,11 @@ static int read_facts(Probe *probe) {
     count_records(probe);
     read_measured_times(probe);
     read_file_times(probe);
-    read_ends(probe);
 
     input_start_extra();
     int err = pictures_read(ic, probe->streams, &probe->read_to_end);
     count_records(probe); // some containers only show a stream with its first packet
+    read_ends(probe);
     if (err >= 0 && fragments_present())
         read_fragment_times(probe);
     if (err >= 0 && is_format(ic, "matroska"))

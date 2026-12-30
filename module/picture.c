@@ -23,8 +23,10 @@ static bool can_have_hidden_facts(const AVCodecParameters *par) {
             par->color_trc == AVCOL_TRC_SMPTE2084 || par->color_trc == AVCOL_TRC_ARIB_STD_B67);
 }
 
+// FFmpeg looks at a film whose first picture comes late without decoding it.
 static bool needs_picture(const AVStream *st, const StreamFacts *facts) {
-    return !facts->undecodable && (facts->wants_picture || !has_size(st));
+    return !facts->undecodable &&
+           (facts->wants_picture || !has_size(st) || st->codecpar->format == AV_PIX_FMT_NONE);
 }
 
 static bool needs_packets(const AVStream *st, const StreamFacts *facts) {
@@ -40,6 +42,10 @@ static bool any_needs_packets(const AVFormatContext *ic, const StreamFacts *fact
 
 static void keep_facts(AVStream *st, StreamFacts *facts, const AVFrame *frame) {
     AVCodecParameters *par = st->codecpar;
+    if (par->profile == AV_PROFILE_UNKNOWN)
+        par->profile = facts->decoder->profile;
+    if (par->level == AV_LEVEL_UNKNOWN)
+        par->level = facts->decoder->level;
     if (!has_size(st)) {
         par->width = frame->width;
         par->height = frame->height;
@@ -91,8 +97,10 @@ static int decode(StreamFacts *facts, const AVPacket *packet, AVFrame *frame) {
 }
 
 static void try_picture(AVStream *st, StreamFacts *facts, const AVPacket *packet, AVFrame *frame) {
-    if (++facts->decodes > DECODES_MAX)
+    if (++facts->decodes > DECODES_MAX) {
         facts->wants_picture = false;
+        facts->undecodable |= has_size(st);
+    }
     if (!needs_picture(st, facts))
         return;
     int err = facts->decoder ? 0 : open_decoder(st, facts);
@@ -100,10 +108,11 @@ static void try_picture(AVStream *st, StreamFacts *facts, const AVPacket *packet
         facts->undecodable = true;
     else
         err = decode(facts, packet, frame);
-    if (err == AVERROR(ENOMEM)) {
+    if (err == AVERROR(ENOMEM))
         log_warning("Not enough memory to decode a picture, so its facts are unknown");
+    // The decoder of AV1 says ENOSYS, because it needs the hardware of a graphics card.
+    if (err == AVERROR(ENOMEM) || err == AVERROR(ENOSYS))
         facts->undecodable = true;
-    }
     if (err >= 0)
         keep_facts(st, facts, frame);
     if (err >= 0 || facts->undecodable) {
@@ -134,6 +143,8 @@ int pictures_read(AVFormatContext *ic, StreamFacts *facts, bool *read_to_end) {
         if (index < MAX_STREAMS && packet->flags & AV_PKT_FLAG_KEY &&
             stream_is_moving(ic->streams[index])) {
             facts[index].key_frame = true;
+            if (facts[index].start == AV_NOPTS_VALUE)
+                facts[index].start = packet->pts;
             try_picture(ic->streams[index], &facts[index], packet, frame);
         }
         av_packet_unref(packet);
@@ -143,5 +154,6 @@ int pictures_read(AVFormatContext *ic, StreamFacts *facts, bool *read_to_end) {
         avcodec_free_context(&facts[i].decoder);
     av_frame_free(&frame);
     av_packet_free(&packet);
-    return err == AVERROR(ENOMEM) ? err : 0;
+    log_read_error(err);
+    return 0;
 }

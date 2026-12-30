@@ -86,8 +86,8 @@ func TestRunnersAgree(t *testing.T) {
 	}
 }
 
-// When a limit ends the list, the caller still gets what came before.
-func TestPacketsUntilALimit(t *testing.T) {
+// When a limit or damage ends the list, the caller still gets what came before.
+func TestPacketsUntilAnError(t *testing.T) {
 	record := string(timeBase(0, 1, 1000)) // before the packets
 	packets := string(packet(0, 1, 5)) + string(packet(0, 16, UnknownTicks))
 	want := []Packet{
@@ -105,6 +105,7 @@ func TestPacketsUntilALimit(t *testing.T) {
 	}{
 		{"to the end", script, Limits{}, "", true},
 		{"output", script.Record(wire.RecordPackets, packets), Limits{Output: 150}, ReasonOutput, true},
+		{"damaged", script.Code(codeInvalidData), Limits{}, ReasonInvalid, true},
 		{"a trap", script.Trap(), Limits{}, ReasonTrap, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

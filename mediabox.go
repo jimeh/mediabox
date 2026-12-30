@@ -256,15 +256,16 @@ type PacketOptions struct {
 // packet. The list needs about 60 bytes of the caller's memory for each packet.
 //
 // The error is an *Error, unless an argument is wrong. If a limit or a deadline
-// ended the run, the packets so far are returned together with the error.
-// Otherwise they are nil if there is an error. The Report is always set.
+// ended the run, or the file is damaged or cut off, the packets so far are returned
+// together with the error. Otherwise they are nil if there is an error. The Report
+// is always set.
 func (e *Engine) Packets(ctx context.Context, source Source, options PacketOptions) (*Packets, Report, error) {
 	records := newRecords(wire.JobPackets, false)
 	report, err := e.do(ctx, source, options.Limits, records)
 	switch report.Reason {
-	case ReasonTime, ReasonWork, ReasonMemory, ReasonBytes, ReasonRequests, ReasonOutput:
+	case ReasonTime, ReasonWork, ReasonMemory, ReasonBytes, ReasonRequests, ReasonOutput, ReasonInvalid:
 		return &records.packets, report, err
-	case ReasonCanceled, ReasonStorage, ReasonOutside, ReasonInvalid, ReasonUnsupported, ReasonFailed,
+	case ReasonCanceled, ReasonStorage, ReasonOutside, ReasonUnsupported, ReasonFailed,
 		ReasonTrap, ReasonCrash, ReasonProtocol, ReasonStart, ReasonClosed:
 	}
 	if err != nil {

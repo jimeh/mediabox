@@ -63,6 +63,9 @@ int packets_run(uint64_t extension);
 void log_start(void);
 // Reports a warning of our own. The text has to be a constant.
 void log_warning(const char *text);
+// Reports that reading on for more facts ended because of a packet's size. FFmpeg says "not enough
+// memory" for one that is too large, and also for one that is negative.
+void log_read_error(int err);
 
 // --- io.c ---
 

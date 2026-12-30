@@ -11,7 +11,8 @@ or decides otherwise. [The test files](../testmedia/README.md) show each case.
 ## Facts that are only in the pictures
 
 For HEVC, and for H.264 whose header names an HDR format, one key frame is
-decoded.
+decoded. The same is done for every film whose first picture comes so late that
+FFmpeg has stopped to look for it.
 
 - HLG for older televisions has another transfer in its header. Only a message
   beside each picture says HLG, and `Transfer` is then `arib-std-b67`.
@@ -50,6 +51,20 @@ after the last picture.
 
 `DurationFrom` is `estimate` if FFmpeg only divided the size by the bit rate. Do
 not rely on such a duration.
+
+## Faults of FFmpeg
+
+`ffprobe` has these, too, and mediabox does not correct them.
+[faults.txt](../testmedia/faults.txt) has a test file and the right value for
+each.
+
+- The duration of an MPEG-PS file is wrong if its clock starts again or jumps.
+- That of an OGM file ends with the start of the last picture.
+- The average frame rate of a Matroska file is the one that its header states,
+  also if the pictures come less often.
+- A Matroska chapter is missing if it starts before the one that is listed before
+  it.
+- Sound in an encrypted MPEG-TS file can be named `mp3` when it is `mp2`.
 
 ## Tags
 

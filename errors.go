@@ -12,7 +12,8 @@ const (
 	ReasonTime Reason = "time"
 	// ReasonWork means that Limits.Work was reached.
 	ReasonWork Reason = "work"
-	// ReasonMemory means that Limits.Memory was not enough.
+	// ReasonMemory means that Limits.Memory was not enough. A damaged file can also
+	// end like this, because FFmpeg says it of a packet with an impossible size.
 	ReasonMemory Reason = "memory"
 	// ReasonBytes means that Limits.ReadBytes was reached.
 	ReasonBytes Reason = "bytes"

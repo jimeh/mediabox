@@ -75,6 +75,11 @@ void log_start(void) {
     av_log_set_callback(on_message);
 }
 
+void log_read_error(int err) {
+    if (err == AVERROR(ENOMEM))
+        log_warning("A packet is damaged or too large for the memory, so some facts are unknown");
+}
+
 void log_warning(const char *text) {
     if (!repeats_too_often(text))
         send(AV_LOG_WARNING, "mediabox", text);

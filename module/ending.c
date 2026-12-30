@@ -57,8 +57,7 @@ int ending_read(AVFormatContext *ic, StreamFacts *facts) {
         av_packet_unref(packet);
     }
     av_packet_free(&packet);
-    if (err == AVERROR(ENOMEM))
-        return err;
+    log_read_error(err);
     if (err == AVERROR_EOF && input_complete())
         for (unsigned i = 0; i < ic->nb_streams && i < MAX_STREAMS; i++) {
             enum AVMediaType type = ic->streams[i]->codecpar->codec_type;
