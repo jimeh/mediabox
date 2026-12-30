@@ -5,6 +5,8 @@
 #
 #   scripts/release-files.sh check-new          only fails if the release exists, or its
 #                                               tag at another commit
+#   scripts/release-files.sh check-released     only fails if the release is not there for
+#                                               cmd/fetch, and needs no gh
 #   scripts/release-files.sh prepare <folder>   puts all files of the release into a new
 #                                               or empty folder, and needs no gh
 #   scripts/release-files.sh publish <folder>   makes the tag and the release with them
@@ -15,13 +17,13 @@ set -euo pipefail
 
 mode=${1:-}
 case $mode:$# in
-  check-new:1) ;;
+  check-new:1 | check-released:1) ;;
   prepare:2 | publish:2)
     folder=$2
     if [[ $folder != /* ]]; then folder=$PWD/$folder; fi
     ;;
   *)
-    echo "usage: scripts/release-files.sh check-new | prepare <folder> | publish <folder>" >&2
+    echo "usage: scripts/release-files.sh check-new | check-released | prepare <folder> | publish <folder>" >&2
     exit 2
     ;;
 esac
@@ -62,6 +64,16 @@ check_new() {
   found=$(tagged)
   if [[ $found && $found != "commit $commit" ]]; then
     echo "The tag $tag exists already, but at \"$found\" and not at the commit $commit." >&2
+    return 1
+  fi
+}
+
+# Looks where cmd/fetch does, and without a token, so a draft does not count. A release
+# is only published with all of its files, so one of them is enough.
+check_released() {
+  local address=https://github.com/$GH_REPO/releases/download/$tag/SHA256SUMS
+  if ! curl -fsSL --retry 2 "$address" | cmp - "$sums"; then
+    echo "The built files of this commit are not released as $tag. Start the workflow \"Release built files\" first." >&2
     return 1
   fi
 }
@@ -156,6 +168,10 @@ case $mode in
   check-new)
     check_new
     echo "$tag is new"
+    ;;
+  check-released)
+    check_released
+    echo "$tag is released"
     ;;
   prepare) prepare ;;
   publish) publish ;;

@@ -1,0 +1,53 @@
+name: release-please
+
+# Keeps a pull request open with the next version and its changelog. After that was
+# merged, makes the tag and the release of the version. See docs/build.md.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  # A version is never changed, and "go generate" of a project fails if it has no
+  # built files. So they have to be released before it.
+  built-files:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/release-files.sh check-released
+
+  release-please:
+    needs: built-files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Has the key of the app, and only gives it to jobs on main.
+    environment:
+      name: release-please
+      deployment: false
+    steps:
+      # The checks do not run for a pull request that the token of the workflow made.
+      - id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          config-file: .github/release-please-config.json
+          manifest-file: .github/.release-please-manifest.json
