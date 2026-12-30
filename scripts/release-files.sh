@@ -75,7 +75,9 @@ check_new() {
 # so one of them is enough.
 check_released() {
   local versions version name
-  versions=$(gh pr list --state merged --label "autorelease: pending" --json mergeCommit --jq '.[].mergeCommit.oid')
+  # With --label, gh would search, and the index of that can be behind.
+  versions=$(gh pr list --state merged --limit 200 --json labels,mergeCommit \
+    --jq '.[] | select(any(.labels[]; .name == "autorelease: pending")) | .mergeCommit.oid')
   for version in "$commit" $versions; do
     name=built-$(git show "$version:$sums" | sha256sum | cut -c 1-16)
     if ! curl -fsSL --retry 2 "https://github.com/$GH_REPO/releases/download/$name/SHA256SUMS" |
