@@ -1,26 +1,32 @@
 # Test files
 
-Small files, each with one property that makes a program which reads media files
-go wrong. Real files have these properties too.
+These are recipes for media files, and the tests that read them. Most files are
+small, and each has one property that programs often handle wrongly. Real files have
+these properties too.
+
+The files themselves are not in Git. `make.sh` generates them, and `public.sh`
+downloads files that others published:
 
 ```sh
-testmedia/make.sh /some/folder              # the ordinary ones, 233 of 400 MB are one file
+testmedia/make.sh /some/folder              # the ordinary ones, 400 MB in all
 testmedia/make.sh /some/folder long         # long files and files with fragments
 testmedia/make.sh /some/folder hostile      # files that ask for much work or memory
 testmedia/make.sh /some/folder ts-encrypted # one of them
 testmedia/public.sh /some/other/folder      # files that others published
 ```
 
-`make.sh` needs Docker and makes the files in a container without a network.
-Every download is checked against its SHA-256.
+`make.sh` needs Docker, and makes the files in a container without a network. Both
+scripts check every download against its SHA-256.
+
+These files make up the recipes:
 
 - `make.py` has one function for each file, with the name of the file.
-- `hostile.py` has those of the hostile files.
+- `hostile.py` has the functions for the hostile files.
 - `containers.py` reads and writes Matroska, MP4, MPEG transport streams, AVI and
-  Ogg, as far as the recipes need it. It changes what no program would write on
-  purpose.
-- `Dockerfile` pins the programs that make the files. They include GPL parts,
-  and nothing of them gets into mediabox.
+  Ogg, as far as the recipes need it. It makes the changes that no program would write
+  on purpose.
+- `Dockerfile` has the programs that make the files. They include GPL parts, and
+  nothing of them gets into mediabox.
 - `ffprobe.Dockerfile` builds the `ffprobe` that the facts are compared with.
 
 The packages from Debian have no fixed version, so files that are made at
@@ -41,16 +47,18 @@ them in containers without a network.
 - `small.txt` names the files that are small enough for macOS and Windows. The
   tests also run with a folder that has only these, given in `MEDIABOX_MEDIA`.
 
-A new recipe needs a file in `facts/`, which `scripts/test-media.sh -update`
-writes. Check it before you commit it.
+To add a recipe, write its function and run `scripts/test-media.sh -update`, which
+writes its file in `facts/`. Check those facts by hand before you commit them.
 
 ## Licenses
 
-The made files contain only generated pictures and sound. One of them needs a
-download, which is under the Apache License 2.0. The licenses of the public
-files are in `public.txt`. Twelve files there state no license. `public.sh`
-leaves them out unless you ask for them with `--without-license`. **Never
-commit, cache or publish them, or files made from them.**
+The files that `make.sh` makes contain only generated pictures and sound. One of
+them needs a download, which is under the Apache License 2.0.
+
+The licenses of the public files are in `public.txt`. Twelve files there state no
+license. `public.sh` leaves them out unless you ask for them with
+`--without-license`. **Never commit, cache or publish them, or files made from
+them.**
 
 ## What the files show
 
@@ -119,10 +127,10 @@ commit, cache or publish them, or files made from them.**
 
 ### Hostile files
 
-They claim more than they have, such as a header of 1 GB, four billion samples,
-or a block that unpacks to 512 MB. A program must end with an error or a result
-within its limits. Some have a hole of up to 1.2 GB, which takes no space on the
-disk.
+These files claim more than they have, such as a header of 1 GB, four billion
+samples, or a block that unpacks to 512 MB. A program must end within its limits,
+with an error or a result. Some are sparse files with a hole of up to 1.2 GB, which
+takes no space on the disk.
 
 ### Public files
 
