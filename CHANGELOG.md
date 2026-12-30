@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/jimeh/mediabox/compare/v0.1.0...v0.2.0) (2026-12-30)
+
+
+### Features
+
+* return the codec header of each stream on request ([#6](https://github.com/jimeh/mediabox/issues/6)) ([71007b2](https://github.com/jimeh/mediabox/commit/71007b24066fa00cf88de82d0c74a0a1ab3da1f2))
+
 ## 0.1.0 (2026-12-30)
 
 
