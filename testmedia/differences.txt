@@ -1,4 +1,4 @@
-# Where mediabox says something else than ffprobe 9.1, and why that is right.
+# Where mediabox says something else than ffprobe, and why that is right.
 # TestFFprobe fails for a difference that is not here, and for a line that is not
 # needed any more. Differences that many files have are in the function explained.
 #

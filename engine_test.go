@@ -80,7 +80,11 @@ func TestNew(t *testing.T) {
 			if e.Backend() != test.backend || (e.FallbackReason() != nil) != test.fallback {
 				t.Errorf("got %v, fallback %v", e.Backend(), e.FallbackReason())
 			}
-			if v := e.Version(); v.FFmpeg != "9.1" || len(v.ModuleSHA256) != 64 || v.Facts != factsVersion {
+			version := ffmpeg
+			if test.backend == Native {
+				version = testbed.FFmpeg // which the program says
+			}
+			if v := e.Version(); v.FFmpeg != version || len(v.ModuleSHA256) != 64 || v.Facts != factsVersion {
 				t.Errorf("the version is %+v", v)
 			}
 		})

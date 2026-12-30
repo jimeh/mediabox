@@ -181,6 +181,61 @@ by hand, and run the failed job again.
 To see what would be in a release, `scripts/release-files.sh prepare <folder>` puts
 its files into a folder and publishes nothing.
 
+## Update FFmpeg and zlib
+
+Only mediabox itself needs this. The workflow "Update sources" runs every day and opens
+one pull request for new versions of FFmpeg and zlib that only fix things. It has the new
+versions, the checksums of their archives and the new `SHA256SUMS`. The workflow never
+merges and never releases anything.
+
+| | Gets a pull request | Gets an issue |
+| --- | --- | --- |
+| FFmpeg | A point release of the same branch, such as 9.1.1 after 9.1 | A new branch, such as 9.2 or 10.0 |
+| zlib | Any newer version with the same first number, because zlib does not fix older lines. The fixes after 1.3.2 only came in 1.4 | 2.0 |
+
+A release has to be three days old, and its archive must have a valid signature by the
+key of its project in `scripts/keys`. Look at the fingerprints and the sources of the keys
+in those files. There is one issue for each branch, also after it is closed.
+
+**For an urgent fix**, start the workflow by hand and turn on `now`, which skips the
+three days:
+
+```sh
+gh workflow run update-sources.yml -f now=true
+```
+
+### Review the pull request
+
+Its text says what to check. CI builds everything again and compares the facts of the
+test files, but it cannot know whether another file gives other facts now. If so, raise
+`factsVersion` in a commit on the branch `update-sources`.
+
+- **The workflow replaces its own commit** when a newer version is ready or `main` has a
+  conflict with it. It never replaces the branch once somebody else has a commit there. If
+  a newer version is ready then, its runs fail until you merge the pull request, or
+  close it and delete the branch.
+- **A pull request that you close** only comes back for other versions, or if you
+  start the workflow by hand. To have the files built again too, delete the branch
+  first.
+- **After the merge**, [release the built files](#release-the-built-files). The title
+  begins with `fix:`, so the update leads to a new version of mediabox.
+
+### When a run fails
+
+Nothing is lost, and the next run continues. These failures need a person:
+
+- **A signature is not valid.** Do not use the archive. If the project has a new key,
+  compare it with a second source before you put it into `scripts/keys`.
+- **The new version does not build**, so the job "build" fails every day. Update
+  by hand with `scripts/update-sources.sh pin`.
+- **A person changed the branch**, and it does not have the right versions.
+
+GitHub turns off the schedule of a public repository after 60 days without activity, and
+sends a mail before. `gh workflow enable update-sources.yml` turns it on again.
+
+The workflow uses the app and the environment of "release-please". Dependabot updates the
+Go modules and the GitHub Actions every month.
+
 ## Release a version
 
 Only mediabox itself needs this. The versions of the Go package have tags such as
