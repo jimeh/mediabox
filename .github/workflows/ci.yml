@@ -151,7 +151,8 @@ jobs:
         run: mise run --skip-tools test:public
       - run: mise run --skip-tools fuzz
 
-  # macOS and Windows minutes cost more, so they only run when it matters.
+  # Only when a pull request is ready, or by hand, so that a draft gets its result
+  # sooner.
   platforms:
     needs: [go, module]
     if: >-

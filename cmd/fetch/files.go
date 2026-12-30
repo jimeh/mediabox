@@ -34,9 +34,7 @@ func programPath(platform string) string {
 // run writes all files that are not there yet, and removes those of platforms that
 // are not wanted. The Go files come last, so they never embed one that is missing.
 // It returns how many built files it had to get.
-func (c command) run(
-	ctx context.Context, o options, get func(context.Context, string) ([]byte, error),
-) (got int, err error) {
+func (c command) run(ctx context.Context, o options) (got int, err error) {
 	if err := c.inspect(); err != nil {
 		return 0, fmt.Errorf("%w, so nothing was changed", err)
 	}
@@ -46,7 +44,7 @@ func (c command) run(
 		paths = append(paths, programPath(platform))
 	}
 	for _, path := range paths {
-		missing, err := c.provide(ctx, path, get)
+		missing, err := c.provide(ctx, path, o.from)
 		if err != nil {
 			return got, err
 		}
@@ -161,10 +159,9 @@ var Files embed.FS
 `
 }
 
-// provide gets a file and returns true, unless the right one is there.
-func (c command) provide(
-	ctx context.Context, path string, get func(context.Context, string) ([]byte, error),
-) (bool, error) {
+// provide gets a file from a folder, or from the release if that is empty. It
+// returns false if the right one is there already.
+func (c command) provide(ctx context.Context, path, from string) (bool, error) {
 	want, err := c.sum(path)
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", path, err)
@@ -176,7 +173,12 @@ func (c command) provide(
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	data, err := get(ctx, path)
+	var data []byte
+	if from == "" {
+		data, err = c.download(ctx, path)
+	} else {
+		data, err = c.copyOf(from, path)
+	}
 	if err != nil {
 		return false, err
 	}

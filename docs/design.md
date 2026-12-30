@@ -41,8 +41,7 @@ The caller passes the module and the native program in `Config.Files`, because t
 are not part of this package. The package has their checksums and refuses all other
 files, so a file that was changed or is of another version never runs. The command
 `cmd/fetch`, which downloads them, compares the same checksums before it writes
-anything. It sends a token only to the API of GitHub, and not to where that
-redirects. `Config.Program` is the one way to run something else, and is trusted.
+anything. `Config.Program` is the one way to run something else, and is trusted.
 
 ## One run
 

@@ -40,7 +40,7 @@ This downloads the files, compares them with the checksums of your version of
 mediabox, and writes them there with a variable `Files` that embeds them. Run it in
 each fresh checkout and in CI before you build, or commit the files.
 [docs/build.md](docs/build.md#use-it-in-another-project) has the details, and what
-to do while this repository is private or has no release.
+to do as long as there is no release.
 
 ```go
 engine, err := mediabox.New(ctx, mediabox.Config{Files: media.Files})

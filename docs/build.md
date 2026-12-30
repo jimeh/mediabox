@@ -50,7 +50,18 @@ by hand. It builds everything from the source without a cache, tests the files o
 all six platforms, and makes the tag and the release. It stops if there is a
 release already. If a run was interrupted while it made the release, delete the
 draft that it left by hand, and run the failed job again.
-`scripts/release-files.sh --dry-run` shows what would be in it.
+`scripts/release-files.sh prepare <folder>` only puts the files of the release into a
+folder.
+
+The release has attestations, which say from which workflow and commit its files are.
+This checks one that you downloaded:
+
+```sh
+gh attestation verify mediabox_linux_amd64.gz --repo jimeh/mediabox
+```
+
+`fetch` does not need them, because it compares the files with the checksums of its
+version of mediabox.
 
 **There is no release yet.** Until there is one, build the files and use `-from`.
 
@@ -138,46 +149,6 @@ build/build.sh
 ```go
 //go:generate go run github.com/jimeh/mediabox/cmd/fetch -from /path/to/mediabox/internal/embedded/files
 ```
-
-### While this repository is private
-
-This section goes away if the repository becomes public.
-
-Both `go` and `go generate` have to read the repository. `go` uses Git for that, and
-must not ask the public proxy and checksum database:
-
-```sh
-go env -w GOPRIVATE=github.com/jimeh/mediabox
-```
-
-`go generate` reads the release with the token in `GH_TOKEN`, or else in
-`GITHUB_TOKEN`. It only sends it to `api.github.com`. On your own computer, that can
-be the token of the GitHub CLI:
-
-```sh
-GH_TOKEN=$(gh auth token) go generate ./...
-```
-
-The CI of another repository needs a token for both. A deploy key is not enough,
-because it cannot read releases.
-
-1. Make a fine-grained personal access token that can only access this repository,
-   with only the permission "Contents: read".
-2. Add it as a secret of the other repository, such as `MEDIABOX_TOKEN`.
-3. In its workflow, before the first other `go` command:
-
-   ```yaml
-   - env:
-       GH_TOKEN: ${{ secrets.MEDIABOX_TOKEN }}
-     run: |
-       git config --global url."https://x-access-token:$GH_TOKEN@github.com/jimeh/mediabox".insteadOf https://github.com/jimeh/mediabox
-       go env -w GOPRIVATE=github.com/jimeh/mediabox
-       go generate ./...
-   ```
-
-Git keeps the token in the configuration of that runner, so do this only on one that
-is thrown away after the job. GitHub does not give secrets to workflows that start
-from a fork. The token has an end date, and removing it ends the access.
 
 ## Licenses
 

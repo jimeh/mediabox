@@ -1,23 +1,31 @@
 #!/usr/bin/env bash
-# release-files.sh [--check-new|--dry-run]: makes the GitHub release of the built
-# files, for the current commit. cmd/fetch downloads them from there. The tag comes
-# from their checksums, so a release never has to change.
+# Makes the GitHub release of the built files, for the current commit. cmd/fetch
+# downloads them from there. The tag comes from their checksums, so a release never
+# has to change.
 #
-#   scripts/release-files.sh --check-new   only fails if the release exists, or its
-#                                          tag at another commit
-#   scripts/release-files.sh --dry-run     does everything except what needs gh
-#   scripts/release-files.sh               makes the tag and the release
+#   scripts/release-files.sh check-new          only fails if the release exists, or its
+#                                               tag at another commit
+#   scripts/release-files.sh prepare <folder>   puts all files of the release into a new
+#                                               or empty folder, and needs no gh
+#   scripts/release-files.sh publish <folder>   makes the tag and the release with them
 #
-# The workflow "Release built files" is what makes a release. GH_TOKEN has to be a
-# token that can.
+# Only the workflow "Release built files" publishes. It attests the files between the last
+# two steps. For check-new and publish, GH_TOKEN has to be a token that can read or write.
 set -euo pipefail
-cd "$(dirname "$0")/.."
 
 mode=${1:-}
-if (($# > 1)) || [[ $mode != '' && $mode != --check-new && $mode != --dry-run ]]; then
-  echo "usage: scripts/release-files.sh [--check-new|--dry-run]" >&2
-  exit 2
-fi
+case $mode:$# in
+  check-new:1) ;;
+  prepare:2 | publish:2)
+    folder=$2
+    if [[ $folder != /* ]]; then folder=$PWD/$folder; fi
+    ;;
+  *)
+    echo "usage: scripts/release-files.sh check-new | prepare <folder> | publish <folder>" >&2
+    exit 2
+    ;;
+esac
+cd "$(dirname "$0")/.."
 
 readonly sums=internal/embedded/SHA256SUMS
 # Where cmd/fetch looks for the release, and the name that internal/embedded gives it.
@@ -38,7 +46,7 @@ tagged() {
 
 # Stops if there is such a release, or if the tag is at another commit. A tag at this
 # one is what a run leaves that failed after it made the tag. Only a token that can
-# write sees drafts, so --check-new does not find them in the workflow. Sets found to
+# write sees drafts, so check-new does not find them in the workflow. Sets found to
 # what the tag points to, or to nothing.
 check_new() {
   local releases
@@ -58,55 +66,97 @@ check_new() {
   fi
 }
 
-if [[ $mode == --check-new ]]; then
-  check_new
-  echo "$tag is new"
-  exit
-fi
-
-build/sums.sh --check
 # The release is for the commit, whose build scripts and lists have to be these.
-if ! git diff --quiet HEAD -- "$sums" cmd/fetch/assets.txt module host build; then
-  echo "Commit your changes first." >&2
-  exit 1
-fi
+check_committed() {
+  if ! git diff --quiet HEAD -- "$sums" cmd/fetch/assets.txt module host build; then
+    echo "Commit your changes first." >&2
+    return 1
+  fi
+}
 
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-mkdir "$work/assets"
-cp "$sums" "$work/assets/"
-while read -r file name; do
-  cp "internal/embedded/files/$file" "$work/assets/$name"
-done <cmd/fetch/assets.txt
-for wanted in ffmpeg zlib; do
-  read -r _ _ url sum < <(grep "^$wanted " build/sources.txt)
-  file=$work/assets/${url##*/}
-  curl -fsSL --retry 2 -o "$file" "$url"
-  echo "$sum  $file" | sha256sum -c --quiet -
-done
+# Prints the name, address and SHA-256 of the source archives in the release.
+sources() {
+  local name url sum
+  while read -r name _ url sum; do
+    if [[ $name == ffmpeg || $name == zlib ]]; then echo "${url##*/} $url $sum"; fi
+  done <build/sources.txt
+}
 
-title="Built files ${tag#built-}"
-# GitHub keeps line breaks, so each paragraph is one line.
-cat >"$work/notes.md" <<END
+# Fails unless the folder has all files of the release with their checksums, and
+# nothing else.
+check_folder() {
+  local want got file name sum
+  want=$(
+    echo "$(sha256sum <"$sums" | cut -c 1-64)  SHA256SUMS"
+    while read -r file name; do
+      sum=$(grep -F "  internal/embedded/files/$file" "$sums" | cut -c 1-64)
+      echo "$sum  $name"
+    done <cmd/fetch/assets.txt
+    while read -r name _ sum; do echo "$sum  $name"; done < <(sources)
+  )
+  got=$(
+    shopt -s dotglob nullglob
+    cd "$folder" || exit
+    for name in *; do
+      sum="not a file"
+      if [[ -f $name && ! -L $name ]]; then sum=$(sha256sum <"$name" | cut -c 1-64); fi
+      echo "$sum  $name"
+    done
+  )
+  if ! diff <(sort <<<"$want") <(sort <<<"$got") >&2; then
+    echo "The files in the folder are not those of the release, which are marked with <." >&2
+    return 1
+  fi
+}
+
+prepare() {
+  build/sums.sh --check
+  check_committed
+  mkdir -p "$folder"
+  if [[ $(ls -A "$folder") ]]; then
+    echo "The folder is not empty." >&2
+    return 1
+  fi
+  local file name url
+  cp "$sums" "$folder/"
+  while read -r file name; do
+    cp "internal/embedded/files/$file" "$folder/$name"
+  done <cmd/fetch/assets.txt
+  while read -r name url _; do
+    curl -fsSL --retry 2 -o "$folder/$name" "$url"
+  done < <(sources)
+  check_folder
+  echo "The files of the release $tag, for the commit $commit:"
+  (cd "$folder" && wc -c -- *)
+}
+
+publish() {
+  check_committed
+  check_folder
+  local notes
+  # GitHub keeps line breaks, so each paragraph is one line.
+  notes=$(
+    cat <<END
 The WebAssembly module of mediabox and the native programs that are made from it, built from the commit $commit. The command \`go run github.com/jimeh/mediabox/cmd/fetch\` downloads them if they are those of its version. This is not a version of the Go package.
 
 They contain FFmpeg, which is used under the LGPL 2.1 or later, and other works. NOTICE lists them all, and the folder LICENSES has the texts. The source of FFmpeg and zlib is attached. NOTICE, LICENSES and the scripts of the build are in the source archive of this tag.
 END
+  )
+  check_new
+  # A release would use a tag that is there and ignore the commit that it was given. This
+  # call only creates, so it fails if somebody has made the tag since it was looked for.
+  if [[ ! $found ]]; then
+    gh api --silent "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$commit"
+  fi
+  gh release create "$tag" --verify-tag --latest=false --title "Built files ${tag#built-}" --notes "$notes" \
+    "$folder"/*
+}
 
-if [[ $mode == --dry-run ]]; then
-  echo "$tag would be a release with the title \"$title\", for the commit $commit"
-  echo
-  cat "$work/notes.md"
-  echo
-  (cd "$work/assets" && wc -c -- *)
-  exit
-fi
-
-check_new
-# A release would use a tag that is there and ignore the commit that it was given. This
-# call only creates, so it fails if somebody has made the tag since it was looked for.
-if [[ ! $found ]]; then
-  gh api --silent "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$commit"
-fi
-gh release create "$tag" --verify-tag --latest=false --title "$title" --notes-file "$work/notes.md" \
-  "$work"/assets/*
+case $mode in
+  check-new)
+    check_new
+    echo "$tag is new"
+    ;;
+  prepare) prepare ;;
+  publish) publish ;;
+esac

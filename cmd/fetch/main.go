@@ -7,9 +7,8 @@
 //
 // On other platforms than those, Files only has the module, which wazero runs.
 //
-// The files are assets of a GitHub release. While the repository is private,
-// GH_TOKEN or GITHUB_TOKEN has to be a token that can read it. With -from, they
-// come from a folder instead, such as internal/embedded/files after a build.
+// The files are assets of a GitHub release. With -from, they come from a folder
+// instead, such as internal/embedded/files after a build.
 package main
 
 import (
@@ -29,20 +28,21 @@ import (
 
 func main() {
 	c := command{
-		folder: ".", sum: embedded.PackedSum, limit: embedded.MaxSize,
-		github: github{web: "https://github.com", api: "https://api.github.com", release: embedded.Release()},
+		folder: ".", downloads: downloads, release: embedded.Release(),
+		sum: embedded.PackedSum, limit: embedded.MaxSize,
 	}
-	os.Exit(c.main(context.Background(), os.Args[1:], os.Getenv, os.Stderr))
+	os.Exit(c.main(context.Background(), os.Args[1:], os.Getenv("GOPACKAGE"), os.Stderr))
 }
 
 // command writes the files into a folder.
 type command struct {
-	folder string
+	folder    string
+	downloads string // the address, without the tag
+	release   string // the tag
 	// sum returns the SHA-256 that the file with this path must have.
 	sum func(path string) ([32]byte, error)
 	// limit is the largest size of a file.
-	limit  int64
-	github github
+	limit int64
 }
 
 // options are the arguments, which were checked.
@@ -52,10 +52,11 @@ type options struct {
 	name      string // of the package
 }
 
-// main returns the exit code.
-func (c command) main(ctx context.Context, arguments []string, env func(string) string, out io.Writer) int {
+// main returns the exit code. The name is that of the package, unless a flag has
+// another one.
+func (c command) main(ctx context.Context, arguments []string, name string, out io.Writer) int {
 	messages := log.New(out, "fetch: ", 0)
-	o, err := parse(arguments, env, out)
+	o, err := parse(arguments, name, out)
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
 	}
@@ -63,16 +64,7 @@ func (c command) main(ctx context.Context, arguments []string, env func(string) 
 		messages.Print(err)
 		return 2
 	}
-	get := func(ctx context.Context, path string) ([]byte, error) { return c.copyOf(o.from, path) }
-	if o.from == "" {
-		c.github.token = env("GH_TOKEN")
-		if c.github.token == "" {
-			c.github.token = env("GITHUB_TOKEN")
-		}
-		c.github.limit = c.limit
-		get = c.github.download
-	}
-	got, err := c.run(ctx, o, get)
+	got, err := c.run(ctx, o)
 	if err != nil {
 		messages.Print(err)
 		return 1
@@ -83,18 +75,18 @@ func (c command) main(ctx context.Context, arguments []string, env func(string) 
 	} else if got > 0 {
 		how = fmt.Sprintf("%d downloaded", got)
 	}
-	messages.Printf("the files of release %s are ready for %s (%s)", c.github.release, strings.Join(o.platforms, ", "), how)
+	messages.Printf("the files of release %s are ready for %s (%s)", c.release, strings.Join(o.platforms, ", "), how)
 	return 0
 }
 
-func parse(arguments []string, env func(string) string, out io.Writer) (options, error) {
+func parse(arguments []string, name string, out io.Writer) (options, error) {
 	var o options
 	flags := flag.NewFlagSet("fetch", flag.ContinueOnError)
 	// main prints the error, and the usage only if it was asked for.
 	flags.SetOutput(io.Discard)
 	list := flags.String("platforms", strings.Join(embedded.Platforms, ","), "the `platforms` whose native program is needed")
 	flags.StringVar(&o.from, "from", "", "a `folder` to take the files from, instead of the release")
-	flags.StringVar(&o.name, "package", env("GOPACKAGE"), "the `name` of the package to write, which go generate knows")
+	flags.StringVar(&o.name, "package", name, "the `name` of the package to write, which go generate knows")
 	if err := flags.Parse(arguments); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			flags.SetOutput(out)

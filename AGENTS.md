@@ -62,8 +62,8 @@ program that is made from that module, or in wazero.
 - The built files are not in Git, but assets of a release. Tests get them from
   `testbed.BuiltFiles`, and callers of `New` from `cmd/fetch`.
 - The workflow "Release built files" makes the release after `SHA256SUMS` changed.
-  Never run `scripts/release-files.sh` without `--dry-run`, and never change or
-  delete a release.
+  Never run `scripts/release-files.sh publish` yourself, and never change or delete a
+  release. `prepare <folder>` of that script is safe.
 - `test` needs a C compiler for the race detector.
 - An input that `fuzz` finds is written to `testdata/fuzz`. Commit it with the fix.
 

@@ -24,7 +24,6 @@ const (
 	mac     = "darwin_arm64/mediabox.gz"
 	windows = "windows_amd64/mediabox.exe.gz"
 	tag     = "built-0123456789abcdef"
-	secret  = "a-token"
 )
 
 // built has the content of the files that the tests use.
@@ -32,36 +31,32 @@ var built = map[string]string{
 	embedded.ModulePath: "the module", linux: "for Linux", mac: "for macOS", windows: "for Windows",
 }
 
-// hub is a GitHub with three hosts, which notes every request to them.
-type hub struct {
-	web, api, storage *httptest.Server
-	requests          []string // the host, the path, and the token
+// server notes the path of every request.
+type server struct {
+	*httptest.Server
+	requests []string
 }
 
-// newHub starts it. A handler that is nil fails the test.
-func newHub(t *testing.T, web, api, storage http.HandlerFunc) *hub {
-	h := &hub{}
-	serve := func(name string, handler http.HandlerFunc) *httptest.Server {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h.requests = append(h.requests, strings.TrimSpace(name+" "+r.URL.Path+" "+r.Header.Get("Authorization")))
-			if handler == nil {
-				t.Errorf("%s was asked for %s", name, r.URL.Path)
-				http.NotFound(w, r)
-				return
-			}
-			handler(w, r)
-		}))
-		t.Cleanup(server.Close)
-		return server
-	}
-	h.web, h.api, h.storage = serve("web", web), serve("api", api), serve("storage", storage)
-	return h
+// newServer starts it. Without a handler, every request fails the test.
+func newServer(t *testing.T, handler http.HandlerFunc) *server {
+	s := &server{}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.requests = append(s.requests, r.URL.Path)
+		if handler == nil {
+			t.Errorf("the server was asked for %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		handler(w, r)
+	}))
+	t.Cleanup(s.Close)
+	return s
 }
 
 // newCommand returns a command that writes to an empty folder.
-func newCommand(t *testing.T, h *hub) command {
+func newCommand(t *testing.T, s *server) command {
 	return command{
-		folder: t.TempDir(), limit: 100, github: github{web: h.web.URL, api: h.api.URL, release: tag},
+		folder: t.TempDir(), limit: 100, downloads: s.URL, release: tag,
 		sum: func(path string) ([32]byte, error) {
 			content, ok := built[path]
 			if !ok {
@@ -73,15 +68,10 @@ func newCommand(t *testing.T, h *hub) command {
 }
 
 // call runs the command in a package with the name "media".
-func call(t *testing.T, c command, env map[string]string, arguments ...string) (code int, output string) {
+func call(t *testing.T, c command, arguments ...string) (code int, output string) {
 	t.Helper()
-	all := map[string]string{"GOPACKAGE": "media"}
-	maps.Copy(all, env)
 	var out bytes.Buffer
-	code = c.main(t.Context(), arguments, func(name string) string { return all[name] }, &out)
-	if strings.Contains(out.String(), secret) {
-		t.Errorf("the output has the token: %s", out.String())
-	}
+	code = c.main(t.Context(), arguments, "media", &out)
 	return code, out.String()
 }
 
@@ -135,13 +125,7 @@ func says(text string) http.HandlerFunc {
 // answer ignores that the command can go away before the end.
 func answer(w http.ResponseWriter, text string) { _, _ = io.WriteString(w, text) }
 
-const (
-	direct  = "/jimeh/mediabox/releases/download/" + tag + "/"
-	listing = "/repos/jimeh/mediabox/releases/tags/" + tag
-	asset   = "/repos/jimeh/mediabox/releases/assets/"
-)
-
-// release serves the files, whether they are asked for directly or after a redirect.
+// release serves the files.
 func release(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 	for path, text := range built {
@@ -153,98 +137,61 @@ func release(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
-// private is an API that lists two files, and redirects to the storage for them.
-func private(storage func() string) http.HandlerFunc {
+// redirect sends every request for a release to a storage, as GitHub does.
+func redirect(storage http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Header.Get("Authorization") != "Bearer "+secret:
-			http.NotFound(w, r)
-		case r.URL.Path == listing:
-			// The addresses are wrong, because nothing may use them.
-			answer(w, `{"id":1,"assets":[
-				{"id":7,"name":"mediabox.wasm.gz","url":"http://127.0.0.1:1/","browser_download_url":"http://127.0.0.1:1/"},
-				{"id":8,"name":"mediabox_linux_amd64.gz","url":"http://127.0.0.1:1/"}]}`)
-		case r.Header.Get("Accept") != "application/octet-stream":
-			http.Error(w, "this is not how to get an asset", http.StatusBadRequest)
-		case r.URL.Path == asset+"7":
-			http.Redirect(w, r, storage()+"/mediabox.wasm.gz?key=a-signature", http.StatusFound)
-		case r.URL.Path == asset+"8":
-			http.Redirect(w, r, storage()+"/mediabox_linux_amd64.gz?key=a-signature", http.StatusFound)
-		default:
-			http.NotFound(w, r)
+		if name, ok := strings.CutPrefix(r.URL.Path, "/"+tag+"/"); ok {
+			http.Redirect(w, r, "/storage/"+name+"?key=a-signature", http.StatusFound)
+			return
 		}
+		storage(w, r)
 	}
 }
 
 func TestDownload(t *testing.T) {
-	both := []string{direct + "mediabox.wasm.gz", direct + "mediabox_linux_amd64.gz"}
-	viaAPI := []string{
-		"web " + both[0], "api " + listing + " Bearer " + secret, "api " + asset + "7 Bearer " + secret, "storage /mediabox.wasm.gz",
-		"web " + both[1], "api " + asset + "8 Bearer " + secret, "storage /mediabox_linux_amd64.gz",
+	s := newServer(t, redirect(release))
+	c := newCommand(t, s)
+	const says = "fetch: the files of release " + tag + " are ready for linux/amd64 (2 downloaded)\n"
+	if code, out := call(t, c, "-platforms", "linux/amd64"); code != 0 || out != says {
+		t.Fatalf("it ended with %d: %s", code, out)
 	}
-	for _, test := range []struct {
-		name     string
-		env      map[string]string
-		web      http.HandlerFunc
-		requests []string
-	}{
-		{"public", map[string]string{"GH_TOKEN": secret}, release, []string{"web " + both[0], "web " + both[1]}},
-		{"private", map[string]string{"GH_TOKEN": secret, "GITHUB_TOKEN": "another"}, http.NotFound, viaAPI},
-		{"private with the other variable", map[string]string{"GITHUB_TOKEN": secret}, http.NotFound, viaAPI},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			var h *hub
-			h = newHub(t, test.web, private(func() string { return h.storage.URL }), release)
-			c := newCommand(t, h)
-			const says = "fetch: the files of release " + tag + " are ready for linux/amd64 (2 downloaded)\n"
-			if code, out := call(t, c, test.env, "-platforms", "linux/amd64"); code != 0 || out != says {
-				t.Fatalf("it ended with %d: %s", code, out)
-			}
-			wantNames(t, content(t, c.folder), embedded.ModulePath, linux, "files_linux_amd64.go", "files_other.go")
-			if !slices.Equal(h.requests, test.requests) {
-				t.Errorf("the requests are\n%s", strings.Join(h.requests, "\n"))
-			}
-		})
+	wantNames(t, content(t, c.folder), embedded.ModulePath, linux, "files_linux_amd64.go", "files_other.go")
+	want := []string{
+		"/" + tag + "/mediabox.wasm.gz", "/storage/mediabox.wasm.gz",
+		"/" + tag + "/mediabox_linux_amd64.gz", "/storage/mediabox_linux_amd64.gz",
+	}
+	if !slices.Equal(s.requests, want) {
+		t.Errorf("the requests are %q", s.requests)
 	}
 }
 
 // A download that fails writes nothing.
 func TestDownloadThatFails(t *testing.T) {
-	token := map[string]string{"GH_TOKEN": secret}
 	long := strings.Repeat("x", 101)
 	for _, test := range []struct {
-		name              string
-		env               map[string]string
-		web, api, storage http.HandlerFunc // the API is private if this is nil
-		want              []string
+		name    string
+		handler http.HandlerFunc
+		want    []string
 	}{
-		{"no release and no token", nil, http.NotFound, nil, nil, []string{tag, "GH_TOKEN", "-from"}},
-		{"no release for the token", token, http.NotFound, http.NotFound, nil, []string{tag, "GH_TOKEN", "-from"}},
-		{"a broken server", token, func(w http.ResponseWriter, _ *http.Request) {
+		{"no release", http.NotFound, []string{tag, "mediabox.wasm.gz", "-from"}},
+		{"a broken server", func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "text of the server", http.StatusBadGateway)
-		}, nil, nil, []string{"502"}},
-		{"another content", nil, says("something else"), nil, nil, []string{"checksum"}},
-		{"too large", nil, says(long), nil, nil, []string{"too large"}},
-		{"too large without a stated size", nil, func(w http.ResponseWriter, _ *http.Request) {
+		}, []string{"502"}},
+		{"another content", says("something else"), []string{"checksum"}},
+		{"too large", says(long), []string{"too large"}},
+		{"too large without a stated size", func(w http.ResponseWriter, _ *http.Request) {
 			if err := http.NewResponseController(w).Flush(); err != nil {
 				t.Error(err)
 			}
 			answer(w, long)
-		}, nil, nil, []string{"too large"}},
-		{"too large a listing", token, http.NotFound, says(strings.Repeat(" ", maxListing+1)), nil, []string{"too large"}},
-		{"a listing that is not valid", token, http.NotFound, says("[]"), nil, []string{"not valid"}},
-		{"a storage that breaks off", token, http.NotFound, nil, func(http.ResponseWriter, *http.Request) {
+		}, []string{"too large"}},
+		{"a storage that breaks off", redirect(func(http.ResponseWriter, *http.Request) {
 			panic(http.ErrAbortHandler)
-		}, []string{"mediabox.wasm.gz"}},
+		}), []string{tag, "mediabox.wasm.gz"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			var h *hub
-			if test.api == nil && test.storage != nil {
-				test.api = private(func() string { return h.storage.URL })
-			}
-			h = newHub(t, test.web, test.api, test.storage)
-			c := newCommand(t, h)
-			code, out := call(t, c, test.env, "-platforms", "linux/amd64")
+			c := newCommand(t, newServer(t, test.handler))
+			code, out := call(t, c, "-platforms", "linux/amd64")
 			if code != 1 {
 				t.Errorf("it ended with %d", code)
 			}
@@ -266,32 +213,37 @@ func TestDownloadThatFails(t *testing.T) {
 // A release without one of the files writes no Go file, and the next run only
 // gets what is missing.
 func TestIncompleteRelease(t *testing.T) {
-	var h *hub
-	h = newHub(t, http.NotFound, private(func() string { return h.storage.URL }), release)
-	c := newCommand(t, h)
-	env := map[string]string{"GH_TOKEN": secret}
-	code, out := call(t, c, env, "-platforms", "linux/amd64,darwin/arm64")
-	if code != 1 || !strings.Contains(out, "mediabox_darwin_arm64.gz") {
+	const missing = "mediabox_darwin_arm64.gz"
+	complete := false
+	s := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if !complete && strings.HasSuffix(r.URL.Path, missing) {
+			http.NotFound(w, r)
+			return
+		}
+		release(w, r)
+	})
+	c := newCommand(t, s)
+	code, out := call(t, c, "-platforms", "linux/amd64,darwin/arm64")
+	if code != 1 || !strings.Contains(out, missing) {
 		t.Errorf("it ended with %d: %s", code, out)
 	}
 	wantNames(t, content(t, c.folder), embedded.ModulePath, linux)
 
-	next := newHub(t, release, nil, nil)
-	c.github.web, c.github.api = next.web.URL, next.api.URL
-	if code, out := call(t, c, nil, "-platforms", "linux/amd64,darwin/arm64"); code != 0 {
+	complete, s.requests = true, nil
+	if code, out := call(t, c, "-platforms", "linux/amd64,darwin/arm64"); code != 0 {
 		t.Fatalf("it ended with %d: %s", code, out)
 	}
-	if want := []string{"web " + direct + "mediabox_darwin_arm64.gz"}; !slices.Equal(next.requests, want) {
-		t.Errorf("the requests are %q", next.requests)
+	if want := []string{"/" + tag + "/" + missing}; !slices.Equal(s.requests, want) {
+		t.Errorf("the requests are %q", s.requests)
 	}
 }
 
 func TestRunAgain(t *testing.T) {
-	h := newHub(t, release, nil, nil)
-	c := newCommand(t, h)
+	s := newServer(t, release)
+	c := newCommand(t, s)
 	run := func(platforms, says string) map[string]string {
 		t.Helper()
-		if code, out := call(t, c, nil, "-platforms", platforms); code != 0 || !strings.Contains(out, says) {
+		if code, out := call(t, c, "-platforms", platforms); code != 0 || !strings.Contains(out, says) {
 			t.Fatalf("it ended with %d: %s", code, out)
 		}
 		return content(t, c.folder)
@@ -301,16 +253,16 @@ func TestRunAgain(t *testing.T) {
 		"files_linux_amd64.go", "files_windows_amd64.go", "files_other.go")
 
 	put(t, c.folder, linux, "damaged")
-	h.requests = nil
+	s.requests = nil
 	if again := run("linux/amd64,windows/amd64", "(1 downloaded)"); !maps.Equal(again, first) {
 		t.Errorf("the files are now %q", again)
 	}
-	if want := []string{"web " + direct + "mediabox_linux_amd64.gz"}; !slices.Equal(h.requests, want) {
-		t.Errorf("the requests are %q", h.requests)
+	if want := []string{"/" + tag + "/mediabox_linux_amd64.gz"}; !slices.Equal(s.requests, want) {
+		t.Errorf("the requests are %q", s.requests)
 	}
 
 	// Everything is there, so nothing asks the server any more.
-	h.web.Close()
+	s.Close()
 	if again := run("windows/amd64,linux/amd64", "(already there)"); !maps.Equal(again, first) {
 		t.Errorf("the files are now %q", again)
 	}
@@ -318,8 +270,8 @@ func TestRunAgain(t *testing.T) {
 	put(t, c.folder, "files_plan9_386.go", "of somebody else")
 	wantNames(t, run("linux/amd64", "for linux/amd64 (already there)"), embedded.ModulePath, linux, "files_linux_amd64.go", "files_other.go",
 		"windows_amd64/notes.txt", "files_plan9_386.go")
-	h = newHub(t, release, nil, nil)
-	c.github.web = h.web.URL
+	s = newServer(t, release)
+	c.downloads = s.URL
 	run("darwin/arm64", "(1 downloaded)")
 	if _, err := os.Stat(filepath.Join(c.folder, "linux_amd64")); !os.IsNotExist(err) {
 		t.Errorf("the empty folder is still there: %v", err)
@@ -330,11 +282,11 @@ func TestRunAgain(t *testing.T) {
 func TestForeignGoFile(t *testing.T) {
 	for _, name := range []string{"files_linux_amd64.go", "files_windows_arm64.go", "files_other.go"} {
 		t.Run(name, func(t *testing.T) {
-			c := newCommand(t, newHub(t, nil, nil, nil))
+			c := newCommand(t, newServer(t, nil))
 			put(t, c.folder, name, "package media\n")
 			put(t, c.folder, windows, "old")
 			before := content(t, c.folder)
-			code, out := call(t, c, nil, "-platforms", "linux/amd64")
+			code, out := call(t, c, "-platforms", "linux/amd64")
 			if code != 1 || !strings.Contains(out, name) {
 				t.Errorf("it ended with %d: %s", code, out)
 			}
@@ -386,8 +338,8 @@ func TestNoPlainFile(t *testing.T) {
 			}
 			before := content(t, elsewhere)
 
-			h := newHub(t, release, nil, nil)
-			c := newCommand(t, h)
+			s := newServer(t, release)
+			c := newCommand(t, s)
 			target := filepath.Join(c.folder, filepath.FromSlash(test.name))
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				t.Fatal(err)
@@ -409,12 +361,12 @@ func TestNoPlainFile(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			code, out := call(t, c, nil, "-platforms", "linux/amd64")
+			code, out := call(t, c, "-platforms", "linux/amd64")
 			if code != 1 || !strings.Contains(out, test.name+" is not") || !strings.Contains(out, "nothing was changed") {
 				t.Errorf("it ended with %d: %s", code, out)
 			}
-			if len(h.requests) != 0 {
-				t.Errorf("the requests are %q", h.requests)
+			if len(s.requests) != 0 {
+				t.Errorf("the requests are %q", s.requests)
 			}
 			if after := content(t, elsewhere); !maps.Equal(after, before) {
 				t.Errorf("the other folder now has %q", after)
@@ -431,11 +383,11 @@ func TestNoPlainFile(t *testing.T) {
 
 // The folder that the command runs in may be reached through a link.
 func TestLinkedFolder(t *testing.T) {
-	c := newCommand(t, newHub(t, release, nil, nil))
+	c := newCommand(t, newServer(t, release))
 	target := c.folder
 	c.folder = filepath.Join(t.TempDir(), "link")
 	symlink(t, target, c.folder)
-	if code, out := call(t, c, nil, "-platforms", "linux/amd64"); code != 0 {
+	if code, out := call(t, c, "-platforms", "linux/amd64"); code != 0 {
 		t.Fatalf("it ended with %d: %s", code, out)
 	}
 	wantNames(t, content(t, target), embedded.ModulePath, linux, "files_linux_amd64.go", "files_other.go")
@@ -446,8 +398,8 @@ func TestFrom(t *testing.T) {
 	for path, text := range built {
 		put(t, from, path, text)
 	}
-	c := newCommand(t, newHub(t, nil, nil, nil))
-	if code, out := call(t, c, nil, "-from", from, "-platforms", "darwin/arm64"); code != 0 ||
+	c := newCommand(t, newServer(t, nil))
+	if code, out := call(t, c, "-from", from, "-platforms", "darwin/arm64"); code != 0 ||
 		!strings.Contains(out, "(2 copied from "+from+")") {
 		t.Fatalf("it ended with %d: %s", code, out)
 	}
@@ -461,8 +413,8 @@ func TestFrom(t *testing.T) {
 			if text != "" {
 				put(t, from, embedded.ModulePath, text)
 			}
-			c := newCommand(t, newHub(t, nil, nil, nil))
-			if code, out := call(t, c, nil, "-from", from); code != 1 {
+			c := newCommand(t, newServer(t, nil))
+			if code, out := call(t, c, "-from", from); code != 1 {
 				t.Errorf("it ended with %d: %s", code, out)
 			}
 			wantNames(t, content(t, c.folder))
@@ -490,8 +442,8 @@ func TestUsage(t *testing.T) {
 		{"more than a name", []string{"-package", "media\nvar x int"}, 2, "cannot be"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			c := newCommand(t, newHub(t, nil, nil, nil))
-			if code, out := call(t, c, nil, test.arguments...); code != test.code || !strings.Contains(out, test.text) {
+			c := newCommand(t, newServer(t, nil))
+			if code, out := call(t, c, test.arguments...); code != test.code || !strings.Contains(out, test.text) {
 				t.Errorf("it ended with %d: %s", code, out)
 			}
 			wantNames(t, content(t, c.folder))
@@ -524,8 +476,8 @@ import "embed"
 //go:embed module/mediabox.wasm.gz
 var Files embed.FS
 `
-	c := newCommand(t, newHub(t, release, nil, nil))
-	if code, out := call(t, c, nil, "-package", "other", "-platforms", "windows/amd64,darwin/arm64"); code != 0 {
+	c := newCommand(t, newServer(t, release))
+	if code, out := call(t, c, "-package", "other", "-platforms", "windows/amd64,darwin/arm64"); code != 0 {
 		t.Fatalf("it ended with %d: %s", code, out)
 	}
 	files := content(t, c.folder)
