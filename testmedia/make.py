@@ -34,7 +34,13 @@ def run(*a, **k):
 
 
 def ff(*a):
-    run("ffmpeg", "-v", "error", "-nostdin", "-y", "-fflags", "+bitexact", *a[:-1], "-flags", "+bitexact", "-fflags", "+bitexact", a[-1])
+    """Makes the same file on every computer. By default, encoders give other bytes with other instructions of
+    the processor or another number of threads, and the order of packets depends on which encoder is faster if one
+    stream ends early."""
+    same = ["-threads", 2, "-max_interleave_delta", 0, "-flags", "+bitexact", "-fflags", "+bitexact"]
+    if "libx264" in a:
+        same += ["-x264opts", "asm=0"]
+    run("ffmpeg", "-v", "error", "-nostdin", "-y", "-cpuflags", 0, "-fflags", "+bitexact", *a[:-1], *same, a[-1])
     return a[-1]
 
 
@@ -67,7 +73,7 @@ def sound(seconds, channels=2, rate=48000, lowest=110):
     return ["-f", "lavfi", "-t", seconds, "-i", f"aevalsrc='{tones}':s={rate}:c={layout}"]
 
 
-X264 = ["-c:v", "libx264", "-preset", "veryfast", "-g", 48, "-bf", 2, "-threads", 2]
+X264 = ["-c:v", "libx264", "-preset", "veryfast", "-g", 48, "-bf", 2]
 
 
 def x265(params, keyint=48):
@@ -103,7 +109,7 @@ def hevc_sets_only_in_pictures():
 @recipe
 def h264_444_old_x264():
     run("ffmpeg", "-v", "error", "-y", *picture(20), "-pix_fmt", "yuv444p", "-strict", -1, tmp("t.y4m"))
-    run("x264-148", "--quiet", "--preset", "veryfast", "--keyint", 48, "--output-csp", "i444", "-o", tmp("t.mkv"), tmp("t.y4m"))
+    run("x264-148", "--quiet", "--threads", 2, "--preset", "veryfast", "--keyint", 48, "--output-csp", "i444", "-o", tmp("t.mkv"), tmp("t.y4m"))
     assert b"x264 - core 148" in open(tmp("t.mkv"), "rb").read()
     ff("-i", tmp("t.mkv"), *sound(20), "-c:v", "copy", "-c:a", "aac", out("h264-444-old-x264.mkv"))
 
@@ -157,13 +163,13 @@ def frame_rate_not_stated():
 @recipe
 def pictures_not_evenly_spaced():
     drop = r"select=not(eq(mod(n\,7)\,3))*not(between(mod(n\,40)\,18\,23))*not(eq(mod(n\,11)\,5))"
-    x = ["-c:v", "libx264", "-preset", "veryfast", "-bf", 3, "-b_strategy", 0, "-x264-params", "b-pyramid=normal", "-g", 60, "-threads", 2]
+    x = ["-c:v", "libx264", "-preset", "veryfast", "-bf", 3, "-b_strategy", 0, "-x264-params", "b-pyramid=normal", "-g", 60]
     ff(*picture(40, rate=25), *sound(40), "-vf", drop, "-fps_mode", "vfr", *x, "-c:a", "aac", out("pictures-not-evenly-spaced.mkv"))
 
 
 @recipe
 def large_segment():
-    big = ["-c:v", "libx264", "-preset", "ultrafast", "-bf", 2, "-g", 360, "-threads", 2, "-b:v", "125M", "-maxrate", "125M", "-bufsize", "125M", "-x264-params", "nal-hrd=cbr"]
+    big = ["-c:v", "libx264", "-preset", "ultrafast", "-bf", 2, "-g", 360, "-b:v", "125M", "-maxrate", "125M", "-bufsize", "125M", "-x264-params", "nal-hrd=cbr"]
     ff(*picture(15), *sound(15), *big, "-c:a", "aac", out("large-segment.mkv"))
 
 
@@ -325,7 +331,7 @@ def m2ts_equal_decoding_times():
 
 @recipe
 def m2ts_sound_starts_late():
-    big = ["-c:v", "libx264", "-preset", "ultrafast", "-g", 48, "-threads", 2, "-b:v", "8M", "-maxrate", "8M", "-bufsize", "8M", "-x264-params", "nal-hrd=cbr"]
+    big = ["-c:v", "libx264", "-preset", "ultrafast", "-g", 48, "-b:v", "8M", "-maxrate", "8M", "-bufsize", "8M", "-x264-params", "nal-hrd=cbr"]
     late = ["-map", "0", "-map", "1", "-map", "2", "-c:a:0", "ac3", "-c:a:1", "dca", "-strict", -2]
     ff(*picture(20), *sound(20), "-itsoffset", 10, *sound(10, 6), *late, *big, "-f", "mpegts", "-mpegts_m2ts_mode", 1, out("m2ts-sound-starts-late.m2ts"))
 
@@ -531,7 +537,7 @@ FRAGMENTS = "empty_moov+default_base_moof"
 
 
 def two_hours(name, flags):
-    small = ["-c:v", "libx264", "-preset", "veryfast", "-g", 120, "-bf", 2, "-b:v", "80k", "-threads", 2, "-c:a", "aac", "-b:a", "32k"]
+    small = ["-c:v", "libx264", "-preset", "veryfast", "-g", 120, "-bf", 2, "-b:v", "80k", "-c:a", "aac", "-b:a", "32k"]
     ff(*picture(60, "320x180"), *sound(60, 1), *small, tmp("t.mkv"))
     ff("-stream_loop", 119, "-i", tmp("t.mkv"), "-c", "copy", "-movflags", f"frag_keyframe+{FRAGMENTS}{flags}", out(name))
 

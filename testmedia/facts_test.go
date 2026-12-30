@@ -28,9 +28,9 @@ func needs(name string) (requests, bytes int64) {
 		// nearly the whole file.
 		return 200, 40 << 20
 	}
-	if name == "fragments-one-track-ends-early.mp4" {
-		// The end of the first track is 3 MB before the end of the file, and there
-		// are 330 fragments behind it.
+	if name == "fragments-one-track-ends-early.mp4" || name == "fragments-sound-goes-on.mp4" {
+		// The first track ends 3 MB and 1.8 MB before the end of the file, and all
+		// fragments behind that are read to find it.
 		return 20, 4 << 20
 	}
 	return 12, 2 << 20

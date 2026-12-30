@@ -12,7 +12,7 @@ fragments-with-index.mp4 | stream 0 duration | 7204.659000 | 7204.658000 | the f
 
 # ffprobe stops looking for the start of the picture after 5 s of sound, and then takes the start of the file for it. With "-analyzeduration 10M" it finds 7.007, 60.018292 and 67.025292.
 fragments-start-late.mp4 | duration | 67.025292 | 60.021333 | the last picture ends at 67.025
-fragments-start-late.mp4 | bit rate | 339342 | 378940 | follows from the duration
+fragments-start-late.mp4 | bit rate | 339290 | 378882 | follows from the duration
 fragments-start-late.mp4 | stream 0 start | 7.007000 | 0.000000 | the time of the first picture
 fragments-start-late.mp4 | stream 0 duration | 60.018292 | 60.021333 | follows from the start
 fragments-start-late.mp4 | stream 0 profile | High | | from the first picture, which mediabox reads on for

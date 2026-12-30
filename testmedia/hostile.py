@@ -103,7 +103,7 @@ def add(recipe, ff, picture, tmp, out):
         return FILE + INFO + tracks(encoding, (0x63A2, unpacks_to_512_megabytes())) + cluster(b"\1"), 0
 
     def small():
-        ff(*picture(2, "320x180"), "-c:v", "libx264", "-preset", "veryfast", "-bf", 2, "-threads", 2, tmp("small.mp4"))
+        ff(*picture(2, "320x180"), "-c:v", "libx264", "-preset", "veryfast", "-bf", 2, tmp("small.mp4"))
         with open(tmp("small.mp4"), "rb") as f:
             return f.read()
 
