@@ -88,7 +88,7 @@ jobs:
           path: |
             internal/embedded/files
             internal/hostile/files
-          key: built-${{ env.TARGETS }}-${{ hashFiles('module/**', 'host/**', 'build/**', 'internal/hostile/hostile.c') }}
+          key: built-${{ env.TARGETS }}-${{ hashFiles('module/**', 'host/**', 'build/**', 'internal/hostile/hostile.c', '.clang-*') }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -104,9 +104,12 @@ jobs:
           name: mediabox-toolchain
           key: ${{ hashFiles('build/toolchain.Dockerfile', 'build/sources.txt') }}
           build: build/toolchain.sh
-      - run: mise run --skip-tools lint:c
       - if: steps.built.outputs.cache-hit != 'true'
         run: if [[ $TARGETS = all ]]; then build/build.sh; else build/build.sh "$TARGETS"; fi
+      # Uses the headers that the build makes. Everything that it looks at is also
+      # in the key of the cache.
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: mise run --skip-tools lint:c
       - run: if [[ $TARGETS = all ]]; then build/sums.sh --check; else build/sums.sh --check "$TARGETS"; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TARGETS == 'all'

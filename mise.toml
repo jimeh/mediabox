@@ -47,7 +47,7 @@ fi
 '''
 
 [tasks."lint:c"]
-description = "Lint the C code, in the toolchain image"
+description = "Lint the C code, in the toolchain image. Needs a build before"
 run = "bash build/lint.sh"
 
 [tasks.check]
@@ -85,8 +85,8 @@ run = "bash build/sums.sh --check"
 description = "Run everything that CI runs on Linux"
 run = [
   { task = "check" },
-  { task = "lint:c" },
   "bash build/build.sh",
+  { task = "lint:c" },
   { task = "check:sums" },
   { task = "test:built" },
   { task = "fuzz" },
