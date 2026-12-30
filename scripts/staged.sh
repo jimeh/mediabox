@@ -9,7 +9,9 @@ cd "$(dirname "$0")/.."
 copy=$PWD/.build/staged/${1##*/}
 rm -rf "$copy"
 trap 'rm -rf "$copy"' EXIT
-git checkout-index --all --prefix="$copy/"
+mkdir -p "$copy"
+# Not checkout-index, which also writes files that "git add -N" only announced.
+git archive "$(git write-tree)" | tar x -C "$copy"
 cd "$copy"
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
 # Otherwise arbitre looks for the root of the repository above this folder.
