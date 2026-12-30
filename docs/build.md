@@ -2,8 +2,8 @@
 
 mediabox needs built files: a WebAssembly module, and a native program for each
 platform. They are not in Git and not part of the Go package. This page describes
-how a project gets them, how to build them yourself, how they are released, and
-what their licenses ask for.
+how a project gets them, how to build them yourself, how they and the command line
+program `mediabox` are released, and what the licenses ask for.
 
 ## Use mediabox in another project
 
@@ -117,6 +117,25 @@ every folder and on every computer. `fetch` and `New` check your files against t
 same checksums as the released ones, and refuse any others. To use a changed
 FFmpeg, see [Use a changed FFmpeg](#use-a-changed-ffmpeg).
 
+## Build the command line program
+
+The releases of the versions have the program `mediabox` for all six platforms.
+`go install` cannot build it, because the built files are not in Git. To build it from
+a checkout, you need Go but not Docker:
+
+```sh
+mise run build:program                # for this system
+mise run build:program linux_arm64    # for others, or "all"
+```
+
+The result is in `.build/program/<platform>`. This downloads the built files from their
+release and checks them. To use those that you built, set
+`BUILT_FILES=internal/embedded/files`.
+
+`scripts/build-program.sh` does the work. It gives the built files to Go with
+`go build -overlay`, so none of them is ever written into `cmd/mediabox`. The same
+commit, version and Go give the same program, byte for byte.
+
 ## How the build works
 
 1. `build/toolchain.Dockerfile` makes an image with the compilers and the sources
@@ -155,6 +174,10 @@ The tag of a release is `built-` and the start of the checksum of
 Versions with the same checksums use the same release, and a change of only Go
 code needs no new one. A release is never changed or deleted, because older
 versions still need it.
+
+These releases are marked as prereleases. Tools such as mise otherwise list them as
+versions of the program, and could install a file of theirs instead of the newest
+version.
 
 ### Verify a release
 
@@ -240,23 +263,31 @@ Go modules and the GitHub Actions every month.
 
 ## Release a version
 
-Only mediabox itself needs this. The versions of the Go package have tags such as
-`v0.1.0`, which [release-please](https://github.com/googleapis/release-please)
-makes. The order matters, because `go generate` in a project fails for a version
-whose built files are not released, and neither the version nor its tag can be
-changed later:
+Only mediabox itself needs this. A version has a tag such as `v1.2.3` and a GitHub
+release with the program `mediabox`. [release-please](https://github.com/googleapis/release-please)
+makes the tag and a draft of the release, and the workflow "Release the program" adds the
+files and publishes it:
 
 1. If `SHA256SUMS` has changed on `main`,
    [release the built files](#release-the-built-files) and wait until that is done.
 2. Run the workflow "release-please" again if it failed before, and check that its pull
    request lists all changes.
-3. Merge that pull request, which has the next version and its changelog. This makes the
-   tag and the release.
+3. Merge that pull request, which has the next version and its changelog.
+4. Wait until the workflow "release-please" is done. It makes the tag and the draft, and
+   then calls "Release the program". That builds the program from the commit of the tag,
+   tests it on all six platforms, attests the files, attaches them to the draft, and
+   publishes it. If something fails, see [below](#when-a-release-fails).
 
-The workflow "release-please" runs after every push to `main`. It first checks that
-the built files are released, for that commit and for a version that it is about to
-make. If they are not, it fails, and neither updates its pull request nor makes a
-version. So it fails after each change of `SHA256SUMS` until step 2.
+**The GitHub release is never published without all of its files.** The tag is there
+earlier, and with it the version of the Go package. That does no harm, because the package
+does not need the program, and the built files that it needs were checked before.
+
+The order of the first steps matters, because `go generate` in a project fails for a
+version whose built files are not released, and neither the version nor its tag can be
+changed later. So the workflow "release-please", which runs after every push to `main`,
+first checks that the built files are released, for that commit and for a version that it
+is about to make. If they are not, it fails, and neither updates its pull request nor
+makes a version. So it fails after each change of `SHA256SUMS` until step 2.
 
 If its pull request was merged too early, release the built files and run the workflow
 again. Once `SHA256SUMS` has changed again on `main`, the files of that merge cannot be
@@ -268,14 +299,67 @@ The version comes from the titles of the commits. Before `v1.0.0`, `fix:`, `perf
 Other types, such as `docs:` or `chore:`, do not lead to a new version.
 
 release-please ignores the releases of the built files, because their tags are not
-versions. The newest version is always the latest release on GitHub. Only before the
-first version does GitHub show the built files as that.
+versions. The highest version that is published is the latest release on GitHub, also if
+an older one is published after it.
+
+### What is in a release
+
+| File | Content |
+| --- | --- |
+| `mediabox_<version>_<os>_<arch>.tar.gz`, or `.zip` for Windows | The program, `LICENSE`, `NOTICE`, the folder `LICENSES`, and `SOURCE.txt`, which says where the source of FFmpeg and zlib is |
+| `SHA256SUMS` | The checksums of the archives |
+
+The archives have attestations, which show that this repository built them. To check one
+that you downloaded:
+
+```sh
+gh attestation verify mediabox_<version>_linux_amd64.tar.gz --repo jimeh/mediabox
+```
+
+The commit in an attestation is that of the workflow. After a repair, it can be newer than
+the commit of the tag, which the program is built from.
+
+To see what would be in a release, commit your changes and run these with the version in
+`.github/.release-please-manifest.json`. They publish nothing:
+
+```sh
+scripts/release-program.sh prepare v<version> <folder>
+scripts/release-program.sh test v<version> <folder>
+```
+
+### When a release fails
+
+Look at which job failed, and at the releases on GitHub, where you can see drafts. To "run
+the workflow with the tag" means this, which is safe to repeat:
+
+```sh
+gh workflow run release-program.yml -f tag=v<version>
+```
+
+| What failed | What is there | What to do |
+| --- | --- | --- |
+| "release-please", before it made the draft | Perhaps the tag, but no release | Run the workflow "release-please" again |
+| "release-please", after it made the draft | A draft, and the merged pull request still has the label `autorelease: pending` | Change the label to `autorelease: tagged` by hand, before "release-please" runs again and makes a second draft, which every push to `main` can cause. Then run the workflow with the tag |
+| "release-please", after it changed the label | A draft, and the label `autorelease: tagged` | Nothing, because the program is released anyway. If that failed too, run the workflow with the tag |
+| "Release the program" finds two drafts | Two drafts of the same tag | Check that the label is `autorelease: tagged`. Delete one of the drafts, then run the workflow with the tag |
+| "Release the program" finds no draft | Only the tag | Run the workflow "release-please" if the label is still `autorelease: pending`. Otherwise the draft was deleted, and the next version replaces this one |
+| The build, a test or the upload | The tag and a draft, perhaps with some of the files | Run the failed jobs again within a day, while the built archives are kept, or run the workflow with the tag |
+| The script or the workflow has a mistake | The same | Repair it on `main`, then run the workflow with the tag. Only the build uses the scripts of the tag |
+| The commit of the tag cannot be built | The same | Delete the draft, but not the tag. The next version replaces it |
+| The draft has files that do not belong to it | The same, and the files that the message names | Find out where they came from. Delete them, then run the workflow with the tag |
+| The tag is not at the commit that made the version | A tag that release-please did not make, or that somebody moved | Find out who did it. Nothing is built or published from it |
+| Something after the release was published | The complete release | Nothing. Another run says that it is published already |
+
+A release that is published is never changed. If its files are wrong, make a new version.
+Another run for it also fails if its archives are not the same any more, for example
+because GitHub's image has another version of Python that compresses in another way. That
+changes nothing.
 
 ## Licenses
 
 The code of mediabox is under the [MIT license](../LICENSE). [NOTICE](../NOTICE)
-lists what the built files contain, and [LICENSES](../LICENSES) has the texts of
-those licenses.
+lists what the built files and the command line program contain, and
+[LICENSES](../LICENSES) has the texts of those licenses.
 
 FFmpeg is used under the LGPL 2.1 or later, and its source is not changed. If you
 distribute a program that contains the built files, the LGPL asks you to:
@@ -286,6 +370,12 @@ distribute a program that contains the built files, the LGPL asks you to:
   scripts.
 - **Let others use a changed FFmpeg.** mediabox can run another native program from
   a path, so give your users a way to set `Config.Program`.
+
+The command line program `mediabox` does the same. Its archives have the texts of all
+licenses, `SOURCE.txt` names the release with the source, and `--program` runs another
+native program. It also contains the standard library of Go, `golang.org/x/sys` and
+wazero, whose licenses ask to pass on their texts and the notice of wazero. If you
+distribute the program, keep the files of its archive together.
 
 The programs that make the test files have GPL parts. They only run in a
 container, and nothing of them gets into the built files.

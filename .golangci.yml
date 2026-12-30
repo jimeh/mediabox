@@ -77,6 +77,11 @@ linters:
       - path: ^cmd/fetch/[^/]+\.go$
         linters: [forbidigo]
         text: may (open files|use the network)\.
+      # Opens the file that the user names. Its tests write such files. Only these
+      # files of the package may, and neither may start processes nor use the network.
+      - path: ^cmd/mediabox/(open|main_test)\.go$
+        linters: [forbidigo]
+        text: may open files\.
       # Only tests. Read media files, and start ffprobe and strace in a container.
       - path: ^testmedia/[^/]+_test\.go$
         linters: [forbidigo]

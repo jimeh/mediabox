@@ -29,6 +29,7 @@ program that is made from that module, or in wazero.
 | `internal/native`   | Unpacks and starts the native program                               |
 | `internal/embedded` | The checksums of the built files, which are in its folder `files`   |
 | `cmd/fetch`         | Gets the built files from the release, for projects that use them   |
+| `cmd/mediabox`      | The command line program, and its JSON. `docs/cli.md` describes it  |
 | `internal/testbed`  | Only for tests: small modules, and a native program that is faked   |
 | `testmedia/`        | Media files, and the tests that read them                           |
 | `module/`, `host/`  | The module and the native program in C                              |
@@ -43,12 +44,14 @@ program that is made from that module, or in wazero.
 | ---------------- | ---------------------------------------------------------------------- |
 | `setup`          | Installs the pinned tools and the pre-commit hook                      |
 | `build`          | Builds the module and the programs, and writes their checksums. Docker |
+| `build:program`  | Builds the program `mediabox`, with built files that it downloads      |
 | `check`          | Runs every check that needs neither Docker nor the built files         |
 | `check:sums`     | Checks that the built files have the committed checksums               |
 | `test`           | Runs the Go tests, and skips those of files that are not built         |
 | `test:built`     | Runs the Go tests, and fails if the built files are missing            |
 | `test:consumer`  | Uses the built files from another module, as a project does            |
-| `test:scripts`   | Tests the update of FFmpeg and zlib, with a faked GitHub. Linux        |
+| `test:program`   | Packs the program as a release does, and runs it. Needs built files    |
+| `test:scripts`   | Tests the scripts for updates and releases, with a faked GitHub. Linux |
 | `test:media`     | Tests with generated media files, and with changed ones. Docker        |
 | `test:public`    | Tests with files that others published. Docker, downloads 45 files     |
 | `fuzz`           | Runs each fuzz test for 30 seconds                                     |
@@ -77,6 +80,10 @@ program that is made from that module, or in wazero.
 - release-please makes the versions of the package, from the titles of the commits. Its
   workflow stops while the built files of `main` are not released. Merging its pull
   request makes a release, so never do that yourself.
+- It only makes a tag and a draft. The workflow "Release the program" attaches the program
+  `mediabox` to the draft and publishes it. Never run `scripts/release-program.sh publish`
+  yourself. `commit`, `prepare` and `test` are safe. Its part `test` also runs with the
+  Bash 3.2 of macOS.
 - The workflow "Update sources" makes pull requests for FFmpeg and zlib with
   `scripts/update-sources.sh`. If a file names one of these versions, that script has to
   change it too. `docs/build.md` has the rules.
@@ -88,7 +95,8 @@ program that is made from that module, or in wazero.
 - **Opening files and starting processes** is forbidden in every package without
   an exception, also in tests. Only `internal/native` may, and for tests
   `internal/testbed` and `testmedia`. `cmd/fetch` may open files and is the only one
-  that may use the network. The exceptions are in `.golangci.yml`. Never
+  that may use the network. In `cmd/mediabox`, only `open.go` and `main_test.go` may
+  open files. The exceptions are in `.golangci.yml`. Never
   use a `nolint` comment for it, which `lint:go` rejects. The linter knows these
   functions by name, so add any that are missing.
 - **Tests that depend on time** use `testing/synctest`, with a native program that

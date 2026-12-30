@@ -151,6 +151,8 @@ jobs:
           build: scripts/image.sh mediabox-ffprobe testmedia/ffprobe.Dockerfile
       - run: mise run --skip-tools test:built
       - run: if [[ $TARGETS = all ]]; then scripts/test-consumer.sh; else scripts/test-consumer.sh "$TARGETS"; fi
+      # Packs the program for TARGETS as a release does, and runs that for Linux.
+      - run: mise run --skip-tools test:program
       - run: mise run --skip-tools test:media
       # For the platforms without Docker.
       - if: env.TARGETS == 'all'

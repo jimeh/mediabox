@@ -84,8 +84,14 @@ run = "bash scripts/test-consumer.sh"
 
 # Needs GNU tools and gpg.
 [tasks."test:scripts"]
-description = "Test the script that updates FFmpeg and zlib, with a faked GitHub. Linux"
-run = "bash scripts/update-sources_test.sh"
+description = "Test the scripts that update FFmpeg and zlib and release the program, with a faked GitHub. Linux"
+run = ["bash scripts/update-sources_test.sh", "bash scripts/release-program_test.sh"]
+
+# Builds twice and compares. TARGETS has the platforms if not all are built.
+[tasks."test:program"]
+description = "Pack the program as a release does, and run it. Needs the built files. Linux"
+env = { BUILT_FILES = "internal/embedded/files" }
+run = "bash scripts/release-program_test.sh test_prepare_gives_the_same_bytes_twice_and_a_program_that_works"
 
 # Both run in containers without a network, see scripts/test-media.sh.
 [tasks."test:media"]
@@ -108,6 +114,10 @@ run = [
 description = "Build the module and all native programs, and write their checksums"
 run = ["bash build/build.sh", "bash build/sums.sh"]
 
+[tasks."build:program"]
+description = "Build the program mediabox into .build/program, for this system, the named platforms or all"
+run = "bash scripts/build-program.sh .build/program"
+
 [tasks."check:sums"]
 description = "Check that the built files have the committed checksums"
 run = "bash build/sums.sh --check"
@@ -122,6 +132,7 @@ run = [
   { task = "check:sums" },
   { task = "test:built" },
   { task = "test:consumer" },
+  { task = "test:program" },
   { task = "test:media" },
   { task = "test:public" },
   { task = "fuzz" },
