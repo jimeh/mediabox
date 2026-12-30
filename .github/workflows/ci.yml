@@ -13,8 +13,8 @@ on:
 
 # Only another run of the same pull request is cancelled. A push to a draft and "ready
 # for review" can make two runs for the same commit, in any order. They are in
-# different groups, because GitHub seems to accept only the newer one, and in a group
-# the older one could cancel it.
+# different groups, because only the newer one counts for the required check, and in a
+# group the older one could cancel it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
   cancel-in-progress: true
