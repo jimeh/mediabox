@@ -142,10 +142,13 @@ func look(out io.Writer) int {
 		seen = append(seen, "argument "+argument)
 	}
 	for _, variable := range os.Environ() {
-		// Go gives every process on Windows this one.
-		if !strings.HasPrefix(variable, "SYSTEMROOT=") {
-			seen = append(seen, "variable "+variable)
+		// Windows needs the first one, so Go gives it to every process. Windows
+		// itself adds the second one on arm64.
+		name, _, _ := strings.Cut(variable, "=")
+		if runtime.GOOS == "windows" && (name == "SYSTEMROOT" || name == "PROCESSOR_ARCHITECTURE") {
+			continue
 		}
+		seen = append(seen, "variable "+variable)
 	}
 	files, err := os.ReadDir("/proc/self/fd")
 	if err != nil {

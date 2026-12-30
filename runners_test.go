@@ -19,7 +19,6 @@ func TestRunnersAgree(t *testing.T) {
 
 	var script testbed.Script
 	small := Limits{Memory: 4 << 20}
-	short := Limits{Work: 100 * time.Millisecond}
 	for _, test := range []struct {
 		name   string
 		script testbed.Script
@@ -44,7 +43,6 @@ func TestRunnersAgree(t *testing.T) {
 		{"the same read after no memory", script.Grow().ReadOutside(), small, ReasonMemory, 0},
 		{"the same record after no memory", script.Grow().RecordOutside(), small, ReasonMemory, 0},
 		{"the same warning after no memory", script.Grow().WarnOutside(), small, ReasonMemory, 0},
-		{"a loop", script.Loop(), short, ReasonWork, 0},
 		{"a negative offset", script.Read(-1, 1), Limits{}, ReasonOutside, 0},
 		{"the largest offset", script.Read(1<<63-1, 1), Limits{}, ReasonOutside, 0},
 		{"one byte after the end", script.Read(0, 14), Limits{}, ReasonOutside, 0},
@@ -85,6 +83,33 @@ func TestRunnersAgree(t *testing.T) {
 			}
 			if !reflect.DeepEqual(probes[0], probes[1]) {
 				t.Errorf("the results differ:\n%+v\n%+v", probes[0], probes[1])
+			}
+		})
+	}
+}
+
+// The time limit ends a module that computes and never asks for anything.
+func TestLoop(t *testing.T) {
+	for _, e := range []*Engine{
+		newTestEngine(t, Config{Program: testbed.Program(t, "script")}, builtFiles{}),
+		newTestEngine(t, Config{Backend: Wazero}, builtFiles{module: file(testbed.Guest)}),
+	} {
+		t.Run(e.Backend().String(), func(t *testing.T) {
+			// The start of a process counts as work. On a slow computer, the limit
+			// can end the run before the loop, which begins after one request.
+			for work := 100 * time.Millisecond; ; work *= 2 {
+				source := scriptSource(testbed.Script(nil).Loop())
+				probe, report, err := e.Probe(t.Context(), source, ProbeOptions{Limits: Limits{Work: work}})
+				wantReason(t, ReasonWork, report, err)
+				if probe != nil || report.Requests > 1 {
+					t.Fatalf("got %+v after %d requests", probe, report.Requests)
+				}
+				if report.Requests == 1 {
+					return
+				}
+				if work > 10*time.Second {
+					t.Fatalf("the loop did not begin within %v", work)
+				}
 			}
 		})
 	}
