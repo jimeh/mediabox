@@ -19,10 +19,11 @@ typedef struct Range {
 static struct {
     int64_t size, position;
     int64_t left_bytes, left_requests;
-    bool over;     // the host has ended the run
-    bool extra;    // stop before a limit would end the run
-    bool complete; // no extra read has failed
-    int normal;    // how much a normal read asks for
+    int64_t requests; // that were made
+    bool over;        // the host has ended the run
+    bool extra;       // stop before a limit would end the run
+    bool complete;    // no extra read has failed
+    int normal;       // how much a normal read asks for
     Range window, loaded;
 } input;
 
@@ -73,6 +74,7 @@ static int request(int64_t offset, uint8_t *buffer, int length) {
         return AVERROR_EXIT;
     }
     input.left_requests--;
+    input.requests++;
     int read = mediabox_read(offset, buffer, length);
     if (read < 0 || read > length) {
         input.over = true;
@@ -123,8 +125,8 @@ const uint8_t *input_load(int64_t offset, int length) {
     return loaded->bytes;
 }
 
-bool input_is_ready(int64_t offset, int length) {
-    return bytes_at(&input.loaded, offset) >= length || bytes_at(&input.window, offset) >= length;
+int64_t input_requests(void) {
+    return input.requests;
 }
 
 const uint8_t *input_peek(int64_t offset, int length) {

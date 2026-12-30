@@ -139,6 +139,35 @@ func TestHeaderFarAway(t *testing.T) {
 			t.Errorf("there were %d requests", report.Requests)
 		}
 	})
+	// A box with a long size has a header of 16 bytes, of which the last request can
+	// have given only half.
+	t.Run("long sizes", func(t *testing.T) {
+		original := []byte(read(t, find(t, "long", "fragments-one-track-ends-early.mp4").path))
+		at := only(boxes(t, original), "moov")[0].start
+		const size, count = 64<<10 - 8, 300
+		empty := append([]byte("\x00\x00\x00\x01free"), binary.BigEndian.AppendUint64(nil, size)...)
+		empty = append(empty, make([]byte, size-len(empty))...)
+		_, report := factsOf(t, slices.Concat(original[:at], bytes.Repeat(empty, count), original[at:]))
+		if report.Requests > 64+count {
+			t.Errorf("there were %d requests", report.Requests)
+		}
+	})
+	t.Run("many boxes in the header", func(t *testing.T) {
+		original := []byte(read(t, find(t, "long", "fragments.mp4").path))
+		header := only(boxes(t, original), "moov")[0]
+		at := bytes.Index(original[header.start:header.end], []byte("mvex")) - 4 + header.start
+		empty := bytes.Repeat([]byte("\x00\x00\x00\x08free"), 600)
+		changed := slices.Concat(original[:at], empty, original[at:])
+		binary.BigEndian.PutUint32(changed[header.start:], uint32(header.end-header.start+len(empty)))
+		want, _ := factsOf(t, original)
+		got, report := factsOf(t, changed)
+		if a, b := record(t, withoutEnds(want)), record(t, got); a != b {
+			t.Errorf("the facts are different:\n%s", difference(a, b))
+		}
+		if report.Requests > 20 {
+			t.Errorf("there were %d requests", report.Requests)
+		}
+	})
 	t.Run("no fragments", func(t *testing.T) {
 		original := []byte(read(t, find(t, "files", "mp4-sound-stored-far-away.mp4").path))
 		changed := far(t, original, "moov", 100)

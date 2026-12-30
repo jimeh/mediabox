@@ -17,7 +17,8 @@ type Version struct {
 	Facts int
 }
 
-// Report says how a run went. It never has text from the file.
+// Report says how a run went. It has no text from the file. Only a module that a
+// file has taken over could spell some with pieces of its constants in Warnings.
 type Report struct {
 	// Version and Backend are those of the engine.
 	Version Version

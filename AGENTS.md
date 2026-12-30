@@ -15,7 +15,8 @@ program that is made from that module, or in wazero.
 - Both runners send every request through `run`. A limit or a check that only one
   of them has is a mistake.
 - An error text and a `Report` have nothing from the file, no path and no text of
-  the storage. Titles and tags are only in `Tags`.
+  the storage. Titles and tags are only in `Tags`. `docs/design.md` has the one
+  exception, a module that was taken over.
 - When the same file can give other facts than before, raise `factsVersion`.
 
 ## Where things are

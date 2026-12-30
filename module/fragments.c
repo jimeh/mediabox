@@ -57,7 +57,7 @@ typedef struct Track {
 
 static struct {
     bool fragmented;
-    bool not_reached; // the header was not found, because that takes too many requests
+    bool not_read; // the header was not found with a few requests, or not read to its end
     int64_t header_end;
     uint32_t time_scale;
     int track_count;
@@ -246,9 +246,9 @@ static bool is_root_type(uint32_t type) {
 
 bool fragments_detect(void) {
     int64_t at = 0;
-    for (int requests = 0;;) {
-        if (!input_is_ready(at, 8) && requests++ == HEAD_REQUESTS_MAX) {
-            film.not_reached = true;
+    for (;;) {
+        if (input_requests() >= HEAD_REQUESTS_MAX) {
+            film.not_read = true;
             break;
         }
         Box box;
@@ -258,17 +258,17 @@ bool fragments_detect(void) {
             box.type == BOX('m', 'o', 'o', 'f'))
             break;
         if (box.type == BOX('m', 'o', 'o', 'v')) {
-            each_child(&box, 0, visit_film_box, NULL);
+            film.not_read = !each_child(&box, 0, visit_film_box, NULL);
             film.header_end = box.end;
             break;
         }
         at = box.end;
     }
-    return film.fragmented || film.not_reached;
+    return film.fragmented || film.not_read;
 }
 
 bool fragments_present(const AVFormatContext *ic) {
-    if (!film.not_reached || strncmp(ic->iformat->name, "mov", 3) != 0)
+    if (film.fragmented || !film.not_read || strncmp(ic->iformat->name, "mov", 3) != 0)
         return film.fragmented;
     const MOVContext *mov = ic->priv_data;
     return mov->trex_count > 0;
@@ -594,17 +594,19 @@ FragmentSource fragments_read_end(const AVFormatContext *ic, StreamFacts *facts)
         known = input_size();
     bool searched = search_back(ic, known);
 
-    bool found = false, relative = false;
+    bool found = false, unclear = false;
     for (unsigned i = 0; i < ic->nb_streams && i < MAX_STREAMS; i++) {
         const AVStream *st = ic->streams[i];
         const Track *track = find_track(st->id);
-        if (!track || !track->time_scale)
+        if (!track || !track->time_scale) {
+            unclear |= is_wanted(st); // the header was not read to its end
             continue;
+        }
         if (is_known(&track->end)) {
             facts[i].end_us = track_end_us(track);
             found = true;
         } else if (track->end.sampled) {
-            relative = true; // it can be the last one of the file
+            unclear = true; // it can be the last one of the file
         } else if (searched && is_wanted(st) && facts[i].start != AV_NOPTS_VALUE &&
                    facts[i].duration != AV_NOPTS_VALUE) {
             // No fragment has samples of this track, so the header of the film has all of them.
@@ -612,7 +614,7 @@ FragmentSource fragments_read_end(const AVFormatContext *ic, StreamFacts *facts)
                                            st->time_base, AV_TIME_BASE_Q);
         }
     }
-    if (relative)
+    if (unclear)
         return FRAGMENTS_UNKNOWN;
     if (!found)
         return searched ? FRAGMENTS_NONE : FRAGMENTS_UNKNOWN;

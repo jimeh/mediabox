@@ -137,6 +137,9 @@ type lateContext struct{ context.Context }
 
 func (lateContext) AfterFunc(func()) func() bool { return func() bool { return true } }
 
+// Value hides the context inside, which the package context would use directly.
+func (lateContext) Value(any) any { return nil }
+
 // A run that is over does not go on after a read, and does not end well, also if
 // no callback or timer has ended it yet.
 func TestEndThatNobodyWasTold(t *testing.T) {

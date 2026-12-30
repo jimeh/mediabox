@@ -91,8 +91,8 @@ bool input_can_read(int64_t bytes);
 const uint8_t *input_load(int64_t offset, int length);
 // Gives these bytes, at most PEEK_MAX, until the next call. NULL if they cannot be read.
 const uint8_t *input_peek(int64_t offset, int length);
-// Whether input_peek() gives these bytes without a request.
-bool input_is_ready(int64_t offset, int length);
+// How many requests there were.
+int64_t input_requests(void);
 
 // --- picture.c ---
 
@@ -108,8 +108,8 @@ int ending_read(AVFormatContext *ic, StreamFacts *facts);
 
 // --- fragments.c ---
 
-// Looks for the boxes of an MP4 file. True if the file has fragments, or if it can have some behind
-// a header that would take too many requests to find.
+// Looks for the boxes of an MP4 file. True if the file has fragments, or if it can have some
+// because its header takes too many requests to find or could not be read to its end.
 bool fragments_detect(void);
 // True if the file has fragments, after FFmpeg has opened it.
 bool fragments_present(const AVFormatContext *ic);
