@@ -84,12 +84,14 @@ jobs:
           version: 2026.12.12
           install_args: go
           cache: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
+      # Builds and runs programs, so it does not get the token that can write.
+      - run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           scripts/dist.sh
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           gh auth setup-git
           # Without --force, so a branch that exists is never changed.
           git push origin "dist/$GITHUB_SHA"

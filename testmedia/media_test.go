@@ -3,9 +3,10 @@
 //
 // The variable MEDIABOX_MEDIA is the folder with the files, in the folders
 // "files", "long", "hostile" and "public". It can also have only the files of
-// small.txt, without a folder around them. Without the variable, every test is
-// skipped. scripts/test-media.sh runs the tests in a container, so that files
-// that others made are never opened outside of one.
+// small.txt, without a folder around them. A test is skipped if it needs a folder
+// that is not there, but fails if a file is missing in one that is. Without the
+// variable, every test is skipped. scripts/test-media.sh runs the tests in a
+// container, so that files that others made are never opened outside of one.
 package testmedia
 
 import (
@@ -41,55 +42,81 @@ type medium struct {
 }
 
 // media returns the files of the groups that are there, in the order of their
-// names. It skips the test if there are none.
+// names. It skips the test if there are none, and fails it if one is missing that
+// small.txt or public.txt lists.
 func media(t testing.TB, groups ...string) []medium {
 	t.Helper()
 	folder := os.Getenv("MEDIABOX_MEDIA")
 	if folder == "" {
 		t.Skip("MEDIABOX_MEDIA is not set, run: mise run test:media")
 	}
-	var found []medium
+	there := map[string]bool{}
+	for _, group := range []string{"files", "long", "hostile", "public"} {
+		_, err := os.Stat(filepath.Join(folder, group))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		there[group] = err == nil
+	}
+	all := map[string][]medium{}
 	add := func(group, path string) {
 		info, err := os.Stat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return
-		}
 		if err != nil {
 			t.Fatal(err)
 		}
 		if info.Mode().IsRegular() {
-			found = append(found, medium{group: group, name: filepath.Base(path), path: path, size: info.Size()})
+			all[group] = append(all[group], medium{group: group, name: filepath.Base(path), path: path, size: info.Size()})
 		}
 	}
-	for _, group := range groups {
-		switch group {
-		case "small":
-			for _, row := range table(t, "small.txt", 1) {
-				add(group, filepath.Join(folder, row[0]))
-			}
-			continue
-		case "public":
-			// The folder can have others that were in the list once, or that state
-			// no license.
-			for line := range strings.Lines(read(t, "public.txt")) {
-				if row := strings.Fields(line); len(row) == 4 && row[0] != "#" && row[1] != "none" {
-					add(group, filepath.Join(folder, group, row[2]))
-				}
-			}
+	for _, group := range []string{"files", "long", "hostile"} {
+		if !there[group] {
 			continue
 		}
 		entries, err := os.ReadDir(filepath.Join(folder, group))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
 			t.Fatal(err)
 		}
 		for _, entry := range entries {
 			add(group, filepath.Join(folder, group, entry.Name()))
 		}
 	}
+	for _, row := range table(t, "small.txt", 1) {
+		if there["files"] {
+			if !slices.ContainsFunc(all["files"], func(m medium) bool { return m.name == row[0] }) {
+				t.Fatalf("%s of small.txt is missing", row[0])
+			}
+		} else if !there["long"] && !there["hostile"] && !there["public"] {
+			add("small", filepath.Join(folder, row[0]))
+		}
+	}
+	if there["public"] {
+		// The folder can have others that were in the list once, or that state no
+		// license.
+		for line := range strings.Lines(read(t, "public.txt")) {
+			if row := strings.Fields(line); len(row) == 4 && row[0] != "#" && row[1] != "none" {
+				add("public", filepath.Join(folder, "public", row[2]))
+			}
+		}
+	}
+	var found []medium
+	for _, group := range groups {
+		found = append(found, all[group]...)
+	}
 	if len(found) == 0 {
 		t.Skipf("the folder has no files of %s", strings.Join(groups, ", "))
 	}
 	return found
+}
+
+// find returns one file. It skips the test if its group is not there.
+func find(t testing.TB, group, name string) medium {
+	t.Helper()
+	files := media(t, group)
+	at := slices.IndexFunc(files, func(m medium) bool { return m.name == name })
+	if at < 0 {
+		t.Fatalf("%s is missing", name)
+	}
+	return files[at]
 }
 
 func read(t testing.TB, path string) string {

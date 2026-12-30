@@ -19,6 +19,14 @@ fragments-start-late.mp4 | stream 0 profile | High | | from the first picture, w
 fragments-start-late.mp4 | stream 0 level | 12 | | as the profile
 fragments-start-late.mp4 | stream 1 duration | 60.000000 | 60.021333 | the edit list leaves out the 1,024 samples before the sound
 
+# No fragment says its time. FFmpeg counts from 0 then, which is right for this file, but not for one whose start was cut off.
+fragments-without-times.mp4 | duration | | 4.000000 | no time is in the file
+fragments-without-times.mp4 | bit rate | | 770936 | follows from the duration
+fragments-without-times.mp4 | stream 0 bit rate | | 768000 | as for every file with fragments
+fragments-without-times.mp4 | stream 0 end | | 4.000000 | no time is in the file
+
+light-level-too-high.mkv | stream 0 light | 0 400 | 1000 400 | the header has a light level of more than 2^31, which is left out. ffprobe takes both from the first picture
+
 mp4-hidden-start.mp4 | stream 0 end | 26.488000 | 26.484792 | the edit list ends 3 ms after the last picture
 m2ts-sound-starts-late.m2ts | stream 2 end | | 20.010667 | FFmpeg only measures the end of streams that it saw at the start of the file, and ffprobe has read all packets for this comparison
 large-segment.mkv | stream 0 end | | 15.015000 | the last key frame is 233 MB before the end, which is more than the limit

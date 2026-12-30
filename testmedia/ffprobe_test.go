@@ -140,7 +140,7 @@ func (t *tags) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 }
 
 // limited returns the tags as mediabox shortens them: a name to 128 bytes, a
-// text to 4 KiB, and all after the first 4,096 tags are left out.
+// text to 4 KiB, and all that are too many are left out.
 func (t tags) limited(left *int) tags {
 	list := slices.Clone(t[:min(len(t), *left)])
 	*left -= len(list)
@@ -292,10 +292,10 @@ func (f fields) stream(prefix string, s mediabox.Stream) {
 	}
 }
 
-// theirs has the same fields as ours. When a stream ends is only in the packets.
-func theirs(p, pictures, all probed) fields {
+// theirs has the same fields as ours, with so many tags. When a stream ends is
+// only in the packets.
+func theirs(p, pictures, all probed, left int) fields {
 	f := fields{}
-	left := 4096
 	f.set("format", p.Format.Name)
 	f.set("start", p.Format.Start)
 	f.set("duration", p.Format.Duration)
@@ -472,8 +472,12 @@ func TestFFprobe(t *testing.T) {
 		plain := ask(t, m, "-show_format", "-show_streams", "-show_chapters")
 		pictures := ask(t, m, "-select_streams", "v", "-show_frames", "-read_intervals", "%+#8")
 		all := ask(t, m, "-show_entries", "packet=stream_index,pts,duration,flags")
-		found, _ := probe(t, m, mediabox.Native)
-		us, them := ours(found), theirs(plain, pictures, all)
+		found, report := probe(t, m, mediabox.Native)
+		tags := math.MaxInt
+		if warned(report, tooManyTags) {
+			tags = len(allTags(found))
+		}
+		us, them := ours(found), theirs(plain, pictures, all, tags)
 
 		names := maps.Clone(us)
 		maps.Copy(names, them)
@@ -525,6 +529,9 @@ func explained(name, us, them string, facts mediabox.Facts, p probed) bool {
 		return us == "" && (field == "start" && number(them) == 0 || them == p.Format.Duration)
 	case "bit rate":
 		return fragments && us == ""
+	case "layout":
+		// ffprobe leaves out a layout that only says how many channels there are.
+		return them == "" && us == fmt.Sprintf("%d channels", s.Audio.Channels)
 	case "frame rate":
 		// docs/probing.md says when the even rate is taken.
 		rate, per := parts(them)

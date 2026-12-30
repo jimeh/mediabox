@@ -7,12 +7,14 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY sources.txt /opt/sources.txt
+# Some archives have files that only their owner may read, and any user can start the build.
 RUN set -eu; \
     grep -v '^#' /opt/sources.txt | while read -r name version url sha256; do \
         curl -fsSL -o /tmp/archive "$url"; \
         echo "$sha256  /tmp/archive" | sha256sum -c -; \
         mkdir "/opt/$name"; \
-        tar xf /tmp/archive -C "/opt/$name" --strip-components=1; \
+        tar xf /tmp/archive -C "/opt/$name" --strip-components=1 --no-same-owner; \
+        chmod -R a+rX "/opt/$name"; \
         rm /tmp/archive; \
         echo "unpacked $name $version"; \
     done

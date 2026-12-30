@@ -72,6 +72,8 @@ commit, cache or publish them, or files made from them.**
 | `zlib-tracks.mkv` | Sound and subtitles are compressed with zlib | Unpack them |
 | `chapter-listed-late.mkv` | Chapters that are not in the order of their times | List all four |
 | `tags-damaged.mkv` | Tags that are not UTF-8, very long or too many | Repair, shorten and count them |
+| `tags-large.mkv` | 390 tags of 4 KiB with control characters, which take 9.6 MB as JSON | Leave some out, and still give the facts |
+| `light-level-too-high.mkv` | A maximum brightness of more than 2^31, which no picture can have | Leave it out, and keep the average |
 
 ### Order and times
 
@@ -109,6 +111,10 @@ commit, cache or publish them, or files made from them.**
 | `fragments-start-late.mp4` | The picture starts after 7 s and ends at 67 s. `ffprobe` says 60 s |
 | `fragments-false-start.mp4` | The data of the last fragment contains bytes that look like the start of another one |
 | `fragments-cut-off.mp4` | The file ends in the middle of the last fragment |
+| `fragments-one-track-ends-early.mp4` | One of two sound tracks ends after 1 s, and more than 300 fragments with only the other one follow |
+| `fragments-last-without-time.mp4` | The last fragment does not say its time. It follows the one before |
+| `fragments-without-times.mp4` | No fragment says its time |
+| `fragments-after-many-boxes.mp4` | 100 empty boxes come before the header |
 | `sound-goes-on-long.mkv` | 12 s of picture and 8 minutes of sound with 640 kbit/s |
 
 ### Hostile files

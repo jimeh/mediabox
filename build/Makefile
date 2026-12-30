@@ -94,6 +94,11 @@ bin/hostile/module/mediabox.wasm: $(SRC)/hostile/hostile.c $(SCRIPTS)/check-modu
 	mkdir -p $(@D)
 	$(SDK)/clang $(MODULE_FLAGS) $(LINK_FLAGS) -nostdlib -Wl,--no-entry -o $@ $<
 	$(SCRIPTS)/check-module.sh $@
+	$(SDK)/clang $(MODULE_FLAGS) $(LINK_FLAGS) -nostdlib -Wl,--no-entry -DWITH_WASI -o $(@D)/wasi.wasm $<
+	if $(SCRIPTS)/check-module.sh $(@D)/wasi.wasm >$(@D)/wasi.txt 2>&1; then \
+		echo "check-module.sh accepts a module that imports a function of WASI" >&2; exit 1; \
+	fi
+	grep --quiet '^> import wasi_snapshot_preview1.fd_write ' $(@D)/wasi.txt
 
 # --- the native programs ---
 

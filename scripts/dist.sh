@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Makes the local branch dist/<commit> for the current commit: one commit on top
 # of it that adds the built files, and the source of FFmpeg and zlib that they
-# were built from. Then it uses that commit from another module, as a consumer
-# would. Pushes nothing.
+# were built from. Before that, it uses the commit from another module, as a
+# consumer would. A branch that is there is never changed. Pushes nothing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -10,9 +10,13 @@ if [[ -n $(git status --porcelain) ]]; then
   echo "Commit your changes first." >&2
   exit 1
 fi
-build/sums.sh --check
 commit=$(git rev-parse HEAD)
 branch=dist/$commit
+if git show-ref --quiet --verify "refs/heads/$branch"; then
+  echo "The branch $branch is there already, and such a branch must not change." >&2
+  exit 1
+fi
+build/sums.sh --check
 work=$(mktemp -d)
 trap 'git worktree remove --force "$work/tree" 2>/dev/null || true; chmod -R u+w "$work"; rm -rf "$work"' EXIT
 
@@ -34,13 +38,15 @@ printf '%s\n' '// The source of FFmpeg and zlib, for whoever wants to build the 
   git commit --quiet -m "build: add the built files of ${commit:0:12}"
 )
 built=$(cd "$work/tree" && git rev-parse HEAD)
-git branch --force "$branch" "$built"
 
-# The consumer gets the module from this repository instead of GitHub, but
-# otherwise in the same way, also with what Go leaves out of a module.
+# The consumer gets the module from a copy of this repository that has the branch
+# instead of GitHub, but otherwise in the same way, also with what Go leaves out
+# of a module.
+repository=$work/repository
+git clone --quiet --bare "$PWD" "$repository"
+(cd "$work/tree" && git push --quiet "$repository" "HEAD:refs/heads/$branch")
 mkdir "$work/consumer"
 cp scripts/consumer/main.go.txt "$work/consumer/main.go"
-repository=$PWD
 (
   cd "$work/consumer"
   export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$repository.insteadOf" \
@@ -58,4 +64,5 @@ repository=$PWD
     exit 1
   fi
 )
+git branch "$branch" "$built" # fails if it is there by now
 echo "$branch is ready, its commit is $built"

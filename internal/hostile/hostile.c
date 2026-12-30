@@ -10,6 +10,12 @@ IMPORT("read") int32_t host_read(int64_t offset, int32_t pointer, int32_t length
 IMPORT("record") int32_t host_record(int32_t kind, int32_t pointer, int32_t length);
 IMPORT("warn") void host_warn(int32_t level, int32_t pointer, int32_t length);
 
+#ifdef WITH_WASI
+// The build makes such a module only to see that build/check-module.sh refuses it.
+__attribute__((import_module("wasi_snapshot_preview1"), import_name("fd_write"))) int32_t
+wasi_fd_write(int32_t fd, int32_t vectors, int32_t count, int32_t written);
+#endif
+
 enum {
     LOOP = 1,
     TAKE_ALL_MEMORY = 2,
@@ -101,7 +107,11 @@ __attribute__((noinline)) static int32_t recurse(int32_t depth) {
     return recurse(kept + 1) * 3 + kept;
 }
 
-EXPORT("_initialize") void initialize(void) {}
+EXPORT("_initialize") void initialize(void) {
+#ifdef WITH_WASI
+    wasi_fd_write(1, 0, 0, 0);
+#endif
+}
 
 EXPORT("run")
 int32_t run(int32_t job, int32_t flags, int64_t size, int64_t extension, int64_t read_bytes,

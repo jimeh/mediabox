@@ -2,6 +2,7 @@
 // duration after it has read the header of every fragment. Here, only the last ones are read.
 #include <string.h>
 
+#include <libavformat/isom.h>
 #include <libavutil/intreadwrite.h>
 #include <libavutil/mathematics.h>
 
@@ -10,9 +11,9 @@
 #define BOX(a, b, c, d) ((uint32_t)(a) << 24 | (b) << 16 | (c) << 8 | (d))
 
 enum {
-    HEAD_BOXES_MAX = 32,   // before the header of the film
-    CHILD_BOXES_MAX = 512, // in one box
-    FRAGMENT_MIN = 24,     // the head of a fragment and its first box
+    HEAD_REQUESTS_MAX = 64, // to find the header of the film, because FFmpeg makes them again
+    CHILD_BOXES_MAX = 512,  // in one box
+    FRAGMENT_MIN = 24,      // the head of a fragment and its first box
 };
 
 enum {
@@ -35,9 +36,11 @@ typedef struct Box {
     bool cut; // it goes on behind the end of its parent or of the file
 } Box;
 
-// The end of the samples of a track, in its own time.
+// The end of the samples of a track, in its own time. A fragment can lack its time, because its
+// samples follow the ones before. Until those are known, all times are relative: they count from 0.
 typedef struct TrackEnd {
-    bool known;
+    bool absolute;
+    bool sampled;    // there were samples, so shown is set
     int64_t shown;   // when the last sample ends that is shown
     int64_t decoded; // where the times for decoding go on
     int64_t shift;   // FFmpeg moves all times by the largest negative offset
@@ -54,6 +57,7 @@ typedef struct Track {
 
 static struct {
     bool fragmented;
+    bool not_reached; // the header was not found, because that takes too many requests
     int64_t header_end;
     uint32_t time_scale;
     int track_count;
@@ -242,9 +246,16 @@ static bool is_root_type(uint32_t type) {
 
 bool fragments_detect(void) {
     int64_t at = 0;
-    for (int i = 0; i < HEAD_BOXES_MAX; i++) {
+    for (int requests = 0;;) {
+        if (!input_is_ready(at, 8) && requests++ == HEAD_REQUESTS_MAX) {
+            film.not_reached = true;
+            break;
+        }
         Box box;
-        if (!read_box(at, input_size(), &box) || !is_root_type(box.type))
+        // Only the first box says if this is an MP4 file. Later ones can have any type. FFmpeg does
+        // not read a file whose fragments come before the header.
+        if (!read_box(at, input_size(), &box) || (!at && !is_root_type(box.type)) ||
+            box.type == BOX('m', 'o', 'o', 'f'))
             break;
         if (box.type == BOX('m', 'o', 'o', 'v')) {
             each_child(&box, 0, visit_film_box, NULL);
@@ -253,11 +264,50 @@ bool fragments_detect(void) {
         }
         at = box.end;
     }
-    return film.fragmented;
+    return film.fragmented || film.not_reached;
 }
 
-bool fragments_present(void) {
-    return film.fragmented;
+bool fragments_present(const AVFormatContext *ic) {
+    if (!film.not_reached || strncmp(ic->iformat->name, "mov", 3) != 0)
+        return film.fragmented;
+    const MOVContext *mov = ic->priv_data;
+    return mov->trex_count > 0;
+}
+
+// --- the end of a track ---
+
+static bool is_known(const TrackEnd *end) {
+    return end->absolute && end->sampled;
+}
+
+static void move_end(TrackEnd *end, int64_t ticks) {
+    end->shown = av_sat_add64(end->shown, ticks);
+    end->decoded = av_sat_add64(end->decoded, ticks);
+}
+
+// The next sample is decoded at this time. Relative samples before it end there.
+static void set_time(TrackEnd *end, int64_t time) {
+    if (!end->absolute)
+        move_end(end, av_sat_sub64(time, end->decoded));
+    end->decoded = time;
+    end->absolute = true;
+}
+
+// Gives the end of two parts of the file that follow each other.
+static TrackEnd join_ends(TrackEnd earlier, TrackEnd later) {
+    if (is_known(&later))
+        return later;
+    if (!later.sampled) {
+        if (later.absolute && !earlier.absolute)
+            set_time(&earlier, later.decoded);
+        return earlier;
+    }
+    move_end(&later, earlier.decoded);
+    if (earlier.sampled)
+        later.shown = FFMAX(later.shown, earlier.shown);
+    later.shift = FFMAX(later.shift, earlier.shift);
+    later.absolute = earlier.absolute;
+    return later;
 }
 
 // --- one fragment ---
@@ -273,7 +323,6 @@ typedef struct FragmentPart {
     Track *track;
     TrackEnd *end;
     uint32_t sample_duration;
-    bool has_time;
     int run_count;
 } FragmentPart;
 
@@ -309,9 +358,10 @@ static bool read_track_time(const Box *box, FragmentPart *part) {
     if (!p)
         return false;
     uint64_t time = wide ? AV_RB64(p + 4) : AV_RB32(p + 4);
-    part->end->decoded = (int64_t)time;
-    part->has_time = true;
-    return time <= INT64_MAX;
+    if (time > INT64_MAX)
+        return false;
+    set_time(part->end, (int64_t)time);
+    return true;
 }
 
 static void add_samples(TrackEnd *end, uint32_t count, uint32_t duration, int32_t offset) {
@@ -322,8 +372,8 @@ static void add_samples(TrackEnd *end, uint32_t count, uint32_t duration, int32_
     end->decoded =
         av_sat_add64(end->decoded, (int64_t)FFMIN((uint64_t)count * duration, INT64_MAX));
     int64_t shown = av_sat_add64(end->decoded, offset);
-    end->shown = end->known ? FFMAX(end->shown, shown) : shown;
-    end->known = true;
+    end->shown = end->sampled ? FFMAX(end->shown, shown) : shown;
+    end->sampled = true;
 }
 
 static bool read_run(const Box *box, const FragmentPart *part) {
@@ -341,8 +391,7 @@ static bool read_run(const Box *box, const FragmentPart *part) {
     int length = duration_length + skipped_length + offset_length;
     if (box->end - box->body != at + (int64_t)count * length)
         return false;
-    // Without a time, the samples follow the ones before, which may not have been read.
-    if (!part->has_time || !count)
+    if (!count)
         return true;
     if (!duration_length && !offset_length) {
         add_samples(part->end, count, part->sample_duration, 0);
@@ -380,7 +429,6 @@ static bool visit_part_box(const Box *box, void *context) {
         return !part->run_count && read_track_time(box, part);
     case BOX('t', 'r', 'u', 'n'):
         part->run_count++;
-        part->has_time |= part->end->known;
         return read_run(box, part);
     default:
         return true;
@@ -409,7 +457,8 @@ static bool read_fragment(const Box *box, TrackEnd *ends) {
 
 // Follows the boxes from a fragment to a known place, or to the end of the file, and keeps the
 // ends of the tracks. False, without a change, if there is no fragment or the boxes do not fit.
-static bool follow(int64_t at, int64_t known) {
+// That is also so where it comes to a place from which it has failed before.
+static bool follow(int64_t at, int64_t known, int64_t failed) {
     static TrackEnd ends[MAX_STREAMS];
     memset(ends, 0, sizeof ends);
     bool cut = false;
@@ -419,7 +468,7 @@ static bool follow(int64_t at, int64_t known) {
             cut = true;
             break;
         }
-        if (!read_box(at, input_size(), &box) || !is_root_type(box.type))
+        if (at == failed || !read_box(at, input_size(), &box) || !is_root_type(box.type))
             return false;
         bool is_fragment = box.type == BOX('m', 'o', 'o', 'f');
         if (first && (!is_fragment || box.cut))
@@ -435,8 +484,7 @@ static bool follow(int64_t at, int64_t known) {
         log_warning("The last box of the file is not complete");
     for (int i = 0; i < film.track_count; i++)
         // What was found before comes from later in the file.
-        if (!film.tracks[i].end.known)
-            film.tracks[i].end = ends[i];
+        film.tracks[i].end = join_ends(ends[i], film.tracks[i].end);
     return true;
 }
 
@@ -444,10 +492,11 @@ static bool is_wanted(const AVStream *st) {
     return stream_is_moving(st) || st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO;
 }
 
+// Whether the end of each film and sound is known, and that of others that had samples.
 static bool all_tracks_known(const AVFormatContext *ic) {
     for (unsigned i = 0; i < ic->nb_streams && i < MAX_STREAMS; i++) {
-        const Track *track = is_wanted(ic->streams[i]) ? find_track(ic->streams[i]->id) : NULL;
-        if (track && !track->end.known)
+        const Track *track = find_track(ic->streams[i]->id);
+        if (track && !is_known(&track->end) && (track->end.sampled || is_wanted(ic->streams[i])))
             return false;
     }
     return true;
@@ -492,31 +541,35 @@ static int64_t find_indexed_fragment(void) {
 }
 
 // Looks for fragments, from a known place back to the header of the film, until each track has an
-// end. False if a limit or an error ended the search.
+// end. False if a limit or an error ended the search, or if there can be fragments that do not lead
+// to the known place.
 static bool search_back(const AVFormatContext *ic, int64_t known) {
-    static uint8_t bytes[READ_MAX];
-    int64_t end = known;
+    int64_t end = known, failed = -1;
     bool done = all_tracks_known(ic);
     while (!done && end - film.header_end >= FRAGMENT_MIN) {
-        int64_t start = FFMAX(film.header_end, end - (int64_t)sizeof bytes);
+        int64_t start = FFMAX(film.header_end, end - READ_MAX);
         int length = (int)(end - start);
-        if (!input_read(start, bytes, length))
+        const uint8_t *bytes = input_load(start, length);
+        if (!bytes)
             return false;
         for (int i = length - FRAGMENT_MIN; i >= 0 && !done; i--) {
             if (AV_RB32(bytes + i + 4) != BOX('m', 'o', 'o', 'f') ||
                 AV_RB32(bytes + i + 12) != BOX('m', 'f', 'h', 'd'))
                 continue;
-            if (follow(start + i, known)) {
+            if (follow(start + i, known, failed)) {
                 known = start + i;
+                failed = -1; // that was not the start of a fragment
                 done = all_tracks_known(ic);
             } else if (!input_complete()) {
                 return false;
+            } else {
+                failed = start + i;
             }
         }
         // The start of a fragment can be divided between two of these ranges.
         end = start + FRAGMENT_MIN - 1;
     }
-    return true;
+    return failed < 0;
 }
 
 static int64_t track_end_us(const Track *track) {
@@ -532,22 +585,26 @@ static int64_t track_end_us(const Track *track) {
 enum { FOLLOW_MAX = 16 << 20 };
 
 FragmentSource fragments_read_end(const AVFormatContext *ic, StreamFacts *facts) {
+    if (!film.fragmented)
+        return FRAGMENTS_UNKNOWN;
     int64_t known = find_indexed_fragment();
     bool indexed = known >= film.header_end && input_size() - known <= FOLLOW_MAX &&
-                   follow(known, input_size());
+                   follow(known, input_size(), -1);
     if (!indexed)
         known = input_size();
     bool searched = search_back(ic, known);
 
-    bool found = false;
+    bool found = false, relative = false;
     for (unsigned i = 0; i < ic->nb_streams && i < MAX_STREAMS; i++) {
         const AVStream *st = ic->streams[i];
         const Track *track = find_track(st->id);
         if (!track || !track->time_scale)
             continue;
-        if (track->end.known) {
+        if (is_known(&track->end)) {
             facts[i].end_us = track_end_us(track);
             found = true;
+        } else if (track->end.sampled) {
+            relative = true; // it can be the last one of the file
         } else if (searched && is_wanted(st) && facts[i].start != AV_NOPTS_VALUE &&
                    facts[i].duration != AV_NOPTS_VALUE) {
             // No fragment has samples of this track, so the header of the film has all of them.
@@ -555,6 +612,8 @@ FragmentSource fragments_read_end(const AVFormatContext *ic, StreamFacts *facts)
                                            st->time_base, AV_TIME_BASE_Q);
         }
     }
+    if (relative)
+        return FRAGMENTS_UNKNOWN;
     if (!found)
         return searched ? FRAGMENTS_NONE : FRAGMENTS_UNKNOWN;
     return indexed ? FRAGMENTS_INDEX : FRAGMENTS_TAIL;

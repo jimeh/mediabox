@@ -28,6 +28,11 @@ func needs(name string) (requests, bytes int64) {
 		// nearly the whole file.
 		return 200, 40 << 20
 	}
+	if name == "fragments-one-track-ends-early.mp4" {
+		// The end of the first track is 3 MB before the end of the file, and there
+		// are 330 fragments behind it.
+		return 20, 4 << 20
+	}
 	return 12, 2 << 20
 }
 
@@ -63,16 +68,40 @@ func TestFacts(t *testing.T) {
 	})
 }
 
+const (
+	tooManyTags = "The file has too many tags, so some are left out"
+	changedTag  = "A tag is too long or not valid UTF-8, so it was changed"
+)
+
+func warned(report mediabox.Report, text string) bool {
+	return slices.ContainsFunc(report.Warnings, func(w mediabox.Warning) bool { return w.Template == text })
+}
+
+func allTags(p *mediabox.Probe) []mediabox.Tag {
+	return slices.Concat(p.Tags.File, slices.Concat(p.Tags.Streams...), slices.Concat(p.Tags.Chapters...))
+}
+
+// Tags that are more than the output may be are left out, and the facts are not.
+func TestLargeTags(t *testing.T) {
+	found, report := probe(t, find(t, "files", "tags-large.mkv"), mediabox.Native)
+	tags := allTags(found)
+	size := 0
+	for _, tag := range tags {
+		size += 6 * len(tag.Value) // nearly all only have characters that JSON escapes
+	}
+	if size < 4<<20-64<<10 || size > 4<<20 || report.OutputBytes > 5<<20 {
+		t.Errorf("%d tags take %d bytes, and the output has %d", len(tags), size, report.OutputBytes)
+	}
+	if !warned(report, tooManyTags) {
+		t.Errorf("the warning is missing: %+v", report.Warnings)
+	}
+}
+
 // Tags that are damaged, too long or too many are repaired, cut and left out, and
 // the report says so.
 func TestDamagedTags(t *testing.T) {
-	files := media(t, "files")
-	at := slices.IndexFunc(files, func(m medium) bool { return m.name == "tags-damaged.mkv" })
-	if at < 0 {
-		t.Skip("the file is missing")
-	}
-	found, report := probe(t, files[at], mediabox.Native)
-	tags := slices.Concat(found.Tags.File, slices.Concat(found.Tags.Streams...), slices.Concat(found.Tags.Chapters...))
+	found, report := probe(t, find(t, "files", "tags-damaged.mkv"), mediabox.Native)
+	tags := allTags(found)
 	if len(tags) != 4096 {
 		t.Errorf("there are %d tags", len(tags))
 	}
@@ -81,11 +110,8 @@ func TestDamagedTags(t *testing.T) {
 			t.Errorf("a tag is not UTF-8: %.40q", tag)
 		}
 	}
-	for _, want := range []string{
-		"The file has too many tags, so some are left out",
-		"A tag is too long or not valid UTF-8, so it was changed",
-	} {
-		if !slices.ContainsFunc(report.Warnings, func(w mediabox.Warning) bool { return w.Template == want }) {
+	for _, want := range []string{tooManyTags, changedTag} {
+		if !warned(report, want) {
 			t.Errorf("the warning %q is missing: %+v", want, report.Warnings)
 		}
 	}

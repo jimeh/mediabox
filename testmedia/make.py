@@ -296,6 +296,16 @@ def chapter_listed_late():
     m.write(out("chapter-listed-late.mkv"))
 
 
+@recipe
+def light_level_too_high():
+    ff(*picture(4), *x265(HDR10), tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    m.tracks = without(m.tracks, MAX_CLL, MAX_FALL)
+    colour = dict(dict(m.track(1))[VIDEO])[COLOUR]
+    colour += [(MAX_CLL, (2**31 + 5).to_bytes(8, "big")), (MAX_FALL, (400).to_bytes(8, "big"))]
+    m.write(out("light-level-too-high.mkv"))
+
+
 # --- Discs and broadcasts ---
 
 VIDEO_PID, SOUND_PID = 0x1011, 0x1100  # of the muxer's Blu-ray mode
@@ -489,15 +499,24 @@ def ogm_vorbis():
 # --- Damaged tags ---
 
 
-@recipe
-def tags_damaged():
+def tagged(name, pairs):
     ff(*picture(4), *X264, tmp("t.mkv"))
     m = Matroska(tmp("t.mkv"))
-    simple = lambda name, value: (0x67C8, [(0x45A3, name), (0x4487, value)])
+    m.tags = [(0x7373, [(0x63C0, []), *((0x67C8, [(0x45A3, k), (0x4487, v)]) for k, v in pairs)])]
+    m.write(out(name))
+
+
+@recipe
+def tags_large():
+    """In JSON, each character takes six. So the tags take 9.6 MB there, which is more than the default limit."""
+    tagged("tags-large.mkv", [(b"TAG%d" % i, b"\1" * 4096) for i in range(390)])
+
+
+@recipe
+def tags_damaged():
     pairs = [(b"TITLE", b"caf\xe9 \xff\xfe"), (b"COMMENT", b"long " * 200_000), (b"N" * 1000, b"a name of 1,000 bytes"), (b"EMPTY", b"")]
     pairs += [(b"TAG%d" % i, b"%d" % i) for i in range(5000)]
-    m.tags = [(0x7373, [(0x63C0, []), *(simple(*p) for p in pairs)])]
-    m.write(out("tags-damaged.mkv"))
+    tagged("tags-damaged.mkv", pairs)
 
 
 # --- Long files ---
@@ -577,6 +596,46 @@ def fragments_index_stops_early():
             index += box(k, d[p : p + 12], struct.pack(">I", keep), d[p + 16 : p + 16 + keep * size])
     index = box(b"mfra", index, box(b"mfro", struct.pack(">II", 0, len(index) + 24)))
     store("fragments-index-stops-early.mp4", d[:start] + index)
+
+
+def pcm_fragments(*sounds, milliseconds):
+    """Only sound without compression, so that every sample has the same length, with fragments of this length."""
+    maps = [x for i in range(len(sounds)) for x in ("-map", i)]
+    inputs = [x for s in sounds for x in s]
+    ff(*inputs, *maps, "-c:a", "pcm_s16le", "-frag_duration", milliseconds * 1000, "-movflags", FRAGMENTS + "+skip_trailer", tmp("t.mp4"))
+    return bytearray(open(tmp("t.mp4"), "rb").read())
+
+
+@group("long")
+def fragments_one_track_ends_early():
+    d = pcm_fragments(sound(1, 1), sound(34, 1), milliseconds=100)
+    assert sum(k == b"moof" for k, *_ in boxes(d)) > 300
+    store("fragments-one-track-ends-early.mp4", d)
+
+
+def without_times(d, first):
+    """Turns the box with the time of a fragment into an empty one, from this fragment on."""
+    for _, _, a, b in [x for x in boxes(d) if x[0] == b"moof"][first:]:
+        assert d[a:b].count(b"tfdt") == 1
+        d[a:b] = d[a:b].replace(b"tfdt", b"free")
+    return d
+
+
+@group("long")
+def fragments_last_without_time():
+    store("fragments-last-without-time.mp4", without_times(pcm_fragments(sound(4, 1), milliseconds=1000), -1))
+
+
+@group("long")
+def fragments_without_times():
+    store("fragments-without-times.mp4", without_times(pcm_fragments(sound(4, 1), milliseconds=1000), 0))
+
+
+@group("long")
+def fragments_after_many_boxes():
+    d = fragmented()
+    end = next(x[3] for x in boxes(d) if x[0] == b"ftyp")
+    store("fragments-after-many-boxes.mp4", d[:end] + box(b"free", bytes(8)) * 100 + d[end:])
 
 
 import hostile  # noqa: E402 its recipes need the helpers above

@@ -1,7 +1,10 @@
 package testmedia
 
 import (
+	"bytes"
 	"cmp"
+	"context"
+	"encoding/binary"
 	"fmt"
 	"reflect"
 	"slices"
@@ -58,12 +61,7 @@ func TestPackets(t *testing.T) {
 // The sizes of packets that are compressed in the container are those after
 // unpacking.
 func TestUnpackedSizes(t *testing.T) {
-	files := media(t, "files")
-	at := slices.IndexFunc(files, func(m medium) bool { return m.name == "zlib-tracks.mkv" })
-	if at < 0 {
-		t.Skip("the file is missing")
-	}
-	list, _ := packets(t, files[at], mediabox.Native)
+	list, _ := packets(t, find(t, "files", "zlib-tracks.mkv"), mediabox.Native)
 	sound, texts := 0, 0
 	for _, p := range list.Packets {
 		switch p.Stream {
@@ -136,4 +134,90 @@ func (p probedPacket) at(t testing.TB) int64 {
 		t.Fatal(err)
 	}
 	return position
+}
+
+// wave returns a WAV file with this many seconds of silence.
+func wave(seconds int) []byte {
+	const rate, frame = 48000, 4
+	size := uint32(seconds * rate * frame)
+	b := binary.LittleEndian.AppendUint32([]byte("RIFF"), 36+size)
+	b = append(b, "WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00"...)
+	b = binary.LittleEndian.AppendUint32(b, rate)
+	b = binary.LittleEndian.AppendUint32(b, rate*frame)
+	b = append(b, "\x04\x00\x10\x00data"...)
+	b = binary.LittleEndian.AppendUint32(b, size)
+	return append(b, make([]byte, size)...)
+}
+
+// deadline is a context whose time is over when its channel is closed.
+type deadline struct {
+	context.Context
+	over chan struct{}
+}
+
+func (d deadline) Done() <-chan struct{} { return d.over }
+
+func (d deadline) Err() error {
+	select {
+	case <-d.over:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// A run that ends before the end of the file returns the packets that it has
+// read. Each case ends after FFmpeg has recognized the stream, because it returns
+// no packet before.
+func TestPacketsOfPart(t *testing.T) {
+	file := wave(60)
+	e := engine(t, mediabox.Native)
+	all, _, err := e.Packets(t.Context(), mediabox.FromReaderAt(bytes.NewReader(file), int64(len(file))), mediabox.PacketOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		limits mediabox.Limits
+		block  bool // the last request
+		want   mediabox.Reason
+		// missing is how many packets may be missing.
+		missing int
+	}{
+		"bytes":    {mediabox.Limits{ReadBytes: 4 << 20}, false, mediabox.ReasonBytes, 0},
+		"requests": {mediabox.Limits{Requests: 20}, false, mediabox.ReasonRequests, 0},
+		"time":     {mediabox.Limits{}, true, mediabox.ReasonTime, 0},
+		"output":   {mediabox.Limits{Output: 20_000}, false, mediabox.ReasonOutput, 128},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := deadline{Context: t.Context(), over: make(chan struct{})}
+			requests, end := 0, int64(0)
+			source := mediabox.Source{Size: int64(len(file)), ReadAt: func(ctx2 context.Context, b []byte, offset int64) (int, error) {
+				if requests++; test.block && requests == 20 {
+					close(ctx.over)
+					<-ctx2.Done()
+					return 0, ctx2.Err()
+				}
+				end = max(end, offset+int64(len(b)))
+				return bytes.NewReader(file).ReadAt(b, offset)
+			}}
+			list, report, err := e.Packets(ctx, source, mediabox.PacketOptions{Limits: test.limits})
+			if report.Reason != test.want || list == nil {
+				t.Fatalf("%v, %+v", err, report)
+			}
+			got := len(list.Packets)
+			if !slices.Equal(list.Packets, all.Packets[:got]) {
+				t.Fatal("the packets are not the first ones of the file")
+			}
+			want := 0 // that were read as a whole
+			for _, p := range all.Packets {
+				if p.Position+p.Size <= end {
+					want++
+				}
+			}
+			t.Logf("%d of %d packets that were read, and %d in all", got, want, len(all.Packets))
+			if got == 0 || got < want-test.missing {
+				t.Errorf("there are %d of %d packets", got, want)
+			}
+		})
+	}
 }

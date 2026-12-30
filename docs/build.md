@@ -18,7 +18,8 @@ default. Objects stay in `.build/`, so later builds only do what changed.
    parts that reading needs. The build fails if FFmpeg's license would be another
    one than the LGPL 2.1 or later.
 3. They are linked with `module/` to `mediabox.wasm`. The build fails if the
-   module has other imports or exports than agreed.
+   module has other imports or exports than agreed. A small module that asks for
+   more is made each time, to see that this check works.
 4. `wasm2c` translates the module to C, and Zig's compiler builds that together
    with `host/` for each platform.
 
@@ -40,8 +41,8 @@ source of FFmpeg and zlib. A branch is never moved or deleted, because others us
 its commit. There is one branch for each build, because Go downloads a single
 commit if it is the last one of a branch, and otherwise the whole history.
 
-`scripts/dist.sh` makes the same branch locally, tests it from another module
-and pushes nothing.
+`scripts/dist.sh` tests the same commit from another module and then makes the
+branch locally. It stops if the branch is there already, and pushes nothing.
 
 To clone without these branches:
 

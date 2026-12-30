@@ -46,7 +46,8 @@ after the last picture.
   every fragment, which are more than 1,000 requests for two hours. Instead, only
   the last fragments are read. An index at the end of the file helps to find them
   but is not trusted to be complete. Otherwise the file is searched back from its
-  end.
+  end. A fragment can lack its time, and then the ones before it are read, too,
+  up to one that has a time. If none has, the duration is not known.
 - **Other containers**: not known.
 
 `DurationFrom` is `estimate` if FFmpeg only divided the size by the bit rate. Do
@@ -70,8 +71,10 @@ each.
 
 Titles, names of streams and chapters and all other tags are only in `Tags`. The
 text is valid UTF-8, but can have any character, also control characters. Text
-that is not UTF-8 is repaired, a name is cut at 128 bytes and a value at 4 KiB,
-and at most 4,096 tags are returned. A warning in the report says so.
+that is not UTF-8 is repaired, a name is cut at 128 bytes and a value at 4 KiB.
+At most 4,096 tags are returned, and no more once they take 4 MiB together in the
+form in which the module returns them. So they leave enough of the default
+`Limits.Output` for the facts. A warning in the report says so.
 
 A stream's language is also in `Facts`, if it has the form of a code.
 

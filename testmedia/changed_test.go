@@ -63,12 +63,7 @@ func TestChangedFiles(t *testing.T) {
 // FFmpeg keeps the size in 30 bits with a sign, and says "not enough memory" for
 // one that is negative.
 func TestWrongPacketSize(t *testing.T) {
-	files := media(t, "long")
-	at := slices.IndexFunc(files, func(m medium) bool { return m.name == "fragments-start-late.mp4" })
-	if at < 0 {
-		t.Skip("the file is missing")
-	}
-	data := []byte(read(t, files[at].path))
+	data := []byte(read(t, find(t, "long", "fragments-start-late.mp4").path))
 	const head = 16 // the name, flags, number and offset, and then only sizes
 	run := bytes.Index(data, []byte("trun\x00\x00\x02\x01"))
 	if run < 0 {

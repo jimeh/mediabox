@@ -199,6 +199,11 @@ static void add_mastering(const AVMasteringDisplayMetadata *mastering) {
     json_close('}');
 }
 
+// The host refuses what does not fit into 32 bits with a sign. 0 is unknown.
+static bool is_light_level(unsigned level) {
+    return level > 0 && level <= INT32_MAX;
+}
+
 static void add_hdr(const AVCodecParameters *par, const StreamFacts *facts) {
     const AVMasteringDisplayMetadata *mastering =
         stream_side_data(par, AV_PKT_DATA_MASTERING_DISPLAY_METADATA, sizeof *mastering);
@@ -208,10 +213,12 @@ static void add_hdr(const AVCodecParameters *par, const StreamFacts *facts) {
         stream_side_data(par, AV_PKT_DATA_CONTENT_LIGHT_LEVEL, sizeof *light);
     if (!light)
         light = &facts->light;
-    if (light->MaxCLL || light->MaxFALL) {
+    if (is_light_level(light->MaxCLL) || is_light_level(light->MaxFALL)) {
         json_open("light", '{');
-        json_int("max_cll", light->MaxCLL);
-        json_int("max_fall", light->MaxFALL);
+        if (is_light_level(light->MaxCLL))
+            json_int("max_cll", light->MaxCLL);
+        if (is_light_level(light->MaxFALL))
+            json_int("max_fall", light->MaxFALL);
         json_close('}');
     }
     if (facts->hdr10_plus || stream_side_data(par, AV_PKT_DATA_DYNAMIC_HDR10_PLUS, 1))
@@ -370,7 +377,14 @@ enum {
     TAG_VALUE_MAX = 4096,
     // A character of a tag can take six in JSON.
     TAG_SPACE = 6 * (TAG_KEY_MAX + TAG_VALUE_MAX) + 64,
+    // All tags together, as JSON. The host's limit for all records is 8 MiB if the caller does not
+    // choose one, and the facts have to fit in, too.
+    TAGS_SPACE = 4 << 20,
 };
+
+typedef struct TagsLeft {
+    int count, bytes;
+} TagsLeft;
 
 static void begin_tags(int index) {
     json_begin();
@@ -379,25 +393,27 @@ static void begin_tags(int index) {
     json_open("tags", '[');
 }
 
-static int send_tags(enum RecordKind kind, int index, const AVDictionary *tags, int *left) {
+static int send_tags(enum RecordKind kind, int index, const AVDictionary *tags, TagsLeft *left) {
     const AVDictionaryEntry *tag = NULL;
     bool open = false;
     int err = 0;
     while (err >= 0 && (tag = av_dict_iterate(tags, tag)) != NULL) {
-        if (!*left) {
+        if (!left->count || left->bytes < TAG_SPACE) {
             log_warning("The file has too many tags, so some are left out");
             break;
         }
         if (!open)
             begin_tags(index);
         open = true;
+        size_t before = json_length();
         json_open(NULL, '[');
         bool unchanged = json_text(tag->key, TAG_KEY_MAX);
         unchanged &= json_text(tag->value, TAG_VALUE_MAX);
         json_close(']');
         if (!unchanged)
             log_warning("A tag is too long or not valid UTF-8, so it was changed");
-        --*left;
+        left->count--;
+        left->bytes -= (int)(json_length() - before);
         if (json_length() > RECORD_MAX - TAG_SPACE) {
             json_close(']');
             err = json_send(kind);
@@ -412,7 +428,7 @@ static int send_tags(enum RecordKind kind, int index, const AVDictionary *tags, 
 }
 
 static int send_all_tags(const Probe *probe) {
-    int left = MAX_TAGS;
+    TagsLeft left = {.count = MAX_TAGS, .bytes = TAGS_SPACE};
     int err = send_tags(RECORD_FILE_TAGS, -1, probe->ic->metadata, &left);
     for (int i = 0; i < probe->stream_count && err >= 0; i++)
         err = send_tags(RECORD_STREAM_TAGS, i, probe->ic->streams[i]->metadata, &left);
@@ -438,7 +454,7 @@ static int read_facts(Probe *probe) {
     int err = pictures_read(ic, probe->streams, &probe->read_to_end);
     count_records(probe); // some containers only show a stream with its first packet
     read_ends(probe);
-    if (err >= 0 && fragments_present())
+    if (err >= 0 && fragments_present(ic))
         read_fragment_times(probe);
     if (err >= 0 && is_format(ic, "matroska"))
         err = ending_read(ic, probe->streams);

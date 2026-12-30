@@ -1,5 +1,6 @@
 // The one file that the host offers, as FFmpeg's input. All reads go through one window, so that
-// looking at the boxes of a file and opening it need no more requests than opening it.
+// looking at the boxes of a file and opening it need no more requests than opening it. A search
+// through the file has a second range, because its reads in between would replace the window.
 #include <string.h>
 
 #include <libavutil/dict.h>
@@ -9,15 +10,20 @@
 
 enum { READ_NORMAL = 64 << 10 };
 
+typedef struct Range {
+    int64_t start;
+    int length;
+    uint8_t bytes[READ_MAX];
+} Range;
+
 static struct {
     int64_t size, position;
     int64_t left_bytes, left_requests;
     bool over;     // the host has ended the run
     bool extra;    // stop before a limit would end the run
     bool complete; // no extra read has failed
-    int64_t window_start;
-    int window_length;
-    uint8_t window[READ_MAX];
+    int normal;    // how much a normal read asks for
+    Range window, loaded;
 } input;
 
 void input_start(int64_t size, int64_t read_bytes, int64_t requests) {
@@ -61,6 +67,11 @@ static int request(int64_t offset, uint8_t *buffer, int length) {
     }
     if (input.over || (input.extra && !input.complete))
         return AVERROR_EXIT;
+    // The request can end the run, or take long.
+    if (packets_send() < 0) {
+        input.over = true;
+        return AVERROR_EXIT;
+    }
     input.left_requests--;
     int read = mediabox_read(offset, buffer, length);
     if (read < 0 || read > length) {
@@ -71,52 +82,71 @@ static int request(int64_t offset, uint8_t *buffer, int length) {
     return read;
 }
 
+// Gives how many bytes of the range there are from an offset on.
+static int bytes_at(const Range *range, int64_t offset) {
+    int64_t skip = offset - range->start;
+    return skip >= 0 && skip < range->length ? range->length - (int)skip : 0;
+}
+
+// Storage can be slow to answer, so who reads on without a jump gets more and more at once. That is
+// not more than the limit allows if a normal read is within it.
+static int normal_length(int64_t offset) {
+    bool goes_on = input.window.length && offset == input.window.start + input.window.length;
+    int longer = FFMIN(2 * input.normal, READ_MAX);
+    return goes_on && longer <= input.left_bytes ? longer : READ_NORMAL;
+}
+
 // Moves the window to an offset. Gives the bytes in it, 0 at the end of the file, or an error.
 static int fill_window(int64_t offset, int length) {
-    int least = input.extra ? READ_MAX : READ_NORMAL;
-    input.window_length = 0;
-    int read = request(offset, input.window, FFMAX(least, FFMIN(length, READ_MAX)));
+    input.normal = normal_length(offset);
+    int least = input.extra ? READ_MAX : input.normal;
+    input.window.length = 0;
+    int read = request(offset, input.window.bytes, FFMAX(least, FFMIN(length, READ_MAX)));
     if (read > 0) {
-        input.window_start = offset;
-        input.window_length = read;
+        input.window.start = offset;
+        input.window.length = read;
     }
     return read;
 }
 
-static int window_bytes_at(int64_t offset) {
-    int64_t skip = offset - input.window_start;
-    return skip >= 0 && skip < input.window_length ? input.window_length - (int)skip : 0;
+const uint8_t *input_load(int64_t offset, int length) {
+    Range *loaded = &input.loaded;
+    loaded->start = offset;
+    loaded->length = 0;
+    while (loaded->length < length) {
+        int read = request(offset + loaded->length, loaded->bytes + loaded->length,
+                           length - loaded->length);
+        if (read <= 0)
+            return NULL;
+        loaded->length += read;
+    }
+    return loaded->bytes;
 }
 
-bool input_read(int64_t offset, uint8_t *buffer, int length) {
-    int got = 0;
-    while (got < length) {
-        int read = request(offset + got, buffer + got, length - got);
-        if (read <= 0)
-            return false;
-        got += read;
-    }
-    return true;
+bool input_is_ready(int64_t offset, int length) {
+    return bytes_at(&input.loaded, offset) >= length || bytes_at(&input.window, offset) >= length;
 }
 
 const uint8_t *input_peek(int64_t offset, int length) {
     if (offset < 0 || length > PEEK_MAX || offset > input.size - length)
         return NULL;
-    if (window_bytes_at(offset) < length && fill_window(offset, length) < length)
+    if (bytes_at(&input.loaded, offset) >= length)
+        return input.loaded.bytes + (offset - input.loaded.start);
+    if (bytes_at(&input.window, offset) < length && fill_window(offset, length) < length)
         return NULL;
-    return input.window + (offset - input.window_start);
+    return input.window.bytes + (offset - input.window.start);
 }
 
 static int read_packet(void *opaque, uint8_t *buffer, int length) {
     (void)opaque;
-    int ready = window_bytes_at(input.position);
+    int ready = bytes_at(&input.window, input.position);
     if (!ready) {
         ready = fill_window(input.position, length);
         if (ready <= 0)
             return ready ? ready : AVERROR_EOF;
     }
     length = FFMIN(length, ready);
-    memcpy(buffer, input.window + (input.position - input.window_start), length);
+    memcpy(buffer, input.window.bytes + (input.position - input.window.start), length);
     input.position += length;
     return length;
 }
@@ -163,7 +193,8 @@ int input_open(AVFormatContext **result, uint64_t extension) {
     if (!ic->pb)
         return AVERROR(ENOMEM);
     ic->io_open = refuse_open;
-    // Otherwise FFmpeg reads the header of every fragment before it gives the first packet.
+    // Otherwise FFmpeg reads the header of every fragment before it gives the first packet. With
+    // the flag, it stops behind the first samples, and goes on there when it needs more packets.
     if (fragments_detect())
         ic->flags |= AVFMT_FLAG_IGNIDX;
 

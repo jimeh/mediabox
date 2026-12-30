@@ -5,7 +5,7 @@
 
 enum {
     ENTRY_SIZE = 48,
-    ENTRIES_MAX = RECORD_MAX / ENTRY_SIZE,
+    ENTRIES_MAX = 128, // so many are lost if a record is more than the host takes
     FLAGS_KNOWN = AV_PKT_FLAG_KEY | AV_PKT_FLAG_CORRUPT | AV_PKT_FLAG_DISCARD |
         AV_PKT_FLAG_DISPOSABLE,
 };
@@ -13,7 +13,7 @@ enum {
 static uint8_t entries[ENTRIES_MAX * ENTRY_SIZE];
 static int entry_count;
 
-static int send_entries(void) {
+int packets_send(void) {
     if (!entry_count)
         return 0;
     int length = entry_count * ENTRY_SIZE;
@@ -39,7 +39,7 @@ static int add_entry(const AVPacket *packet) {
     AV_WL64(entry + 32, packet->pos >= 0 ? packet->pos : -1);
     AV_WL32(entry + 40, packet->size);
     AV_WL32(entry + 44, 0);
-    return ++entry_count == ENTRIES_MAX ? send_entries() : 0;
+    return ++entry_count == ENTRIES_MAX ? packets_send() : 0;
 }
 
 int packets_run(uint64_t extension) {
@@ -70,6 +70,6 @@ int packets_run(uint64_t extension) {
         if (err < 0)
             return err;
     }
-    int sent = send_entries();
+    int sent = packets_send();
     return err == AVERROR_EOF ? sent : err;
 }

@@ -1,5 +1,6 @@
-// The program around the module. It speaks with its parent over standard input and output, and
-// opens nothing. The module is C code that wasm2c made, and can only call the three functions here.
+// The program around the module. It speaks with its parent over standard input and output, closes
+// every other file that it has inherited, and opens nothing. The module is C code that wasm2c made,
+// and can only call the three functions here.
 //
 // The first thread reads the input all the time, so that the program ends as soon as its parent
 // closes the pipe or dies, also while the module computes. The second thread runs the module, and
@@ -12,12 +13,16 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#endif
+#ifdef __linux__
+#include <sys/syscall.h>
 #endif
 
 #include "guest.h"
@@ -101,6 +106,9 @@ static bool can_reserve_memory(void) {
     return memory && VirtualFree(memory, 0, MEM_RELEASE);
 }
 
+// The parent names the handles that this program gets.
+static void close_inherited_files(void) {}
+
 static void drop_rights(void) {}
 
 static void ignore_closed_pipe(void) {}
@@ -162,6 +170,38 @@ static size_t write_some(const void *buffer, size_t length) {
 static bool can_reserve_memory(void) {
     void *memory = mmap(NULL, RESERVED_SIZE, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
     return memory != MAP_FAILED && munmap(memory, RESERVED_SIZE) == 0;
+}
+
+// Lists the files that this process has open.
+#ifdef __linux__
+#define OPEN_FILES "/proc/self/fd"
+#else
+#define OPEN_FILES "/dev/fd"
+#endif
+
+enum { FIRST_OTHER_FILE = STDERR_FILENO + 1 };
+
+// The parent can have files open that every program inherits.
+static void close_inherited_files(void) {
+#ifdef __linux__
+    if (syscall(SYS_close_range, FIRST_OTHER_FILE, ~0U, 0) == 0)
+        return;
+#endif
+    // This is macOS or an older kernel. Trying every number would take too long, because the limit
+    // can be a billion. So that is only done if there is no list, and for the first million.
+    DIR *list = opendir(OPEN_FILES);
+    if (list) {
+        const struct dirent *file = NULL;
+        while ((file = readdir(list)) != NULL) {
+            int number = (int)strtol(file->d_name, NULL, 10);
+            if (number >= FIRST_OTHER_FILE && number != dirfd(list))
+                close(number);
+        }
+        closedir(list);
+        return;
+    }
+    for (int number = FIRST_OTHER_FILE; number < 1 << 20; number++)
+        close(number);
 }
 
 // The module cannot open files anyway. This also holds if the runtime has a fault, and keeps the
@@ -445,6 +485,7 @@ static void run_module(void) {
 }
 
 int main(void) {
+    close_inherited_files();
     ignore_closed_pipe();
     read_start();
     if (!start_module_thread()) {

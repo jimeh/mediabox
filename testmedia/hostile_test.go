@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,8 +15,7 @@ import (
 // engine.
 func TestHostileFiles(t *testing.T) {
 	files := media(t, "hostile")
-	healthy := medium{name: "healthy", path: filepath.Join(filepath.Dir(files[0].path), "..", "files", "chapter-listed-late.mkv")}
-	healthy.size = int64(len(read(t, healthy.path)))
+	healthy := read(t, find(t, "files", "chapter-listed-late.mkv").path)
 	limits := mediabox.Limits{Work: 10 * time.Second}
 	for _, m := range files {
 		for _, backend := range backends {
@@ -24,27 +24,29 @@ func TestHostileFiles(t *testing.T) {
 				e := engine(t, backend)
 				beside, stop := context.WithCancel(t.Context())
 				done := make(chan int)
-				once := make(chan struct{})
+				// Each run waits in its first read until the other one is there, too.
+				hostileReads, healthyReads := newMeeting(), newMeeting()
 				go func() {
 					runs := 0
 					defer func() { done <- runs }()
+					defer healthyReads.arrive()
 					for beside.Err() == nil {
-						if _, report, err := e.Probe(t.Context(), healthy.open(t), mediabox.ProbeOptions{}); err != nil {
+						source := mediabox.FromReaderAt(strings.NewReader(healthy), int64(len(healthy)))
+						source.Extension = ".mkv"
+						if _, report, err := e.Probe(t.Context(), meet(source, healthyReads, hostileReads), mediabox.ProbeOptions{}); err != nil {
 							t.Errorf("the healthy file failed: %v %+v", err, report)
 						}
-						if runs++; runs == 1 {
-							close(once)
-						}
+						runs++
 						select {
 						case <-time.After(20 * time.Millisecond): // leaves the processors to the other one
 						case <-beside.Done():
 						}
 					}
 				}()
-				<-once // so that both run at the same time
 				start := time.Now()
-				_, report, err := e.Probe(t.Context(), m.open(t), mediabox.ProbeOptions{Limits: limits, Tags: true})
+				_, report, err := e.Probe(t.Context(), meet(m.open(t), hostileReads, healthyReads), mediabox.ProbeOptions{Limits: limits, Tags: true})
 				took := time.Since(start)
+				hostileReads.arrive() // if it did not read at all
 				stop()
 				runs := <-done
 				t.Logf("%s: %q after %v, %v work, %d MiB of memory, %d MiB in %d requests, %d healthy runs", m.name, report.Reason,
@@ -59,6 +61,33 @@ func TestHostileFiles(t *testing.T) {
 			})
 		}
 	}
+}
+
+// meeting is a place where a run arrives once.
+type meeting struct {
+	arrive  func()
+	arrived chan struct{}
+}
+
+func newMeeting() meeting {
+	arrived := make(chan struct{})
+	return meeting{arrive: sync.OnceFunc(func() { close(arrived) }), arrived: arrived}
+}
+
+// meet returns a source whose reads arrive at one meeting, and then wait until
+// somebody has arrived at the other one.
+func meet(source mediabox.Source, here, there meeting) mediabox.Source {
+	readAt := source.ReadAt
+	source.ReadAt = func(ctx context.Context, b []byte, offset int64) (int, error) {
+		here.arrive()
+		select {
+		case <-there.arrived:
+			return readAt(ctx, b, offset)
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	return source
 }
 
 // acceptable says if a file may end a run for this reason.

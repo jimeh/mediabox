@@ -58,6 +58,11 @@ typedef struct StreamFacts {
 int probe_run(uint64_t extension, bool with_tags);
 int packets_run(uint64_t extension);
 
+// --- packets.c ---
+
+// Hands over the packets that were read and are not with the host yet, if there are any.
+int packets_send(void);
+
 // --- log.c ---
 
 void log_start(void);
@@ -81,10 +86,13 @@ bool input_complete(void);
 int64_t input_size(void);
 // Whether extra reading can go through that many bytes.
 bool input_can_read(int64_t bytes);
-// Reads exactly these bytes, at most READ_MAX.
-bool input_read(int64_t offset, uint8_t *buffer, int length);
+// Reads exactly these bytes, at most READ_MAX, and keeps them for input_peek() until the next call.
+// NULL if they cannot be read.
+const uint8_t *input_load(int64_t offset, int length);
 // Gives these bytes, at most PEEK_MAX, until the next call. NULL if they cannot be read.
 const uint8_t *input_peek(int64_t offset, int length);
+// Whether input_peek() gives these bytes without a request.
+bool input_is_ready(int64_t offset, int length);
 
 // --- picture.c ---
 
@@ -100,13 +108,14 @@ int ending_read(AVFormatContext *ic, StreamFacts *facts);
 
 // --- fragments.c ---
 
-// Looks for the boxes of an MP4 file. True if the file has fragments.
+// Looks for the boxes of an MP4 file. True if the file has fragments, or if it can have some behind
+// a header that would take too many requests to find.
 bool fragments_detect(void);
-// True if fragments_detect() was.
-bool fragments_present(void);
+// True if the file has fragments, after FFmpeg has opened it.
+bool fragments_present(const AVFormatContext *ic);
 
 typedef enum FragmentSource {
-    FRAGMENTS_UNKNOWN, // the limits ended the search
+    FRAGMENTS_UNKNOWN, // the limits ended the search, or a fragment does not say its time
     FRAGMENTS_NONE,    // the file has none after all
     FRAGMENTS_INDEX,   // the index at the end of the file led to them
     FRAGMENTS_TAIL,    // found by reading back from the end
