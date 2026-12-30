@@ -99,6 +99,52 @@ including control characters.
 
 A warning in the report says if tags were changed or left out.
 
+## Codec headers
+
+Many codecs have a header that a decoder needs before the first packet, such as the
+parameter sets of H.264 and HEVC. FFmpeg calls it extradata. If you set
+`ProbeOptions.CodecHeaders`, `Probe.CodecHeaders` has it as raw bytes for each
+stream, in the order of `Facts.Streams`. It can help to find out what is wrong with
+a file when you do not have the file itself.
+
+| `Size` | `Data` | What it means |
+| --- | --- | --- |
+| 0 | `nil` | FFmpeg has no header for the stream. The file may still have one, see below |
+| more than 0 | `Size` bytes | The whole header |
+| more than 0 | `nil` | The header was left out, and `Size` is its real size |
+
+A header is left out if it has more than 256 KiB, or if it does not fit into what is
+left of 2 MiB for all streams of the file together. A smaller one of a later stream
+can still fit. A header is never cut. All of them count for `Limits.Output`, together
+with the facts, tags and warnings. If you ask for tags too, or have set a lower limit,
+a file with much of both can need a higher one.
+
+**Treat the bytes as untrusted, and as private.** mediabox does not look into them.
+They can hold text, such as a title or the notes of an encoder. For a stream of the
+kind `attachment`, they are the whole attached file, such as a font.
+
+The bytes are those that FFmpeg has after it read the header of the file, and before it
+read on to find more facts. **They are not always the bytes in the file.** For MP4 and
+Matroska they mostly are, such as the content of `avcC` or `hvcC`, or the CodecPrivate.
+These are the exceptions that you are most likely to see, and there are others:
+
+- A stream often has no header if its parameters are only in the packets. That is usual
+  for the video in MPEG-TS and FLV, and for files without a container. The same goes for
+  a stream that only shows up later in the file.
+- FFmpeg drops the header of VP9, both the CodecPrivate in Matroska and `vpcC` in MP4.
+  The stream then looks like one that has none in the file.
+- It only keeps a part of some headers. For FLAC in Matroska and MP4 that is the
+  STREAMINFO block without the `fLaC` in front of it. In Matroska it leaves out a
+  `BITMAPINFOHEADER` or `WAVEFORMATEX`, and what comes before the codec's own part for
+  RealVideo and RealAudio. If a track in MP4 has more than one sample description, only
+  the header of the first one is there.
+- It changes others. It unpacks a compressed CodecPrivate, turns `dOps` of Opus in MP4
+  into an `OpusHead`, adds the content of `lhvC` to that of `hvcC`, puts the head of a
+  box in front of ALAC in Matroska, and turns the palette of a DVD subtitle in MP4 into
+  text.
+- For some codecs it makes a header from other fields, such as for AAC, TTA and WavPack
+  in Matroska, for AVC-Intra, and for Opus in MPEG-TS.
+
 ## Warnings
 
 A `Report` has FFmpeg's warnings as the text in its source code, such as

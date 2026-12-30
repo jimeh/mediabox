@@ -28,6 +28,9 @@ const (
 	PacketSize = 48
 	// TimeBaseSize is the size of a RecordTimeBase.
 	TimeBaseSize = 12
+	// CodecHeaderHead is the size of what is in front of the bytes in a
+	// RecordCodecHeader: the number of the stream and the size of its whole header.
+	CodecHeaderHead = 8
 
 	// The largest numbers of streams, chapters and tags of a file, and the
 	// largest sizes of a tag in bytes.
@@ -36,6 +39,11 @@ const (
 	MaxTags     = 4096
 	MaxTagKey   = 128
 	MaxTagValue = 4096
+
+	// The largest header of a codec that is returned, and the largest size of all
+	// that are returned for a file.
+	MaxCodecHeader  = 256 << 10
+	MaxCodecHeaders = 2 << 20
 
 	// MaxDispositions is the largest number of dispositions of a stream. FFmpeg
 	// keeps them in the bits of a positive number.
@@ -65,7 +73,9 @@ const (
 // RecordKind says what a record describes.
 type RecordKind uint8
 
-// The first six are objects of JSON, and the last two have fixed sizes.
+// The first six are objects of JSON, and the others are binary. RecordTimeBase and
+// each packet in RecordPackets have fixed sizes. RecordCodecHeader has a head and
+// then a part of the header, or nothing if there is none or if it is left out.
 const (
 	RecordFile RecordKind = iota + 1
 	RecordStream
@@ -75,6 +85,7 @@ const (
 	RecordChapterTags
 	RecordTimeBase
 	RecordPackets
+	RecordCodecHeader
 )
 
 // Job is what the module shall do.
@@ -87,8 +98,11 @@ const (
 	JobPackets
 )
 
-// FlagTags asks a JobProbe for tags.
-const FlagTags = 1
+// These flags ask a JobProbe for more than the facts.
+const (
+	FlagTags = 1 << iota
+	FlagCodecHeaders
+)
 
 // ErrInvalid means that the other side broke the protocol.
 var ErrInvalid = errors.New("the frame is not valid")

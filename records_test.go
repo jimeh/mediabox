@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,17 +34,47 @@ type entry struct {
 
 func addAll(r *records, entries []entry) error {
 	for _, e := range entries {
-		if err := r.add(e.kind, []byte(e.data)); err != nil {
+		data := []byte(e.data)
+		if err := r.add(e.kind, data); err != nil {
 			return err
 		}
+		clear(data) // both runners use the memory again
 	}
 	return r.complete()
+}
+
+// headerPart is a record with a part of a codec header.
+func headerPart(stream, size uint32, data string) entry {
+	b := binary.LittleEndian.AppendUint32(nil, stream)
+	b = binary.LittleEndian.AppendUint32(b, size)
+	return entry{wire.RecordCodecHeader, string(b) + data}
+}
+
+// wholeHeader has the records of a codec header that is not left out.
+func wholeHeader(stream uint32, data string) []entry {
+	const most = wire.MaxRecord - wire.CodecHeaderHead
+	var entries []entry
+	for size := uint32(len(data)); len(data) > 0; {
+		part := data[:min(most, len(data))]
+		entries = append(entries, headerPart(stream, size, part))
+		data = data[len(part):]
+	}
+	return entries
+}
+
+// dataStreams has a file with so many streams.
+func dataStreams(count int) []entry {
+	entries := []entry{{wire.RecordFile, fmt.Sprintf(`{"format":"avi","streams":%d}`, count)}}
+	for i := range count {
+		entries = append(entries, entry{wire.RecordStream, fmt.Sprintf(`{"index":%d,"kind":"data"}`, i)})
+	}
+	return entries
 }
 
 func ptr[T any](v T) *T { return &v }
 
 func TestRecords(t *testing.T) {
-	r := newRecords(wire.JobProbe, true)
+	r := newRecords(wire.JobProbe, wire.FlagTags)
 	err := addAll(r, []entry{
 		{wire.RecordFile, `{"format":"matroska,webm","start_us":500000,"duration_us":60000000,"duration_from":"tail",
 			"bit_rate":8000,"read_to_end":true,"streams":3,"chapters":1}`},
@@ -110,7 +141,7 @@ func TestRecords(t *testing.T) {
 
 // A damaged file can state any number.
 func TestTimesThatNoDurationHolds(t *testing.T) {
-	r := newRecords(wire.JobProbe, false)
+	r := newRecords(wire.JobProbe, 0)
 	err := addAll(r, []entry{
 		{wire.RecordFile, `{"format":"avi","start_us":-9223372036854775807,"duration_us":-5,"streams":1,"chapters":0}`},
 		{wire.RecordStream, `{"index":0,"kind":"data","start_us":7,"duration_us":9223372036854775807}`},
@@ -192,19 +223,141 @@ func TestRecordsThatAreRefused(t *testing.T) {
 		{"a white of 1/0", errContent, []entry{one, video(`"mastering":{"white":[[1,1],[1,0]]}`)}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if err := addAll(newRecords(wire.JobProbe, true), test.entries); err != test.want {
+			if err := addAll(newRecords(wire.JobProbe, wire.FlagTags), test.entries); err != test.want {
 				t.Errorf("got %v, want %v", err, test.want)
 			}
 		})
 	}
 	t.Run("not 31 dispositions", func(t *testing.T) {
-		if err := addAll(newRecords(wire.JobProbe, true), []entry{one, dispositions(31)}); err != nil {
+		if err := addAll(newRecords(wire.JobProbe, wire.FlagTags), []entry{one, dispositions(31)}); err != nil {
 			t.Errorf("got %v", err)
 		}
 	})
 	t.Run("tags that nobody asked for", func(t *testing.T) {
-		if err := addAll(newRecords(wire.JobProbe, false), []entry{file(``), tags(`"tags":[]`)}); err != errKind {
+		if err := addAll(newRecords(wire.JobProbe, 0), []entry{file(``), tags(`"tags":[]`)}); err != errKind {
 			t.Errorf("got %v", err)
+		}
+	})
+}
+
+func TestCodecHeaders(t *testing.T) {
+	const most = wire.MaxCodecHeader
+	large := strings.Repeat("\x00\xffab", most/4)
+	binary := "\x01\x00\xff\n"
+	left := func(size int) CodecHeader { return CodecHeader{Size: size} }
+	whole := func(data string) CodecHeader { return CodecHeader{len(data), []byte(data)} }
+	var full []entry // leaves room for one large header
+	var fullWant []CodecHeader
+	for i := range uint32(wire.MaxCodecHeaders/most - 1) {
+		full = append(full, wholeHeader(i, large)...)
+		fullWant = append(fullWant, whole(large))
+	}
+
+	for _, test := range []struct {
+		name    string
+		entries []entry
+		want    []CodecHeader
+	}{
+		{"no streams", nil, []CodecHeader{}},
+		{"none", []entry{headerPart(0, 0, "")}, []CodecHeader{{}}},
+		{"one record", wholeHeader(0, binary), []CodecHeader{whole(binary)}},
+		{
+			"several records",
+			[]entry{headerPart(0, 4, binary[:1]), headerPart(0, 4, binary[1:3]), headerPart(0, 4, binary[3:]), headerPart(1, 0, "")},
+			[]CodecHeader{whole(binary), {}},
+		},
+		{"the largest", wholeHeader(0, large), []CodecHeader{whole(large)}},
+		{
+			"one byte too large, and then a small one",
+			append([]entry{headerPart(0, most+1, "")}, wholeHeader(1, binary)...),
+			[]CodecHeader{left(most + 1), whole(binary)},
+		},
+		{"the largest size", []entry{headerPart(0, 1<<31-1, "")}, []CodecHeader{left(1<<31 - 1)}},
+		{
+			"all that fit together",
+			slices.Concat(full, wholeHeader(7, binary), []entry{headerPart(8, most, "")},
+				wholeHeader(9, large[4:]), []entry{headerPart(10, 1, ""), headerPart(11, 0, "")}),
+			slices.Concat(fullWant, []CodecHeader{whole(binary), left(most), whole(large[4:]), left(1), {}}),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := newRecords(wire.JobProbe, wire.FlagCodecHeaders)
+			if err := addAll(r, append(test.entries, dataStreams(len(test.want))...)); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(r.codecHeaders, test.want) {
+				t.Errorf("got %s, want %s", sizes(r.codecHeaders), sizes(test.want))
+			}
+		})
+	}
+	t.Run("not asked for", func(t *testing.T) {
+		r := newRecords(wire.JobProbe, wire.FlagTags)
+		if err := addAll(r, dataStreams(1)); err != nil || r.codecHeaders != nil {
+			t.Errorf("got %v and %v", r.codecHeaders, err)
+		}
+	})
+}
+
+// sizes describes codec headers without their bytes, of which there can be many.
+func sizes(headers []CodecHeader) string {
+	var b strings.Builder
+	for _, h := range headers {
+		fmt.Fprintf(&b, "[%d of %d, nil %t] ", len(h.Data), h.Size, h.Data == nil)
+	}
+	return b.String()
+}
+
+func TestCodecHeadersThatAreRefused(t *testing.T) {
+	const most = wire.MaxCodecHeader
+	begun := headerPart(0, 4, "ab")
+	var full []entry
+	for i := range uint32(wire.MaxCodecHeaders / most) {
+		full = append(full, wholeHeader(i, strings.Repeat("x", most))...)
+	}
+	var many []entry
+	for i := range uint32(wire.MaxStreams + 1) {
+		many = append(many, headerPart(i, 0, ""))
+	}
+	for _, test := range []struct {
+		name    string
+		want    error
+		entries []entry
+	}{
+		{"no answer for a stream", errCount, dataStreams(1)},
+		{"an answer for one of two streams", errCount, append([]entry{headerPart(0, 0, "")}, dataStreams(2)...)},
+		{"an answer too many", errCount, append([]entry{headerPart(0, 0, "")}, dataStreams(0)...)},
+		{"a header that is not complete", errCount, append([]entry{begun}, dataStreams(1)...)},
+		{"only headers", errOrder, []entry{headerPart(0, 0, "")}},
+		{"a header after the file", errOrder, append(dataStreams(0), headerPart(0, 0, ""))},
+		{"not the first stream", errOrder, []entry{headerPart(1, 0, "")}},
+		{"the largest stream", errOrder, []entry{headerPart(1<<32-1, 0, "")}},
+		{"a stream twice", errOrder, []entry{headerPart(0, 0, ""), headerPart(0, 0, "")}},
+		{"more after a whole header", errOrder, []entry{headerPart(0, 1, "a"), headerPart(0, 1, "a")}},
+		{"stream 256", errOrder, many},
+		{"another stream inside of a header", errOrder, []entry{begun, headerPart(1, 4, "cd")}},
+		{"another size inside of a header", errOrder, []entry{begun, headerPart(0, 5, "cd")}},
+		{"no head", errContent, []entry{{wire.RecordCodecHeader, "\x00\x00\x00\x00\x00\x00\x00"}}},
+		{"a size of 2^31", errContent, []entry{headerPart(0, 1<<31, "")}},
+		{"a size of 2^32-1", errContent, []entry{headerPart(0, 1<<32-1, "a")}},
+		{"bytes and a size of 0", errContent, []entry{headerPart(0, 0, "a")}},
+		{"more bytes than the size", errContent, []entry{headerPart(0, 1, "ab")}},
+		{"more bytes than are missing", errContent, []entry{begun, headerPart(0, 4, "cde")}},
+		{"no bytes inside of a header", errContent, []entry{begun, headerPart(0, 4, "")}},
+		{"one that fits is left out", errContent, []entry{headerPart(0, most, "")}},
+		{"one that is too large", errContent, []entry{headerPart(0, most+1, "a")}},
+		{"one that does not fit any more", errContent, append(full, headerPart(8, 1, "a"))},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := addAll(newRecords(wire.JobProbe, wire.FlagCodecHeaders), test.entries); err != test.want {
+				t.Errorf("got %v, want %v", err, test.want)
+			}
+		})
+	}
+	t.Run("nobody asked", func(t *testing.T) {
+		for _, r := range []*records{newRecords(wire.JobProbe, wire.FlagTags), newRecords(wire.JobPackets, 0)} {
+			if err := addAll(r, []entry{headerPart(0, 0, "")}); err != errKind {
+				t.Errorf("job %d: got %v", r.job, err)
+			}
 		}
 	})
 }
@@ -229,7 +382,7 @@ func TestPacketsThatAreRefused(t *testing.T) {
 		{"an unknown flag", errContent, []entry{base, {wire.RecordPackets, string(packet(2, 8, 0))}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if err := addAll(newRecords(wire.JobPackets, false), test.entries); err != test.want {
+			if err := addAll(newRecords(wire.JobPackets, 0), test.entries); err != test.want {
 				t.Errorf("got %v, want %v", err, test.want)
 			}
 		})

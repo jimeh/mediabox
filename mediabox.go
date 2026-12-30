@@ -251,17 +251,28 @@ type ProbeOptions struct {
 	Limits Limits
 	// Tags asks for the text that people wrote into the file.
 	Tags bool
+	// CodecHeaders asks for the header of each stream's codec as raw bytes, up to
+	// 2 MiB in all. They count for Limits.Output. A Config.Program that was built
+	// before this option existed fails with ReasonProtocol.
+	CodecHeaders bool
 }
 
 // Probe reads the facts of a file. The error is an *Error, unless an argument is
 // wrong, and then the Probe is nil. The Report is always set.
 func (e *Engine) Probe(ctx context.Context, source Source, options ProbeOptions) (*Probe, Report, error) {
-	records := newRecords(wire.JobProbe, options.Tags)
+	var flags uint8
+	if options.Tags {
+		flags |= wire.FlagTags
+	}
+	if options.CodecHeaders {
+		flags |= wire.FlagCodecHeaders
+	}
+	records := newRecords(wire.JobProbe, flags)
 	report, err := e.do(ctx, source, options.Limits, records)
 	if err != nil {
 		return nil, report, err
 	}
-	return &Probe{Facts: records.facts, Tags: records.tags}, report, nil
+	return &Probe{Facts: records.facts, Tags: records.tags, CodecHeaders: records.codecHeaders}, report, nil
 }
 
 // PacketOptions are the options of Engine.Packets.
@@ -287,7 +298,7 @@ type PacketOptions struct {
 // computes, only packets since the last request can be missing, and if Output does,
 // at most 128.
 func (e *Engine) Packets(ctx context.Context, source Source, options PacketOptions) (*Packets, Report, error) {
-	records := newRecords(wire.JobPackets, false)
+	records := newRecords(wire.JobPackets, 0)
 	report, err := e.do(ctx, source, options.Limits, records)
 	switch report.Reason {
 	case ReasonTime, ReasonWork, ReasonMemory, ReasonBytes, ReasonRequests, ReasonOutput, ReasonInvalid:
@@ -315,11 +326,8 @@ func (e *Engine) do(ctx context.Context, source Source, limits Limits, records *
 		return report, err
 	}
 	start := wire.Start{
-		Version: wire.Version, Job: records.job, MaxPages: uint32(limits.Memory / wire.PageSize),
+		Version: wire.Version, Job: records.job, Flags: records.flags, MaxPages: uint32(limits.Memory / wire.PageSize),
 		Size: source.Size, Extension: source.extension(), ReadBytes: limits.ReadBytes, Requests: limits.Requests,
-	}
-	if records.tags != nil {
-		start.Flags = wire.FlagTags
 	}
 
 	r := newRun(ctx, source, limits, records, e.known)

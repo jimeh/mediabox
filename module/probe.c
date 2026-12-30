@@ -1,4 +1,4 @@
-// The facts about a file, and on request its tags.
+// The facts about a file, and on request its tags and the headers of its codecs.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -6,6 +6,7 @@
 #include <libavformat/internal.h>
 #include <libavutil/display.h>
 #include <libavutil/dovi_meta.h>
+#include <libavutil/intreadwrite.h>
 #include <libavutil/pixdesc.h>
 
 #include "mediabox.h"
@@ -378,7 +379,7 @@ enum {
     // A character of a tag can take six in JSON.
     TAG_SPACE = 6 * (TAG_KEY_MAX + TAG_VALUE_MAX) + 64,
     // All tags together, as JSON. The host's limit for all records is 8 MiB if the caller does not
-    // choose one, and the facts have to fit in, too.
+    // choose one, and the facts and the headers of the codecs have to fit in, too.
     TAGS_SPACE = 4 << 20,
 };
 
@@ -437,6 +438,55 @@ static int send_all_tags(const Probe *probe) {
     return err;
 }
 
+// --- codec headers ---
+
+enum { CODEC_HEADER_HEAD = 8 };
+
+// Sends the header of one stream. If it is larger than what is left, only its size is sent. The
+// padding that FFmpeg has behind it is not part of its size.
+static int send_codec_header(int index, const uint8_t *data, int size, int *left) {
+    if (!data || size < 1)
+        size = 0;
+    int rest = size <= MAX_CODEC_HEADER && size <= *left ? size : 0;
+    *left -= rest;
+    uint8_t *record = json_buffer();
+    AV_WL32(record, index);
+    AV_WL32(record + 4, size);
+    do {
+        int length = FFMIN(rest, RECORD_MAX - CODEC_HEADER_HEAD);
+        if (length)
+            memcpy(record + CODEC_HEADER_HEAD, data + (size - rest), length);
+        if (mediabox_record(RECORD_CODEC_HEADER, record, CODEC_HEADER_HEAD + length) < 0)
+            return AVERROR_EXIT;
+        rest -= length;
+    } while (rest > 0);
+    return 0;
+}
+
+// Sends the headers as the file has them, and gives how many streams there are. FFmpeg changes them
+// while it reads packets. They are not copied for later, because a picture that needs the last
+// memory could not be decoded then, and the facts would be others.
+static int send_codec_headers(const AVFormatContext *ic) {
+    int count = (int)FFMIN(ic->nb_streams, MAX_STREAMS);
+    int left = MAX_CODEC_HEADERS;
+    int err = 0;
+    for (int i = 0; i < count && err >= 0; i++) {
+        const AVCodecParameters *par = ic->streams[i]->codecpar;
+        err = send_codec_header(i, par->extradata, par->extradata_size, &left);
+    }
+    return err < 0 ? err : count;
+}
+
+// Says that there is no header for the streams that only showed up later, because the host wants an
+// answer for each.
+static int send_no_codec_headers(int from, int count) {
+    int left = 0;
+    int err = 0;
+    for (int i = from; i < count && err >= 0; i++)
+        err = send_codec_header(i, NULL, 0, &left);
+    return err;
+}
+
 // --- the job ---
 
 static void count_records(Probe *probe) {
@@ -461,12 +511,17 @@ static int read_facts(Probe *probe) {
     return err;
 }
 
-int probe_run(uint64_t extension, bool with_tags) {
+int probe_run(uint64_t extension, int flags) {
     static Probe probe;
     int err = input_open(&probe.ic, extension);
     if (err < 0)
         return err;
     read_header_times(&probe);
+    int answered = 0; // for how many streams the header was sent, or that there is none
+    if (flags & FLAG_CODEC_HEADERS)
+        answered = send_codec_headers(probe.ic);
+    if (answered < 0)
+        return answered;
     err = avformat_find_stream_info(probe.ic, NULL);
     if (err >= 0)
         err = read_facts(&probe);
@@ -477,12 +532,15 @@ int probe_run(uint64_t extension, bool with_tags) {
         log_warning("The file has too many streams, so some are left out");
     if (probe.chapter_count < (int)probe.ic->nb_chapters)
         log_warning("The file has too many chapters, so some are left out");
-    err = send_file(&probe);
+    if (flags & FLAG_CODEC_HEADERS)
+        err = send_no_codec_headers(answered, probe.stream_count);
+    if (err >= 0)
+        err = send_file(&probe);
     for (int i = 0; i < probe.stream_count && err >= 0; i++)
         err = send_stream(&probe, i);
     for (int i = 0; i < probe.chapter_count && err >= 0; i++)
         err = send_chapter(&probe, i);
-    if (err >= 0 && with_tags)
+    if (err >= 0 && flags & FLAG_TAGS)
         err = send_all_tags(&probe);
     return err;
 }

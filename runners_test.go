@@ -2,6 +2,7 @@ package mediabox
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -83,6 +84,64 @@ func TestRunnersAgree(t *testing.T) {
 			}
 			if !reflect.DeepEqual(probes[0], probes[1]) {
 				t.Errorf("the results differ:\n%+v\n%+v", probes[0], probes[1])
+			}
+		})
+	}
+}
+
+// Both runners return the same codec headers, and nothing of one that is not
+// complete. Its text is in nothing else that they return.
+func TestRunnersAgreeOnCodecHeaders(t *testing.T) {
+	native := newTestEngine(t, Config{Program: testbed.Program(t, "script")}, builtFiles{})
+	wazero := newTestEngine(t, Config{Backend: Wazero}, builtFiles{module: file(testbed.Guest)})
+
+	const secret = "Holiday 2019"
+	const data = "\x00\xff\xfe" + secret + "\x00"
+	add := func(s testbed.Script, entries ...entry) testbed.Script {
+		for _, e := range entries {
+			s = s.Record(e.kind, e.data)
+		}
+		return s
+	}
+	const size = uint32(len(data))
+	begun := add(nil, headerPart(0, size, data[:len(data)-1]))
+	whole := add(begun, headerPart(0, size, data[len(data)-1:]),
+		headerPart(1, wire.MaxCodecHeader+1, ""), headerPart(2, 0, ""))
+	want := []CodecHeader{{len(data), []byte(data)}, {Size: wire.MaxCodecHeader + 1}, {}}
+
+	for _, test := range []struct {
+		name   string
+		script testbed.Script
+		limits Limits
+		reason Reason
+	}{
+		{"a result", add(whole, dataStreams(3)...), Limits{}, ""},
+		{"an error", begun.Code(codeInvalidData), Limits{}, ReasonInvalid},
+		{"a trap", begun.Trap(), Limits{}, ReasonTrap},
+		{"no more output", whole, Limits{Output: 40}, ReasonOutput},
+		{"the end", begun, Limits{}, ReasonProtocol},
+		{"no answer", add(nil, dataStreams(1)...), Limits{}, ReasonProtocol},
+		{"text as another record", begun.Record(wire.RecordFile, secret), Limits{}, ReasonProtocol},
+		{"more than is missing", add(begun, headerPart(0, size, data)), Limits{}, ReasonProtocol},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, e := range []*Engine{native, wazero} {
+				probe, report, err := e.Probe(t.Context(), scriptSource(test.script),
+					ProbeOptions{Limits: test.limits, CodecHeaders: true})
+				wantReason(t, test.reason, report, err)
+				if (probe != nil) != (test.reason == "") {
+					t.Fatalf("%v: got the result %+v", e.Backend(), probe)
+				}
+				if probe != nil && !reflect.DeepEqual(probe.CodecHeaders, want) {
+					t.Errorf("%v: got %+v, want %+v", e.Backend(), probe.CodecHeaders, want)
+				}
+				said := fmt.Sprintf("%+v", report)
+				for ; err != nil; err = unwrap(err) {
+					said += fmt.Sprintf(" %v", err)
+				}
+				if strings.Contains(said, "Holiday") {
+					t.Errorf("%v: got %s", e.Backend(), said)
+				}
 			}
 		})
 	}

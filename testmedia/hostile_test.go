@@ -44,7 +44,7 @@ func TestHostileFiles(t *testing.T) {
 					}
 				}()
 				start := time.Now()
-				_, report, err := e.Probe(t.Context(), meet(m.open(t), hostileReads, healthyReads), mediabox.ProbeOptions{Limits: limits, Tags: true})
+				_, report, err := e.Probe(t.Context(), meet(m.open(t), hostileReads, healthyReads), mediabox.ProbeOptions{Limits: limits, Tags: true, CodecHeaders: true})
 				took := time.Since(start)
 				hostileReads.arrive() // if it did not read at all
 				stop()

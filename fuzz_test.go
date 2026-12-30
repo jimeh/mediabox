@@ -22,6 +22,11 @@ func FuzzProgram(f *testing.F) {
 		all = append(all, part...)
 		f.Add(all)
 	}
+	all = hello
+	for _, e := range append([]entry{headerPart(0, 3, "ab"), headerPart(0, 3, "c"), headerPart(1, 1<<20, "")}, dataStreams(2)...) {
+		all = append(all, frame(wire.KindRecord, append([]byte{byte(e.kind)}, e.data...))...)
+	}
+	f.Add(append(all, end...))
 	f.Fuzz(func(t *testing.T, output []byte) {
 		// It reads the first frame and the answers, and writes at the same time.
 		peer := func(in io.Reader, out io.Writer) int {
@@ -37,15 +42,38 @@ func FuzzProgram(f *testing.F) {
 		}
 		e := ready{runner: runner, backend: Native, pages: 1}.engine(nil)
 		limits := Limits{Requests: 3, ReadBytes: 20, Output: 1000}
-		probe, report, err := e.Probe(t.Context(), scriptSource(oneStream), ProbeOptions{Limits: limits, Tags: true})
+		probe, report, err := e.Probe(t.Context(), scriptSource(oneStream), ProbeOptions{Limits: limits, Tags: true, CodecHeaders: true})
 		var of *Error
 		if (probe == nil) != errors.As(err, &of) || of != nil && of.Reason != report.Reason {
 			t.Errorf("got %+v, %+v, %v", probe, report, err)
+		}
+		if probe != nil {
+			if len(probe.CodecHeaders) != len(probe.Facts.Streams) {
+				t.Errorf("%d codec headers for %d streams", len(probe.CodecHeaders), len(probe.Facts.Streams))
+			}
+			wantValid(t, probe.CodecHeaders)
 		}
 		if report.Requests > 3 || report.ReadBytes > 20 || report.OutputBytes > 1000 {
 			t.Errorf("the limits did not hold: %+v", report)
 		}
 	})
+}
+
+// wantValid fails the test unless each codec header is whole, or is left out because
+// of a limit.
+func wantValid(t testing.TB, headers []CodecHeader) {
+	t.Helper()
+	total := 0
+	for i, h := range headers {
+		want := h.Size
+		if h.Size > wire.MaxCodecHeader || h.Size > wire.MaxCodecHeaders-total {
+			want = 0
+		}
+		if h.Size < 0 || len(h.Data) != want || (h.Data == nil) != (want == 0) {
+			t.Errorf("codec header %d has %d bytes and the size %d, after %d bytes", i, len(h.Data), h.Size, total)
+		}
+		total += len(h.Data)
+	}
 }
 
 // FuzzRecords gives any record to a job that has begun.
@@ -56,8 +84,14 @@ func FuzzRecords(f *testing.F) {
 	f.Add(uint8(wire.RecordFileTags), []byte(`{"tags":[["a","b"]]}`))
 	f.Add(uint8(wire.RecordTimeBase), timeBase(1, 1, 25))
 	f.Add(uint8(wire.RecordPackets), packet(0, 1, 5))
+	for _, e := range []entry{
+		headerPart(1, 0, ""), headerPart(1, 1<<20, ""), headerPart(1, 2, "ab"), headerPart(1, 1<<18, "a"),
+		headerPart(0, 5, "cde"), headerPart(0, 5, "c"),
+	} {
+		f.Add(uint8(e.kind), []byte(e.data))
+	}
 	f.Fuzz(func(t *testing.T, kind uint8, data []byte) {
-		probe := newRecords(wire.JobProbe, true)
+		probe := newRecords(wire.JobProbe, wire.FlagTags)
 		if err := probe.add(wire.RecordFile, []byte(`{"format":"avi","streams":1,"chapters":1}`)); err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +103,18 @@ func FuzzRecords(f *testing.F) {
 				}
 			}
 		}
-		packets := newRecords(wire.JobPackets, false)
+		// The next header, and the rest of one.
+		for _, begun := range []entry{headerPart(0, 2, "ab"), headerPart(0, 5, "ab")} {
+			headers := newRecords(wire.JobProbe, wire.FlagCodecHeaders)
+			if err := headers.add(begun.kind, []byte(begun.data)); err != nil {
+				t.Fatal(err)
+			}
+			if headers.add(wire.RecordKind(kind), data) == nil &&
+				addAll(headers, dataStreams(len(headers.codecHeaders))) == nil {
+				wantValid(t, headers.codecHeaders)
+			}
+		}
+		packets := newRecords(wire.JobPackets, 0)
 		if err := packets.add(wire.RecordTimeBase, timeBase(0, 1, 25)); err != nil {
 			t.Fatal(err)
 		}

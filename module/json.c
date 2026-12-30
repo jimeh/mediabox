@@ -139,3 +139,7 @@ int json_send(enum RecordKind kind) {
         return AVERROR_BUG;
     return mediabox_record(kind, json.text, (int32_t)json.length) < 0 ? AVERROR_EXIT : 0;
 }
+
+uint8_t *json_buffer(void) {
+    return (uint8_t *)json.text;
+}

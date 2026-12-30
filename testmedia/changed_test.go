@@ -127,7 +127,7 @@ func (c *changes) try(number uint64) {
 		job = "packets"
 		_, report, _ = e.Packets(c.Context(), source, mediabox.PacketOptions{Limits: limits})
 	} else {
-		_, report, _ = e.Probe(c.Context(), source, mediabox.ProbeOptions{Limits: limits, Tags: true})
+		_, report, _ = e.Probe(c.Context(), source, mediabox.ProbeOptions{Limits: limits, Tags: true, CodecHeaders: true})
 	}
 	took := time.Since(start)
 
