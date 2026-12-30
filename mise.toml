@@ -82,6 +82,11 @@ run = "go test {{ vars.race }} -shuffle=on ./..."
 description = "Use the built files from another module. Needs those of all platforms"
 run = "bash scripts/test-consumer.sh"
 
+# Needs GNU tools and gpg.
+[tasks."test:scripts"]
+description = "Test the script that updates FFmpeg and zlib, with a faked GitHub. Linux"
+run = "bash scripts/update-sources_test.sh"
+
 # Both run in containers without a network, see scripts/test-media.sh.
 [tasks."test:media"]
 description = "Test with generated media files, and with changed ones for $MEDIABOX_CHANGE_TIME. Docker"
@@ -111,6 +116,7 @@ run = "bash build/sums.sh --check"
 description = "Run everything that CI runs on Linux"
 run = [
   { task = "check" },
+  { task = "test:scripts" },
   "bash build/build.sh",
   { task = "lint:c" },
   { task = "check:sums" },

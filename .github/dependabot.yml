@@ -1,0 +1,29 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: "/"
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      go-dependencies:
+        patterns: ["*"]
+    commit-message:
+      # release-please reads the titles.
+      prefix: "chore(deps)"
+
+  - package-ecosystem: github-actions
+    directories:
+      - "/"
+      # "/" only has the workflows.
+      - "/.github/actions/*"
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci(deps)"

@@ -48,6 +48,7 @@ program that is made from that module, or in wazero.
 | `test`           | Runs the Go tests, and skips those of files that are not built         |
 | `test:built`     | Runs the Go tests, and fails if the built files are missing            |
 | `test:consumer`  | Uses the built files from another module, as a project does            |
+| `test:scripts`   | Tests the update of FFmpeg and zlib, with a faked GitHub. Linux        |
 | `test:media`     | Tests with generated media files, and with changed ones. Docker        |
 | `test:public`    | Tests with files that others published. Docker, downloads 45 files     |
 | `fuzz`           | Runs each fuzz test for 30 seconds                                     |
@@ -75,6 +76,9 @@ program that is made from that module, or in wazero.
 - release-please makes the versions of the package, from the titles of the commits. Its
   workflow stops while the built files of `main` are not released. Merging its pull
   request makes a release, so never do that yourself.
+- The workflow "Update sources" makes pull requests for FFmpeg and zlib with
+  `scripts/update-sources.sh`. If a file names one of these versions, that script has to
+  change it too. `docs/build.md` has the rules.
 - `test` needs a C compiler for the race detector.
 - An input that `fuzz` finds is written to `testdata/fuzz`. Commit it with the fix.
 

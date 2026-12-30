@@ -113,7 +113,7 @@ var peers = map[string]Peer{
 		return look(out)
 	},
 	"other-module": func(in io.Reader, out io.Writer) int {
-		return Greet(in, out, wire.Hello{Version: wire.Version, InitialPages: 1, FFmpeg: "9.1"})
+		return Greet(in, out, wire.Hello{Version: wire.Version, InitialPages: 1, FFmpeg: FFmpeg})
 	},
 }
 
@@ -234,6 +234,9 @@ func next(in io.Reader, kind wire.Kind) ([]byte, error) {
 	return payload, err
 }
 
+// FFmpeg is the version that Serve names. No module has it.
+const FFmpeg = "1.2.3"
+
 // guestPages is the memory that Guest starts with.
 const guestPages = 8
 
@@ -254,7 +257,7 @@ func Serve(in io.Reader, out io.Writer) int {
 		return 4
 	}
 	hello := wire.Hello{
-		Version: wire.Version, InitialPages: guestPages, Module: sha256.Sum256(Guest), FFmpeg: "9.1",
+		Version: wire.Version, InitialPages: guestPages, Module: sha256.Sum256(Guest), FFmpeg: FFmpeg,
 	}
 	if wire.WriteFrame(out, wire.KindHello, hello.Encode()) != nil {
 		return 3

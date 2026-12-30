@@ -81,6 +81,7 @@ jobs:
       # without stopping at the first failure, so that one run shows them all.
       - run: mise run --output interleave --continue-on-error check
       - run: mise run test
+      - run: mise run test:scripts
 
   # Builds the module and the programs from their source, compares them with the
   # checksums in the repository, and tests them with media files. The files are
