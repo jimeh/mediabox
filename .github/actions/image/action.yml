@@ -14,7 +14,7 @@ runs:
   using: composite
   steps:
     - id: cache
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/images/${{ inputs.name }}.tar.zst
         key: image-${{ inputs.name }}-${{ inputs.key }}
@@ -32,3 +32,9 @@ runs:
           mkdir -p "${file%/*}"
           docker save "$NAME" | zstd -T0 -3 -o "$file"
         fi
+    # At once, because the action that does both only stores it if the job succeeds.
+    - if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/images/${{ inputs.name }}.tar.zst
+        key: image-${{ inputs.name }}-${{ inputs.key }}
