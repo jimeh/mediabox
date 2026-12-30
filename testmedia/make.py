@@ -1,0 +1,582 @@
+#!/usr/bin/env python3
+"""make.py <folder for the files> <folder with the downloads> [name or group...]: makes the test files. Start it with make.sh."""
+
+import os
+import random
+import struct
+import subprocess
+import sys
+import zlib
+
+from containers import *
+
+OUT, DOWNLOADS = sys.argv[1], sys.argv[2]
+RATE = "24000/1001"
+GROUPS = {"files": {}, "long": {}, "hostile": {}}
+RECIPES = GROUPS["files"]
+
+
+def recipe(f):
+    RECIPES[f.__name__.replace("_", "-")] = f
+    return f
+
+
+def group(name):
+    def add(f):
+        GROUPS[name][f.__name__.replace("_", "-")] = f
+        return f
+
+    return add
+
+
+def run(*a, **k):
+    return subprocess.run([str(x) for x in a], check=True, capture_output=True, **k).stdout
+
+
+def ff(*a):
+    run("ffmpeg", "-v", "error", "-nostdin", "-y", "-fflags", "+bitexact", *a[:-1], "-flags", "+bitexact", "-fflags", "+bitexact", a[-1])
+    return a[-1]
+
+
+def probe(path, entries, *more):
+    """What ffprobe says, as a list with the values of each line."""
+    return [l.split(",") for l in run("ffprobe", "-v", "error", "-show_entries", entries, "-of", "csv=p=0", *more, path).decode().split()]
+
+
+def out(name):
+    return os.path.join(OUT, name)
+
+
+def tmp(name):
+    return os.path.join("/tmp", name)
+
+
+# --- What the files are made of ---
+
+
+def picture(seconds, size="640x360", rate=RATE):
+    """No two pictures are the same."""
+    return ["-f", "lavfi", "-t", seconds, "-i", f"testsrc2=s={size}:r={rate}"]
+
+
+def sound(seconds, channels=2, rate=48000, lowest=110):
+    """A deep tone that rises slowly, in each channel another one, so that no two packets are the same. The
+    fourth one stays below 120 Hz, because that is all that this channel can have."""
+    layout = {1: "mono", 2: "stereo", 6: "5.1"}[channels]
+    tones = "|".join(f"0.3*sin(2*PI*({50 if c == 3 else lowest + 40 * c}+{0.5 if c == 3 else 3}*t)*t)" for c in range(channels))
+    return ["-f", "lavfi", "-t", seconds, "-i", f"aevalsrc='{tones}':s={rate}:c={layout}"]
+
+
+X264 = ["-c:v", "libx264", "-preset", "veryfast", "-g", 48, "-bf", 2, "-threads", 2]
+
+
+def x265(params, keyint=48):
+    return ["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-x265-params", f"log-level=none:pools=2:frame-threads=1:keyint={keyint}:{params}"]
+
+
+# --- Faults ---
+
+
+@recipe
+def truehd_packet_without_time():
+    ff(*picture(20), *sound(20, 6), *X264, "-c:a", "truehd", "-strict", -2, tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    units = m.of(2)
+    for second in range(1, 20):  # two units in one block: only the first one gets the time
+        i = next(i for i, b in enumerate(units) if b.time >= second * 1000 + 500 and not b.key)
+        units[i].frames[0] += units[i + 1].frames[0]
+        m.blocks.remove(units[i + 1])
+    m.write(out("truehd-packet-without-time.mkv"))
+    times = probe(out("truehd-packet-without-time.mkv"), "packet=pts_time", "-select_streams", "a", "-fflags", "+genpts")
+    assert sum(t[0] == "N/A" for t in times) == 19, times[:50]
+
+
+@recipe
+def hevc_sets_only_in_pictures():
+    ff(*picture(20), *sound(20), *x265("repeat-headers=1:bframes=3"), "-c:a", "aac", tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    v = m.track(1)
+    v[:] = replaced(v, CODEC_PRIVATE, private(v)[:22] + b"\0")
+    m.write(out("hevc-sets-only-in-pictures.mkv"))
+
+
+@recipe
+def h264_444_old_x264():
+    run("ffmpeg", "-v", "error", "-y", *picture(20), "-pix_fmt", "yuv444p", "-strict", -1, tmp("t.y4m"))
+    run("x264-148", "--quiet", "--preset", "veryfast", "--keyint", 48, "--output-csp", "i444", "-o", tmp("t.mkv"), tmp("t.y4m"))
+    assert b"x264 - core 148" in open(tmp("t.mkv"), "rb").read()
+    ff("-i", tmp("t.mkv"), *sound(20), "-c:v", "copy", "-c:a", "aac", out("h264-444-old-x264.mkv"))
+
+
+@recipe
+def hevc_reordered_pictures():
+    ff(*picture(30), *x265("bframes=8:b-adapt=0:b-pyramid=1:open-gop=1:rc-lookahead=40", 240), out("hevc-reordered-pictures.mkv"))
+
+
+@recipe
+def hlg_only_in_pictures():
+    ff(*picture(4), *x265("repeat-headers=1:colorprim=bt2020:transfer=bt2020-10:colormatrix=bt2020nc:atc-sei=18"), out("hlg-only-in-pictures.mkv"))
+
+
+def escaped(unit):
+    """Two zeros and a small byte would look like the start of a unit, so a 3 goes between them."""
+    done = bytearray()
+    for b in unit:
+        if b < 4 and done[-2:] == b"\0\0":
+            done.append(3)
+        done.append(b)
+    return bytes(done)
+
+
+HDR10 = "repeat-headers=1:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400"
+
+
+@recipe
+def hdr10_details_only_in_pictures():
+    ff(*picture(4), *x265(HDR10), tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    m.tracks = without(m.tracks, MASTERING, MAX_CLL, MAX_FALL)
+    # HDR10+: a target of 400 cd/m2 for one window, whose brightest and average colours follow, and no curve.
+    fields = [(1, 2), (400, 27), (0, 1), (50000, 17), (50000, 17), (50000, 17), (9000, 17), (0, 4), (100, 10), (0, 1), (0, 1), (0, 1)]
+    bits = "".join(f"{v:0{n}b}" for v, n in fields)
+    body = b"\xb5\0\x3c\0\1\4\1" + int(bits.ljust(-(-len(bits) // 8) * 8, "0"), 2).to_bytes(-(-len(bits) // 8), "big")
+    message = escaped(b"\x4e\1\4" + bytes([len(body)]) + body + b"\x80")
+    for b in m.blocks:
+        b.frames = [len(message).to_bytes(4, "big") + message + b.frames[0]]
+    m.write(out("hdr10-details-only-in-pictures.mkv"))
+
+
+@recipe
+def frame_rate_not_stated():
+    ff(*picture(20), *sound(20), *x265("bframes=3"), "-c:a", "aac", tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    m.tracks = without(m.tracks, DEFAULT_DURATION)
+    m.write(out("frame-rate-not-stated.mkv"))
+
+
+@recipe
+def pictures_not_evenly_spaced():
+    drop = r"select=not(eq(mod(n\,7)\,3))*not(between(mod(n\,40)\,18\,23))*not(eq(mod(n\,11)\,5))"
+    x = ["-c:v", "libx264", "-preset", "veryfast", "-bf", 3, "-b_strategy", 0, "-x264-params", "b-pyramid=normal", "-g", 60, "-threads", 2]
+    ff(*picture(40, rate=25), *sound(40), "-vf", drop, "-fps_mode", "vfr", *x, "-c:a", "aac", out("pictures-not-evenly-spaced.mkv"))
+
+
+@recipe
+def large_segment():
+    big = ["-c:v", "libx264", "-preset", "ultrafast", "-bf", 2, "-g", 360, "-threads", 2, "-b:v", "125M", "-maxrate", "125M", "-bufsize", "125M", "-x264-params", "nal-hrd=cbr"]
+    ff(*picture(15), *sound(15), *big, "-c:a", "aac", out("large-segment.mkv"))
+
+
+def moved(name, seconds):
+    """Stores the sound so much later than its picture. The times stay right."""
+    ff(*picture(30), *sound(30), *X264, "-c:a", "ac3", tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    pictures, latest = m.of(1), 0
+    for b in pictures:  # they stay in their order, which is not that of their times
+        b.place = latest = max(latest, b.time)
+    for b in m.of(2):
+        b.place = b.time + seconds * 1000
+    m.blocks.sort(key=lambda b: b.place)
+    m.write(out(name))
+
+
+@recipe
+def sound_stored_early():
+    moved("sound-stored-early.mkv", -0.9)
+
+
+@recipe
+def sound_stored_late():
+    moved("sound-stored-late.mkv", 0.9)
+
+
+@recipe
+def sound_stored_very_late():
+    moved("sound-stored-very-late.mkv", 5)
+
+
+@recipe
+def sound_goes_on():
+    ff(*picture(12), *sound(60), *X264, "-c:a", "ac3", out("sound-goes-on.mkv"))
+
+
+@recipe
+def small_gap_in_sound():
+    ff(*picture(20), *sound(20), *X264, "-c:a", "ac3", tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    for b in m.of(2):
+        b.time += 15 if b.time > 10500 else 0
+    m.write(out("small-gap-in-sound.mkv"))
+
+
+@recipe
+def dts_several_packets_in_a_block():
+    ff(*picture(20), *sound(20, 6), *X264, "-c:a", "dca", "-strict", -2, tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    units = m.of(2)
+    for i in range(0, len(units) - 7, 8):
+        for u in units[i + 1 : i + 8]:
+            units[i].frames += u.frames
+            m.blocks.remove(u)
+    m.write(out("dts-several-packets-in-a-block.mkv"))
+
+
+def dts_frames(d):
+    """Each frame of a DTS-HD stream, as its lossy core and the rest, which makes it lossless."""
+    o = d.index(b"\x7f\xfe\x80\x01")
+    while d[o : o + 4] == b"\x7f\xfe\x80\x01":
+        core = (int.from_bytes(d[o + 4 : o + 8], "big") >> 4 & 0x3FFF) + 1
+        rest = o + (core + 3 & ~3)
+        assert d[rest : rest + 4] == b"\x64\x58\x20\x25", "a frame without a second part"
+        bits = int.from_bytes(d[rest + 4 : rest + 12], "big")
+        header, size = (12, 20) if bits >> 53 & 1 else (8, 16)
+        end = rest + (bits >> (64 - 11 - header - size) & (1 << size) - 1) + 1
+        yield d[o:rest], d[rest:end]
+        o = end
+
+
+@recipe
+def dtshd_changes_its_form():
+    # No free encoder makes DTS-HD. But the second part of a frame only stores what the decoder adds to the core. That of
+    # silence adds nothing, so with a core of our own it makes a lossless stream with our sound.
+    ff("-i", os.path.join(DOWNLOADS, "sample_dts_hd_ma.mp4"), "-c", "copy", "-f", "dts", tmp("s.dts"))
+    silence = [rest for _, rest in dts_frames(open(tmp("s.dts"), "rb").read())]
+    ff(*picture(20), *sound(20, 6), *X264, "-c:a", "dca", "-b:a", 1509000, "-strict", -2, tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    for i, b in enumerate(m.of(2)):  # the first 0.5 s of every 2 s have only the lossy core
+        core = b.frames[0] + bytes(-len(b.frames[0]) % 4)
+        b.frames = [core if i * 512 % 96000 < 24000 else core + silence[i % len(silence)]]
+    m.write(out("dtshd-changes-its-form.mkv"))
+    forms = probe(out("dtshd-changes-its-form.mkv"), "frame=sample_fmt,channels", "-select_streams", "a")
+    assert {tuple(f[:2]) for f in forms} == {("fltp", "6"), ("s32p", "8")}, forms[:9]
+
+
+@recipe
+def flac_times_off():
+    ff(*picture(40), *sound(40), *X264, "-c:a", "flac", tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    for i, b in enumerate(m.of(2)):  # up to 1 ms early for 7 seconds, and then up to 1 ms late for 7 seconds
+        exact = i * 4096 / 48
+        b.time = int(exact - 0.9) + 1 if exact // 7000 % 2 else int(exact + 0.9)
+    m.write(out("flac-times-off.mkv"))
+
+
+@recipe
+def sound_in_bursts():
+    bursts = "aevalsrc='0.5*sgn(sin(2*PI*440*t))*lt(mod(t,0.043),0.02)|0.35*sgn(sin(2*PI*440*t+1))*lt(mod(t,0.043),0.02)':s=48000:c=stereo"
+    ff(*picture(20), "-f", "lavfi", "-t", 20, "-i", bursts, *X264, "-c:a", "flac", out("sound-in-bursts.mkv"))
+
+
+@recipe
+def sound_with_breaks():
+    tone = "'" + "|".join(f"0.9*sin(2*PI*997*mod(n,3584)/48000+{p})" for p in (0.7, 2)) + "'"  # it starts again every 75 ms
+    ff(*picture(20), "-f", "lavfi", "-t", 20, "-i", f"aevalsrc={tone}:s=48000:c=stereo", *X264, "-c:a", "flac", out("sound-with-breaks.mkv"))
+
+
+@recipe
+def zlib_tracks():
+    open(tmp("s.srt"), "w").write("".join(f"{i + 1}\n00:00:{i:02},000 --> 00:00:{i:02},900\nLine {i}\n\n" for i in range(20)))
+    ff(*picture(20), *sound(20), "-i", tmp("s.srt"), *X264, "-c:a", "ac3", "-c:s", "subrip", tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    for n in (2, 3):
+        m.track(n).append((0x6D80, [(0x6240, [(0x5031, b"\0"), (0x5032, b"\1"), (0x5033, b"\0"), (0x5034, [(0x4254, b"\0")])])]))
+        for b in m.of(n):
+            b.frames = [zlib.compress(f) for f in b.frames]
+    m.write(out("zlib-tracks.mkv"))
+
+
+@recipe
+def chapter_listed_late():
+    ff(*picture(20), *X264, tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    atom = lambda i, s: (0xB6, [(0x73C4, bytes([i])), (0x91, (s * 10**9).to_bytes(8, "big")), (0x80, [(0x85, b"At %d s" % s), (0x437C, b"eng")])])
+    m.chapters = [(0x45B9, [atom(1, 0), atom(2, 10), atom(3, 5), atom(4, 15)])]
+    m.write(out("chapter-listed-late.mkv"))
+
+
+# --- Discs and broadcasts ---
+
+VIDEO_PID, SOUND_PID = 0x1011, 0x1100  # of the muxer's Blu-ray mode
+
+
+@recipe
+def m2ts_equal_decoding_times():
+    ff(*picture(30), *sound(30), *X264, "-c:a", "ac3", "-f", "mpegts", "-mpegts_m2ts_mode", 1, tmp("t.m2ts"))
+    t = TransportStream(tmp("t.m2ts"))
+    before = None
+    for i, (p, pts, dts) in enumerate(t.starts(VIDEO_PID)):
+        if i and i % 144 == 0:  # every third key frame, as where two clips of a disc were joined
+            t.set_times(p, pts, before)
+        before = dts
+    t.write(out("m2ts-equal-decoding-times.m2ts"))
+
+
+@recipe
+def m2ts_sound_starts_late():
+    big = ["-c:v", "libx264", "-preset", "ultrafast", "-g", 48, "-threads", 2, "-b:v", "8M", "-maxrate", "8M", "-bufsize", "8M", "-x264-params", "nal-hrd=cbr"]
+    late = ["-map", "0", "-map", "1", "-map", "2", "-c:a:0", "ac3", "-c:a:1", "dca", "-strict", -2]
+    ff(*picture(20), *sound(20), "-itsoffset", 10, *sound(10, 6), *late, *big, "-f", "mpegts", "-mpegts_m2ts_mode", 1, out("m2ts-sound-starts-late.m2ts"))
+
+
+@recipe
+def ts_two_programmes():
+    maps = ["-map", 0, "-map", 1, "-map", 2, "-map", 3, "-program", "title=One:program_num=1:st=0:st=1", "-program", "title=Two:program_num=2:st=2:st=3"]
+    ff(*picture(20), *sound(20), *picture(20, "480x270", 25), *sound(20, lowest=300), *maps, *X264, "-c:a", "mp2", "-f", "mpegts", tmp("t.ts"))
+    t = TransportStream(tmp("t.ts"))
+    hour = 3600 * 90000
+    for pid in (0x102, 0x103):  # the second one has a clock of its own
+        for p, pts, dts in list(t.starts(pid)):
+            t.set_times(p, pts + hour, dts + hour)
+        t.move_clock(pid, hour)
+    t.write(out("ts-two-programmes.ts"))
+
+
+@recipe
+def ts_encrypted():
+    ff(*picture(20), *sound(20), *X264, "-c:a", "mp2", "-f", "mpegts", tmp("t.ts"))
+    t = TransportStream(tmp("t.ts"))
+    noise = random.Random(1)
+    for p in t.packets:
+        o = t.payload(p)
+        if t.pid(p) in (0x100, 0x101) and o < 188:
+            p[3] |= 0x80
+            p[o:] = noise.randbytes(188 - o)
+    t.write(out("ts-encrypted.ts"))
+
+
+def dvd(seconds, name, start=0):
+    video = ["-c:v", "mpeg2video", "-b:v", "3M", "-g", 15, "-bf", 2, "-output_ts_offset", start]
+    ff(*picture(seconds, "720x480", "30000/1001"), *sound(seconds), *video, "-c:a", "ac3", "-f", "vob", tmp(name))
+    return open(tmp(name), "rb").read()
+
+
+@recipe
+def vob_clock_restarts():
+    open(out("vob-clock-restarts.vob"), "wb").write(dvd(8, "a.vob") + dvd(16, "b.vob"))
+
+
+@recipe
+def vob_few_times():
+    d = bytearray(dvd(30, "a.vob"))
+    o, n = 0, 0
+    while (o := d.find(b"\0\0\1\xe0", o + 1)) > 0:  # as on a DVD, only key frames have times
+        size, end = d[o + 8], o + 6 + int.from_bytes(d[o + 4 : o + 6], "big")
+        if d[o + 7] & 0xC0 and b"\0\0\1\xb3" not in d[o:end]:
+            d[o + 7] &= 0x3F
+            d[o + 9 : o + 9 + size] = b"\xff" * size
+            n += 1
+    assert n > 700
+    open(out("vob-few-times.vob"), "wb").write(d)
+    times = [t[0] for t in probe(out("vob-few-times.vob"), "packet=pts_time", "-select_streams", "a", "-fflags", "+genpts")]
+    assert any(a == b for a, b in zip(times, times[1:])), "no two packets of sound have the same time"
+
+
+@recipe
+def vob_clock_jumps():
+    open(out("vob-clock-jumps.vob"), "wb").write(dvd(14, "a.vob") + dvd(16, "b.vob", 100))
+
+
+# --- Old files ---
+
+
+@recipe
+def mp4_hidden_start():
+    ff(*picture(30), *sound(30), *X264, "-c:a", "aac", tmp("t.mp4"))
+    ff("-ss", 3.5, "-i", tmp("t.mp4"), "-c", "copy", out("mp4-hidden-start.mp4"))
+
+
+@recipe
+def mp4_sound_stored_far_away():
+    ff(*picture(30), *sound(30), *X264, "-c:a", "ac3", "-chunk_duration", 2000000000, out("mp4-sound-stored-far-away.mp4"))
+    places = {s: [(int(at), float(t)) for t, at, *_ in probe(out("mp4-sound-stored-far-away.mp4"), "packet=pts_time,pos", "-select_streams", s)] for s in "va"}
+    away = max(abs(t - max(u for p, u in places["v"] if p < at)) for at, t in places["a"] if at > places["v"][0][0])
+    assert away > 1.5, f"the sound is at most {away} s from the picture that is stored next to it"
+
+
+OLD_VIDEO = ["-c:v", "mpeg4", "-vtag", "XVID", "-q:v", 4, "-g", 48, "-bf", 2]
+
+
+def noted(name, notes, *more):
+    """Notes of the encoder in every key frame. Decoders choose their corrections for faulty encoders by them."""
+    ff(*picture(30), *sound(30), *OLD_VIDEO, *more, "-c:a", "ac3", tmp(name))
+    a = Avi(tmp(name))
+    pictures = [c for c, key in zip(a.chunks, a.keys) if c[0] == b"00dc"]
+    for c in pictures:
+        at = c[1].index(PICTURE)
+        if at:  # the headers come before it
+            c[1] = c[1][:at] + b"".join(b"\0\0\1\xb2" + n for n in notes) + c[1][at:]
+    return a, pictures
+
+
+PICTURE = b"\0\0\1\xb6"
+
+
+@recipe
+def avi_xvid():
+    noted("t.avi", [b"XviD0046"])[0].write(out("avi-xvid.avi"))
+
+
+@recipe
+def avi_xvid_packed():
+    a, pictures = noted("t.avi", [b"DivX503b1393p", b"XviD0046"], "-bf", 1)
+    kind = lambda d: d[d.index(PICTURE) + 4] >> 6  # 0, 1 and 2 are I, P and B
+    empty = PICTURE + (0b01_0_1 << 20 | 1 << 4).to_bytes(3, "big")
+    for one, two in zip(pictures, pictures[1:]):
+        if kind(two[1]) == 2 and kind(one[1]) != 2:  # both pictures in one chunk, and then an empty one
+            one[1], two[1] = one[1] + two[1], empty
+    a.write(out("avi-xvid-packed.avi"))
+
+
+OGM_VIDEO = b"\1video\0\0\0XVID" + struct.pack("<IqqIIHxxII", 56, 417083, 1, 1, 1 << 16, 16, 640, 360)
+OGM_AC3 = b"\1audio\0\0\0" + b"2000" + struct.pack("<IqqIIHxxHHI", 52, 10**7, 48000, 1, 1 << 16, 16, 2, 1, 24000)
+OGM_COMMENT = b"\3vorbis" + struct.pack("<II", 0, 0) + b"\1"
+
+
+def ogm(name, heads, sound):
+    """Pages with one or several pictures. The number of a page is that of its last picture. They are counted from 0 in
+    the order of the file, which is that of decoding. The header has the number 0 too."""
+    a, pictures = noted("v.avi", [b"XviD0046"])
+    og = Ogg()
+    og.page(1, 0, [OGM_VIDEO], 2)
+    og.out += heads
+    og.page(1, 0, [OGM_COMMENT])
+    pages, i = [], 0
+    while i < len(pictures):  # 7 pictures on the first page, then two on each for 2 seconds, and one on each for 2 seconds
+        n = 7 if not i else 1 if i // 48 % 2 else 2
+        packets = [(b"\x08" if PICTURE in c[1][4:] else b"\0") + c[1] for c in pictures[i : i + n]]
+        pages.append((i / 23.976, og.page_of(1, i + len(packets) - 1, packets)))
+        i += n
+    open(out(name), "wb").write(og.out + b"".join(p for _, p in sorted(pages + sound)))
+
+
+@recipe
+def ogm_ac3():
+    ff(*sound(30), "-c:a", "ac3", tmp("a.mka"))
+    og = Ogg()
+    og.page(2, 0, [OGM_AC3], 2)
+    og.page(2, 0, [OGM_COMMENT])
+    units = [u.frames[0] for u in Matroska(tmp("a.mka")).of(1)]
+    packets, pages, end = [], [], 0
+    while units:  # packets of 2, 1 and 1 frames in turn, each with its length in samples
+        n = min(len(units), 1 if len(packets) % 3 else 2)
+        packets.append((n * 1536, b"\x88" + struct.pack("<H", n * 1536) + b"".join(units[:n])))
+        del units[:n]
+    for i in range(0, len(packets), 4):  # the number of a page says where its last packet ends
+        start, end = end, end + sum(n for n, _ in packets[i : i + 4])
+        pages.append((start / 48000, og.page_of(2, end, [p for _, p in packets[i : i + 4]])))
+    ogm("ogm-ac3.ogm", og.out, pages)
+
+
+@recipe
+def ogm_vorbis():
+    clicks = "aevalsrc='0.2*sin(2*PI*(110+3*t)*t)+0.7*sin(2*PI*3000*t)*lt(mod(t,0.37),0.002)|0.2*sin(2*PI*(170+3*t)*t)':s=48000:c=stereo"
+    ff("-f", "lavfi", "-t", 30, "-i", clicks, "-c:a", "libvorbis", "-serial_offset", 5, tmp("a.ogg"))
+    pages = [b"OggS" + p for p in open(tmp("a.ogg"), "rb").read().split(b"OggS")[1:]]
+    at = [struct.unpack("<q", p[6:14])[0] / 48000 for p in pages]
+    n = next(i for i, t in enumerate(at) if t > 0)
+    ogm("ogm-vorbis.ogm", b"".join(pages[:n]), [(b, p) for b, p in zip([0] + at[n:], pages[n:])])
+
+
+# --- Damaged tags ---
+
+
+@recipe
+def tags_damaged():
+    ff(*picture(4), *X264, tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    simple = lambda name, value: (0x67C8, [(0x45A3, name), (0x4487, value)])
+    pairs = [(b"TITLE", b"caf\xe9 \xff\xfe"), (b"COMMENT", b"long " * 200_000), (b"N" * 1000, b"a name of 1,000 bytes"), (b"EMPTY", b"")]
+    pairs += [(b"TAG%d" % i, b"%d" % i) for i in range(5000)]
+    m.tags = [(0x7373, [(0x63C0, []), *(simple(*p) for p in pairs)])]
+    m.write(out("tags-damaged.mkv"))
+
+
+# --- Long files ---
+
+
+@group("long")
+def sound_goes_on_long():
+    ff(*picture(12), *sound(480), *X264, "-c:a", "ac3", "-b:a", "640k", out("sound-goes-on-long.mkv"))
+
+
+FRAGMENTS = "empty_moov+default_base_moof"
+
+
+def two_hours(name, flags):
+    small = ["-c:v", "libx264", "-preset", "veryfast", "-g", 120, "-bf", 2, "-b:v", "80k", "-threads", 2, "-c:a", "aac", "-b:a", "32k"]
+    ff(*picture(60, "320x180"), *sound(60, 1), *small, tmp("t.mkv"))
+    ff("-stream_loop", 119, "-i", tmp("t.mkv"), "-c", "copy", "-movflags", f"frag_keyframe+{FRAGMENTS}{flags}", out(name))
+
+
+@group("long")
+def fragments():
+    two_hours("fragments.mp4", "+skip_trailer")
+
+
+@group("long")
+def fragments_with_index():
+    two_hours("fragments-with-index.mp4", "")
+
+
+def fragmented(*more, seconds=60, sound_seconds=60, flags="+skip_trailer"):
+    """A file of one minute with fragments of 2 seconds."""
+    ff(*more, *picture(seconds, "320x180"), *sound(sound_seconds), *X264, "-c:a", "aac", "-frag_duration", 2000000, "-movflags", FRAGMENTS + flags, tmp("t.mp4"))
+    return bytearray(open(tmp("t.mp4"), "rb").read())
+
+
+def store(name, d):
+    with open(out(name), "wb") as f:
+        f.write(d)
+
+
+@group("long")
+def fragments_sound_goes_on():
+    store("fragments-sound-goes-on.mp4", fragmented(seconds=20, sound_seconds=120))
+
+
+@group("long")
+def fragments_start_late():
+    store("fragments-start-late.mp4", fragmented("-itsoffset", 7, flags="+delay_moov+skip_trailer"))
+
+
+@group("long")
+def fragments_false_start():
+    d = fragmented()
+    _, _, a, b = [x for x in boxes(d) if x[0] == b"mdat"][-1]
+    middle = (a + b) // 2
+    d[middle : middle + 16] = struct.pack(">I4sI4s", 256, b"moof", 16, b"mfhd")  # a box that is none
+    d[b - 40 : b - 32] = struct.pack(">I4s", 40, b"moof")  # one that ends where the data ends
+    store("fragments-false-start.mp4", d)
+
+
+@group("long")
+def fragments_cut_off():
+    d = fragmented()
+    _, _, a, b = [x for x in boxes(d) if x[0] == b"mdat"][-1]
+    store("fragments-cut-off.mp4", d[: (a + b) // 2])
+
+
+@group("long")
+def fragments_index_stops_early():
+    d = fragmented(flags="")
+    _, start, a, b = next(x for x in boxes(d) if x[0] == b"mfra")
+    index = b""
+    for k, _, p, q in boxes(d, a, b):
+        if k == b"tfra":
+            count = int.from_bytes(d[p + 12 : p + 16], "big")
+            size, keep = (q - p - 16) // count, count // 2
+            index += box(k, d[p : p + 12], struct.pack(">I", keep), d[p + 16 : p + 16 + keep * size])
+    index = box(b"mfra", index, box(b"mfro", struct.pack(">II", 0, len(index) + 24)))
+    store("fragments-index-stops-early.mp4", d[:start] + index)
+
+
+import hostile  # noqa: E402 its recipes need the helpers above
+
+hostile.add(group("hostile"), ff, picture, tmp, out)
+
+if __name__ == "__main__":
+    everything = {n: f for g in GROUPS.values() for n, f in g.items()}
+    for wanted in sys.argv[3:] or ["files"]:
+        for name, make in GROUPS.get(wanted, {}).items() or [(wanted, everything[wanted])]:
+            make()
+            print(name, flush=True)

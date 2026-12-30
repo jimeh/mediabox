@@ -1,0 +1,2 @@
+# SHA-256, name, address. Needed to make some of the files. Apache License 2.0, from the tests of AndroidX Media.
+7968430b42c910cdb36b97c9893fa6fd90a23a4202088dac4dddd3c0c3f53efd sample_dts_hd_ma.mp4 https://raw.githubusercontent.com/androidx/media/c2ad13e8f34b72c4b4bf63bfa0af811e0f129e14/libraries/test_data/src/test/assets/media/mp4/sample_dts_hd_ma.mp4

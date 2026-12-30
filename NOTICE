@@ -1,0 +1,26 @@
+mediabox runs a program that is built from the works of others. This file lists
+them. The full texts are in the folder LICENSES.
+
+The built module (mediabox.wasm) and the programs made from it contain:
+
+- FFmpeg 9.1, https://ffmpeg.org/, GNU Lesser General Public License, version
+  2.1 or later (LGPL-2.1.txt). It is built without its GPL, version 3 and
+  nonfree parts, and its source is not changed.
+- zlib 1.4, https://zlib.net/, zlib license (zlib.txt).
+- wasi-libc, https://github.com/WebAssembly/wasi-libc, under the licenses in
+  wasi-libc.txt, with parts of musl (musl.txt) and cloudlibc (cloudlibc.txt).
+- The runtime library of LLVM's compiler, https://llvm.org/, Apache License 2.0
+  with LLVM exceptions (Apache-2.0-LLVM-exception.txt).
+
+The programs also contain:
+
+- The runtime of wasm2c from WABT, https://github.com/WebAssembly/wabt, Apache
+  License 2.0 (Apache-2.0.txt).
+- The runtime library of Zig, https://ziglang.org/, MIT license (zig.txt).
+- On Linux, musl, https://musl.libc.org/, MIT license (musl.txt).
+- On Windows, parts of mingw-w64, https://www.mingw-w64.org/ (mingw-w64.txt).
+
+Every commit that contains built files also contains the source archives of
+FFmpeg and zlib that they were built from, in the folder "sources", and all
+scripts that build them, in the folder "build". docs/build.md says how to build
+them again, also with a changed FFmpeg, and how to use the result.
