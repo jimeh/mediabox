@@ -1,6 +1,7 @@
 # Everything that the build needs. FFmpeg and zlib are the only sources of other projects that end
 # up in the results, besides the runtime of wabt and the C libraries of wasi-sdk and zig.
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make xz-utils \

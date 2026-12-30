@@ -44,8 +44,9 @@ them in containers without a network.
 - `faults.txt` lists the recorded facts that are wrong, with the right ones.
 - `differences.txt` lists where mediabox says something else than `ffprobe`, and
   why.
-- `small.txt` names the files that are small enough for macOS and Windows. The
-  tests also run with a folder that has only these, given in `MEDIABOX_MEDIA`.
+- `small.txt` names the files that are small enough for the other platforms, where
+  CI has no Docker. The tests also run with a folder that has only these, given in
+  `MEDIABOX_MEDIA`.
 
 To add a recipe, write its function and run `scripts/test-media.sh -update`, which
 writes its file in `facts/`. Check those facts by hand before you commit them.

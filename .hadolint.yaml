@@ -1,0 +1,7 @@
+ignored:
+  # Debian removes old versions from its archive, so a pinned one cannot be
+  # installed for long. The base image is pinned by its digest.
+  - DL3008
+  # A download is unpacked, built and removed in one instruction, so that it does
+  # not stay in a layer. WORKDIR would need several.
+  - DL3003

@@ -38,7 +38,9 @@ jobs:
           install_args: go
           cache: false
       # For the platforms without Docker.
-      - run: testmedia/make.sh .build/media/small $(sed -n 's/^\([^#].*\)\..*/\1/p' testmedia/small.txt)
+      - shell: bash # which stops if sed fails
+        run: |
+          sed -n 's/^\([^#].*\)\..*/\1/p' testmedia/small.txt | xargs testmedia/make.sh .build/media/small
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built

@@ -1,32 +1,43 @@
 [settings]
 lockfile = true
-lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64"]
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64", "windows-arm64"]
 minimum_release_age = "7d"
 
 [tools]
 go = "1.27"
 golangci-lint = "2.16"
-actionlint = "1.7"
+arbitre = "3"
+pinact = "5"
 zizmor = "1.33"
 shellcheck = "0.12"
 shfmt = "3.15"
 ruff = "0.17"
+hadolint = "2"
+lefthook = "2"
+
+[vars]
+# Go has no race detector for Windows on arm64.
+race = '{% if os() == "windows" and arch() == "arm64" %}{% else %}-race{% endif %}'
 
 [tasks.setup]
-description = "Install the pinned tools"
-run = "mise install"
+description = "Install the pinned tools and the pre-commit hook"
+run = ["mise install", "lefthook install"]
 
 [tasks.format]
-description = "Format all Go files and shell scripts"
-run = ["golangci-lint fmt", "bash scripts/shell-files.sh shfmt -i 2 -ci -w"]
+description = "Format all Go files, shell scripts and Python files"
+run = ["golangci-lint fmt", "bash scripts/files.sh '*.sh' shfmt -i 2 -ci -w", "ruff format"]
 
 [tasks."format:check"]
 description = "Check the formatting without changing files"
-run = ["golangci-lint fmt --diff", "bash scripts/shell-files.sh shfmt -i 2 -ci -d"]
+run = [
+  "golangci-lint fmt --diff",
+  "bash scripts/files.sh '*.sh' shfmt -i 2 -ci -d",
+  "ruff format --diff",
+]
 
 [tasks.lint]
 description = "Run every linter. Only lint:c needs Docker"
-depends = ["lint:go", "lint:shell", "lint:workflows", "lint:c"]
+depends = ["lint:go", "lint:shell", "lint:python", "lint:docker", "lint:workflows", "lint:c"]
 
 [tasks."lint:go"]
 description = "Lint the Go code for all six platforms"
@@ -34,17 +45,19 @@ run = "bash scripts/lint-go.sh"
 
 [tasks."lint:shell"]
 description = "Lint the shell scripts"
-run = "bash scripts/shell-files.sh shellcheck -x"
+run = "bash scripts/files.sh '*.sh' shellcheck -x"
+
+[tasks."lint:python"]
+description = "Lint the Python files"
+run = "ruff check"
+
+[tasks."lint:docker"]
+description = "Lint the Dockerfiles"
+run = "bash scripts/files.sh '*Dockerfile' hadolint"
 
 [tasks."lint:workflows"]
 description = "Check the GitHub Actions workflows"
-# actionlint would also run these two if the machine happens to have them.
-run = '''
-if [ -d .github/workflows ]; then
-  actionlint -shellcheck= -pyflakes=
-  zizmor --offline .github
-fi
-'''
+run = ["arbitre", "zizmor --offline .github", "pinact run --check"]
 
 [tasks."lint:c"]
 description = "Lint the C code, in the toolchain image. Needs a build before"
@@ -52,18 +65,18 @@ run = "bash build/lint.sh"
 
 [tasks.check]
 description = "Run every check that needs neither Docker nor the built files"
-depends = ["lint:go", "lint:shell", "lint:workflows", "format:check"]
+depends = ["lint:go", "lint:shell", "lint:python", "lint:docker", "lint:workflows", "format:check"]
 
 # The race detector needs a C compiler.
 [tasks.test]
 description = "Run the Go tests with the race detector. Tests of files that are not built are skipped"
 env = { CGO_ENABLED = "1" }
-run = "go test -race -shuffle=on ./..."
+run = "go test {{ vars.race }} -shuffle=on ./..."
 
 [tasks."test:built"]
 description = "Run the Go tests, and fail if the built files are missing"
 env = { CGO_ENABLED = "1", MEDIABOX_REQUIRE_BUILT = "1" }
-run = "go test -race -shuffle=on ./..."
+run = "go test {{ vars.race }} -shuffle=on ./..."
 
 [tasks."test:consumer"]
 description = "Use the built files from another module. Needs those of all platforms"

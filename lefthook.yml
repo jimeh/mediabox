@@ -1,0 +1,42 @@
+# The checks that are fast enough for every commit, for the files that are in it.
+# Lefthook hides changes that are not staged while they run. "mise run check" does
+# more, such as linting the Go code for the other platforms.
+
+# Uses the tools of mise.toml, whatever the environment of git has. All worktrees
+# share the hooks, so a branch from before this file has to work too.
+lefthook: test ! -e lefthook.yml || mise exec -- lefthook
+# Only "mise run setup" changes the hooks.
+no_auto_install: true
+output: [summary, failure]
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: format go
+      glob: "*.go"
+      run: golangci-lint fmt --diff {staged_files}
+    - name: lint go
+      glob: ["*.go", go.mod, go.sum, .golangci.yml]
+      env:
+        CGO_ENABLED: "0"
+      # The whole module for this platform, because a change can break another
+      # package. It waits if golangci-lint already runs somewhere else.
+      run: golangci-lint run --allow-serial-runners
+    - name: format shell
+      glob: "*.sh"
+      run: shfmt -i 2 -ci -d {staged_files}
+    - name: lint shell
+      glob: "*.sh"
+      run: shellcheck -x {staged_files}
+    - name: format python
+      glob: "*.py"
+      run: ruff format --diff {staged_files}
+    - name: lint python
+      glob: "*.py"
+      run: ruff check {staged_files}
+    - name: lint docker
+      glob: "*Dockerfile"
+      run: hadolint {staged_files}
+    - name: lint workflows
+      glob: ".github/**/*.{yml,yaml}"
+      run: mise run lint:workflows
