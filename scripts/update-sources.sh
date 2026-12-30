@@ -227,17 +227,18 @@ refused() {
 #
 # Also sets pull to the number of the pull request, and title to the title it should have.
 plan() {
-  local answer author old_title merged=
+  local answer author auto_merge old_title merged=
   answer=$(gh api "repos/$repository/pulls?state=open&head=${repository%/*}:$branch" \
-    --jq '.[] | "\(.number) \(.user.login) \(.title)"')
+    --jq '.[] | "\(.number) \(.user.login) \(.auto_merge != null) \(.title)"')
   if [[ $answer == *$'\n'* ]]; then
     fail "The branch $branch has several pull requests. Close all but one."
   fi
-  read -r pull author old_title <<<"$answer"
+  read -r pull author auto_merge old_title <<<"$answer"
   title=$(make_title)
 
+  # Auto-merge stays on after a push, and would merge versions that nobody has looked at.
   local bots=true
-  if [[ $pull && $author != "$bot" ]] || { [[ $head ]] && ! made_by_bot "$head"; }; then bots=false; fi
+  if [[ $pull && ($author != "$bot" || $auto_merge == true) ]] || { [[ $head ]] && ! made_by_bot "$head"; }; then bots=false; fi
   if [[ $head ]]; then
     # Nothing if there is a conflict. A branch that is only behind main can stay as it is.
     if merged=$(git merge-tree --write-tree "$main" "$head"); then
@@ -396,9 +397,10 @@ propose() {
   case $action in
     none) return ;;
     close)
-      gh api --silent --method POST "repos/$repository/issues/$pull/comments" -f body="main already has these versions, or they are not published any more."
+      # First, because this fails if somebody has just pushed. It also closes the pull request.
+      push ''
       gh api --silent --method PATCH "repos/$repository/pulls/$pull" -f state=closed
-      if [[ $head ]]; then push ''; fi
+      gh api --silent --method POST "repos/$repository/issues/$pull/comments" -f body="main already has these versions, or they are not published any more."
       return
       ;;
     build)

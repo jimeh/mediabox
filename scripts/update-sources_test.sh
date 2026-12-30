@@ -53,7 +53,8 @@ case ${0##*/} in
     done
     target=${target#repos/}
     if [[ $method != GET ]]; then echo "$method $target" >>"$HUB/log"; fi
-    if [[ -f $HUB/fail && $method == "$(<"$HUB/fail")" ]]; then
+    # shellcheck disable=SC2053 # It is a pattern.
+    if [[ -f $HUB/fail && "$method $target" == $(<"$HUB/fail") ]]; then
       echo "gh: HTTP 502" >&2
       exit 1
     fi
@@ -223,7 +224,7 @@ propose() {
     # Other checksums for each version.
     sums=$(sed -E "s/^.{64}/$(sha256sum <<<"$ffmpeg $zlib" | cut -c 1-64)/" internal/embedded/SHA256SUMS)
   fi
-  BOT='jimehbot[bot]' FFMPEG=$ffmpeg ZLIB=$zlib SUMS=${SUMS-$sums} scripts/update-sources.sh propose 2>"$work/err"
+  BOT=${BOT-'jimehbot[bot]'} FFMPEG=$ffmpeg ZLIB=$zlib SUMS=${SUMS-$sums} scripts/update-sources.sh propose 2>"$work/err"
 }
 
 run() {
@@ -317,9 +318,14 @@ test_an_interrupted_run_is_continued() {
 # A failure on GitHub is an error.
 test_a_failure_on_github_is_an_error() {
   release ffmpeg 9.1.1 4
-  echo GET >"$HUB/fail"
-  must_fail run
-  echo POST >"$HUB/fail"
+  for call in "GET *state=open*" "GET *state=closed*" "GET */issues/1"; do
+    jq '.state = "closed" | .number = 1' "$HUB/pulls/0" >"$HUB/pulls/1"
+    echo "$call" >"$HUB/fail"
+    must_fail find_updates
+    expect_error "HTTP 502"
+  done
+  rm "$HUB/pulls/1"
+  echo "POST *" >"$HUB/fail"
   must_fail run
   expect branch "$(head_of update-sources)" ""
 }
@@ -345,6 +351,26 @@ test_the_work_of_a_person_stays() {
   must_fail run
   expect_error "A person changed update-sources"
   expect branch "$(head_of update-sources)" "$before"
+}
+
+# A pull request that a person opened, or lets GitHub merge, is not changed.
+test_a_person_takes_care_of_the_pull_request() {
+  local change
+  release ffmpeg 9.1.1 4
+  must run
+  cp "$HUB/pulls/1" "$work/pull"
+  for change in '.user.login = "jimeh"' '.auto_merge = {}'; do
+    jq "$change" "$work/pull" >"$HUB/pulls/1"
+    must run
+    quiet
+  done
+  release ffmpeg 9.1.2 4
+  for change in '.user.login = "jimeh"' '.auto_merge = {}'; do
+    jq "$change" "$work/pull" >"$HUB/pulls/1"
+    must_fail run
+    expect_error "A person changed update-sources"
+    quiet
+  done
 }
 
 # A person pushes while the files are built.
@@ -405,6 +431,22 @@ test_a_pull_request_without_a_use_is_closed() {
   must run
   expect state "$(pull 1 .state)" closed
   expect branch "$(head_of update-sources)" ""
+  # It was not a person who closed it, so the version can come back.
+  release ffmpeg 9.1.1 4
+  must run
+  expect state "$(pull 2 .state)" open
+}
+
+# The same, but it has the work of a person.
+test_a_pull_request_of_a_person_without_a_use_stays() {
+  release ffmpeg 9.1.1 4
+  must run
+  person update-sources mediabox.go "// facts"
+  before=$(head_of update-sources)
+  sed -i /9.1.1/d "$WEB/ffmpeg.org/releases/index.html"
+  must run
+  expect state "$(pull 1 .state)" open
+  expect branch "$(head_of update-sources)" "$before"
 }
 
 # A conflict with main is built again, and a change elsewhere is not.
@@ -508,6 +550,8 @@ test_wrong_input_of_the_job_with_the_key() {
   SUMS="$old_sum  /etc/passwd" must_fail propose
   expect_error "There are no new checksums"
   SUMS='' must_fail propose
+  BOT='other[bot]' must_fail propose
+  expect_error "The app is"
   quiet
 }
 

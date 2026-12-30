@@ -211,9 +211,11 @@ test files, but it cannot know whether another file gives other facts now. If so
 `factsVersion` in a commit on the branch `update-sources`.
 
 - **The workflow replaces its own commit** when a newer version is ready or `main` has a
-  conflict with it. It never replaces the branch once somebody else has a commit there. If
-  a newer version is ready then, its runs fail until you merge the pull request, or
-  close it and delete the branch.
+  conflict with it, and then also the title and the text. It changes nothing once somebody
+  else has a commit on the branch, or has turned on auto-merge. If a newer version is
+  ready then, its runs fail until you merge the pull request, or close it and delete the
+  branch.
+- **Keep the title.** The workflow puts it back, because it goes into the changelog.
 - **A pull request that you close** only comes back for other versions, or if you
   start the workflow by hand. To have the files built again too, delete the branch
   first.
