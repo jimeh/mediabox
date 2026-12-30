@@ -202,10 +202,13 @@ jobs:
       - run: mise run --skip-tools test:built
 
   # The only check that the ruleset of main requires. It always runs, because
-  # GitHub counts a skipped job as passed. A draft gets another name: its result
-  # stays with the commit, and must not count when the pull request is ready.
+  # GitHub counts a skipped job as passed. A result stays with its commit, also when
+  # a draft becomes ready or a pull request for another branch is changed to main.
+  # Those test less, so only a ready pull request for main gets the name "required".
   required:
-    name: ${{ github.event.pull_request.draft && 'required (draft)' || 'required' }}
+    name: >-
+      ${{ github.event_name == 'pull_request' && github.base_ref == 'main' &&
+      !github.event.pull_request.draft && 'required' || 'summary' }}
     needs: [go, module, platforms]
     if: always()
     runs-on: ubuntu-latest

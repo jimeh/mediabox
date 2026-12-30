@@ -85,9 +85,8 @@ that go over them.
   reason, the pipe closes and the program ends, even in the middle of its work.
 - It starts with an empty environment, no arguments and no open files except its
   pipes. On Linux and macOS it then gives up the ability to open files. On Windows
-  two variables are set anyway: `SYSTEMROOT`, and `PROCESSOR_ARCHITECTURE` on arm64.
-  They say where Windows is installed and what processor it runs on, and nothing of
-  the caller's environment.
+  it still gets `SYSTEMROOT`, which Go copies from the caller's environment, and on
+  arm64 `PROCESSOR_ARCHITECTURE`, which Windows sets.
 - On Linux it runs from memory that nobody can change. Elsewhere, and where that
   is not allowed, it is unpacked into `Config.ProgramDir` or a private temporary
   folder, and its checksum is compared when an engine starts. Somebody who can
