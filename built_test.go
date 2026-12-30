@@ -38,6 +38,7 @@ func element(id string, content ...[]byte) []byte {
 
 const (
 	kindOfVideo    = 1
+	kindOfSound    = 2
 	kindOfSubtitle = 17
 )
 
@@ -113,13 +114,18 @@ func testCodecHeaders(t *testing.T, e *Engine) {
 		return b
 	}
 	text := []byte("[Script Info]\x00\xff\xfe\r\n")
+	// Blocks of 4096 samples, 44.1 kHz, two channels and 16 bits.
+	streamInfo := append([]byte("\x10\x00\x10\x00\x00\x00\x00\x00\x00\x00\x0a\xc4\x42\xf0"), make([]byte, 20)...)
 	tracks := []matroskaTrack{
 		{kindOfVideo, "V_MPEG4/ISO/AVC", nil}, // has it only in its packet
 		{kindOfSubtitle, "S_TEXT/ASS", text},
 		{kindOfSubtitle, "S_TEXT/UTF8", nil},
 		{kindOfSubtitle, "S_TEXT/ASS", private(most + 1)},
+		// FFmpeg drops the one of VP9, and all of FLAC but the STREAMINFO.
+		{kindOfVideo, "V_VP9", []byte("\x01\x01\x00\x02\x01\x0a\x03\x01\x08")},
+		{kindOfSound, "A_FLAC", slices.Concat([]byte("fLaC\x80\x00\x00\x22"), streamInfo)},
 	}
-	want := []CodecHeader{{}, {len(text), text}, {}, {Size: most + 1}}
+	want := []CodecHeader{{}, {len(text), text}, {}, {Size: most + 1}, {}, {len(streamInfo), streamInfo}}
 	keep := func(size int) {
 		data := private(size)
 		tracks = append(tracks, matroskaTrack{kindOfSubtitle, "S_TEXT/ASS", data})
@@ -133,7 +139,7 @@ func testCodecHeaders(t *testing.T, e *Engine) {
 		keep(most)
 	}
 	leaveOut(most)
-	keep(most - len(text)) // and now nothing is left
+	keep(most - len(text) - len(streamInfo)) // and now nothing is left
 	leaveOut(1)
 
 	data := matroska(tracks, h264Picture())

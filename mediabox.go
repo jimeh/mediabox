@@ -252,7 +252,8 @@ type ProbeOptions struct {
 	// Tags asks for the text that people wrote into the file.
 	Tags bool
 	// CodecHeaders asks for the header of each stream's codec as raw bytes, up to
-	// 2 MiB in all. They count for Limits.Output.
+	// 2 MiB in all. They count for Limits.Output. A Config.Program that was built
+	// before this option existed fails with ReasonProtocol.
 	CodecHeaders bool
 }
 

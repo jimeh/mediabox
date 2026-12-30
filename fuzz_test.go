@@ -59,19 +59,20 @@ func FuzzProgram(f *testing.F) {
 	})
 }
 
-// wantValid fails the test unless each codec header is whole or left out, and all
-// are within the limits.
+// wantValid fails the test unless each codec header is whole, or is left out because
+// of a limit.
 func wantValid(t testing.TB, headers []CodecHeader) {
 	t.Helper()
 	total := 0
 	for i, h := range headers {
-		if h.Size < 0 || h.Data != nil && (len(h.Data) != h.Size || h.Size == 0 || h.Size > wire.MaxCodecHeader) {
-			t.Errorf("codec header %d has %d bytes and the size %d", i, len(h.Data), h.Size)
+		want := h.Size
+		if h.Size > wire.MaxCodecHeader || h.Size > wire.MaxCodecHeaders-total {
+			want = 0
+		}
+		if h.Size < 0 || len(h.Data) != want || (h.Data == nil) != (want == 0) {
+			t.Errorf("codec header %d has %d bytes and the size %d, after %d bytes", i, len(h.Data), h.Size, total)
 		}
 		total += len(h.Data)
-	}
-	if total > wire.MaxCodecHeaders {
-		t.Errorf("the codec headers have %d bytes", total)
 	}
 }
 

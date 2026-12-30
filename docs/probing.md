@@ -109,7 +109,7 @@ a file when you do not have the file itself.
 
 | `Size` | `Data` | What it means |
 | --- | --- | --- |
-| 0 | `nil` | FFmpeg had no header for the stream |
+| 0 | `nil` | FFmpeg has no header for the stream. The file may still have one, see below |
 | more than 0 | `Size` bytes | The whole header |
 | more than 0 | `nil` | The header was left out, and `Size` is its real size |
 
@@ -124,17 +124,24 @@ They can hold text, such as a title or the notes of an encoder. For a stream of 
 kind `attachment`, they are the whole attached file, such as a font.
 
 The bytes are those that FFmpeg has after it read the header of the file, and before it
-read on to find more facts:
+read on to find more facts. **They are not always the bytes in the file.** For MP4 and
+Matroska they mostly are, such as the content of `avcC` or `hvcC`, or the CodecPrivate.
+These are the exceptions that you are most likely to see, and there are others:
 
 - A stream often has no header if its parameters are only in the packets. That is usual
   for the video in MPEG-TS and FLV, and for files without a container. The same goes for
   a stream that only shows up later in the file.
-- For most streams in MP4 and Matroska, they are the bytes in the file, such as the
-  content of `avcC` or `hvcC`, or the CodecPrivate.
-- In some cases FFmpeg changes them. It unpacks a compressed CodecPrivate, leaves out a
-  `BITMAPINFOHEADER` or `WAVEFORMATEX` in front of the codec's own part, puts the head
-  of a box in front of ALAC in Matroska, and turns the palette of a DVD subtitle in MP4
-  into text.
+- FFmpeg drops the header of VP9, both the CodecPrivate in Matroska and `vpcC` in MP4.
+  The stream then looks like one that has none in the file.
+- It only keeps a part of some headers. For FLAC in Matroska and MP4 that is the
+  STREAMINFO block without the `fLaC` in front of it. In Matroska it leaves out a
+  `BITMAPINFOHEADER` or `WAVEFORMATEX`, and what comes before the codec's own part for
+  RealVideo and RealAudio. If a track in MP4 has more than one sample description, only
+  the header of the first one is there.
+- It changes others. It unpacks a compressed CodecPrivate, turns `dOps` of Opus in MP4
+  into an `OpusHead`, adds the content of `lhvC` to that of `hvcC`, puts the head of a
+  box in front of ALAC in Matroska, and turns the palette of a DVD subtitle in MP4 into
+  text.
 - For some codecs it makes a header from other fields, such as for AAC, TTA and WavPack
   in Matroska, for AVC-Intra, and for Opus in MPEG-TS.
 

@@ -236,9 +236,10 @@ type Tag struct{ Key, Value string }
 // CodecHeader is what a decoder needs to know before the first packet of a stream,
 // such as the content of the avcC box in MP4 or the CodecPrivate in Matroska. It is
 // what FFmpeg calls extradata, at the moment when it has read the header of the
-// file. docs/probing.md says where that is not what the file has.
+// file. That is not always what the file has, and docs/probing.md has examples.
 //
-// There is no header if Size is 0. If Size is not 0 but Data is nil, the header was
+// If Size is 0, FFmpeg has no header. The file may still have one, such as for VP9,
+// where FFmpeg drops it. If Size is not 0 but Data is nil, the header was
 // left out, because it has more than 256 KiB or did not fit into the 2 MiB for all
 // streams together.
 //
