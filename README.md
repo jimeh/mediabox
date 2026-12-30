@@ -161,3 +161,4 @@ The built files contain FFmpeg, which is used under the LGPL 2.1 or later and
 without its GPL parts. If you distribute a program that contains them, see
 [what the licenses ask for](docs/build.md#licenses). [NOTICE](NOTICE) lists
 everything in the built files.
+
