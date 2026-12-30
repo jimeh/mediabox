@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jimeh/mediabox/internal/embedded"
@@ -34,14 +35,28 @@ var built = map[string]string{
 // server notes the path of every request.
 type server struct {
 	*httptest.Server
+	// mu guards requests, because the client asks again after a connection broke,
+	// while the first handler can still run.
+	mu       sync.Mutex
 	requests []string
+}
+
+// asked returns the paths since the last call.
+func (s *server) asked() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	requests := s.requests
+	s.requests = nil
+	return requests
 }
 
 // newServer starts it. Without a handler, every request fails the test.
 func newServer(t *testing.T, handler http.HandlerFunc) *server {
 	s := &server{}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
 		s.requests = append(s.requests, r.URL.Path)
+		s.mu.Unlock()
 		if handler == nil {
 			t.Errorf("the server was asked for %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -160,8 +175,8 @@ func TestDownload(t *testing.T) {
 		"/" + tag + "/mediabox.wasm.gz", "/storage/mediabox.wasm.gz",
 		"/" + tag + "/mediabox_linux_amd64.gz", "/storage/mediabox_linux_amd64.gz",
 	}
-	if !slices.Equal(s.requests, want) {
-		t.Errorf("the requests are %q", s.requests)
+	if got := s.asked(); !slices.Equal(got, want) {
+		t.Errorf("the requests are %q", got)
 	}
 }
 
@@ -229,12 +244,13 @@ func TestIncompleteRelease(t *testing.T) {
 	}
 	wantNames(t, content(t, c.folder), embedded.ModulePath, linux)
 
-	complete, s.requests = true, nil
+	complete = true
+	s.asked()
 	if code, out := call(t, c, "-platforms", "linux/amd64,darwin/arm64"); code != 0 {
 		t.Fatalf("it ended with %d: %s", code, out)
 	}
-	if want := []string{"/" + tag + "/" + missing}; !slices.Equal(s.requests, want) {
-		t.Errorf("the requests are %q", s.requests)
+	if got, want := s.asked(), []string{"/" + tag + "/" + missing}; !slices.Equal(got, want) {
+		t.Errorf("the requests are %q", got)
 	}
 }
 
@@ -253,12 +269,12 @@ func TestRunAgain(t *testing.T) {
 		"files_linux_amd64.go", "files_windows_amd64.go", "files_other.go")
 
 	put(t, c.folder, linux, "damaged")
-	s.requests = nil
+	s.asked()
 	if again := run("linux/amd64,windows/amd64", "(1 downloaded)"); !maps.Equal(again, first) {
 		t.Errorf("the files are now %q", again)
 	}
-	if want := []string{"/" + tag + "/mediabox_linux_amd64.gz"}; !slices.Equal(s.requests, want) {
-		t.Errorf("the requests are %q", s.requests)
+	if got, want := s.asked(), []string{"/" + tag + "/mediabox_linux_amd64.gz"}; !slices.Equal(got, want) {
+		t.Errorf("the requests are %q", got)
 	}
 
 	// Everything is there, so nothing asks the server any more.
@@ -365,8 +381,8 @@ func TestNoPlainFile(t *testing.T) {
 			if code != 1 || !strings.Contains(out, test.name+" is not") || !strings.Contains(out, "nothing was changed") {
 				t.Errorf("it ended with %d: %s", code, out)
 			}
-			if len(s.requests) != 0 {
-				t.Errorf("the requests are %q", s.requests)
+			if got := s.asked(); len(got) != 0 {
+				t.Errorf("the requests are %q", got)
 			}
 			if after := content(t, elsewhere); !maps.Equal(after, before) {
 				t.Errorf("the other folder now has %q", after)
