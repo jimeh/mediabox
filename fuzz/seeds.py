@@ -299,6 +299,7 @@ FRAGMENTS = {
     "whole-index": THREE + options(flags=WHOLE_INDEX),
     "opened-again": THREE + options(flags=OPEN_AGAIN | WHOLE_INDEX),
     "opened-again-far-end": FAR + b"".join(fragments(2)) + options(hole_bits=HOLE, hole_at=len(FAR), flags=OPEN_AGAIN),
+    "opened-again-after-an-error": THREE + options(jump=32),
     "samples-elsewhere": START + options(jump=0),
     "samples-not-marked": START + options(jump=3),
     "samples-only-key-frames": START + options(jump=11),
@@ -313,7 +314,8 @@ FRAGMENTS = {
 MATROSKA, MP4, AVI, OTHER = range(4)
 START_UNKNOWN, SPLIT, ANY_TIMES, BEHIND, SEEK_FAILS, SEEK_REFUSED = 1, 2, 4, 8, 16, 32
 NO_MEMORY, TYPES_CHANGE, NO_FACTS, NO_OPEN, ODD_CLOCK, CUT_OFF = 64, 128, 256, 512, 1024, 2048
-ELSEWHERE, UNMARKED, PARSED = 4096, 8192, 16384
+ELSEWHERE, UNMARKED, PARSED, WHOLE_FAILS = 4096, 8192, 16384, 32768
+STORAGE, NO_FACTS_OF_WHOLE, NO_FILM_IN_WHOLE = 4, 8, 16  # in the error
 KEY, OTHER_STREAM, NO_PTS, NO_DTS, NO_PACKET, SET_TIME, SAME_CLUSTER, PARSED_KEY = 1, 2, 4, 8, 16, 32, 64, 128
 BOTH = KEY | PARSED_KEY
 OF_ITEM, BYTES_OFF, TIME_OFF, MISSING = 1, 2, 3, 4
@@ -419,6 +421,13 @@ KEYS = {
     "fragments": film(MP4, listed=8, flags=SPLIT),
     "fragments-index-stops-early": film(MP4, listed=2, back=3, flags=SPLIT),
     "fragments-not-marked": film(MP4, listed=2, flags=SPLIT | UNMARKED),
+    "fragments-last-refused": film(MP4, listed=8, start=-40, flags=SPLIT | SEEK_REFUSED),
+    "fragments-start-unknown": film(MP4, listed=8, start=99, flags=SPLIT | START_UNKNOWN),
+    "fragments-cut-off-in-a-head": film(MP4, listed=8, start=-40, error=2, flags=SPLIT | WHOLE_FAILS),
+    "fragments-damaged-later": film(MP4, listed=8, error=2 | NO_FACTS_OF_WHOLE, flags=SPLIT | WHOLE_FAILS),
+    "fragments-other-film-in-the-index": film(MP4, listed=8, error=2 | NO_FILM_IN_WHOLE, flags=SPLIT | WHOLE_FAILS),
+    "fragments-no-memory-for-the-index": film(MP4, listed=8, error=1, flags=SPLIT | WHOLE_FAILS),
+    "fragments-not-read-for-the-index": film(MP4, listed=8, error=2 | STORAGE, flags=SPLIT | WHOLE_FAILS),
     "fragments-with-the-same-time": film(MP4, pictures(changes={8: (0, 0), 9: (0, 0)}), listed=3, flags=SPLIT),
     "chunks": film(AVI, listed=8),
     "chunks-index-stops-early": film(AVI, listed=3, back=4),

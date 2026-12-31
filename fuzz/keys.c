@@ -7,6 +7,9 @@
 // index has to be equal. One that uses it has to be equal if the index is right. If it is wrong,
 // its last entry at least has to be right, with all that comes behind it. The place of a key frame
 // of Matroska can also be that of an earlier block with the same time, or not known.
+//
+// An MP4 file in fragments is opened first as for its packets, and then again for its index. The
+// second opening has another start of the file and can fail.
 #include <stdlib.h>
 #include <string.h>
 
@@ -27,7 +30,7 @@ typedef struct __attribute__((packed)) Options {
     uint8_t back;     // how many packets a seek ends too early
     uint8_t records;  // the record after this one ends the run, 0 is none
     uint8_t fails_at; // the packet that cannot be read, 0 is none
-    uint8_t error;    // what is said then
+    uint8_t error;    // what is said then, and what is wrong with WHOLE_FAILS, see fails_whole()
     uint32_t flags;
     uint32_t start; // of the file, in microseconds
     uint32_t size;  // of the file
@@ -44,12 +47,16 @@ enum {
     TYPES_CHANGE = 128, // the file has other streams when it is opened again
     NO_FACTS = 256,
     NO_OPEN = 512,
-    ODD_CLOCK = 1024, // a time base that makes large numbers
-    CUT_OFF = 2048,   // the size is where the file ends, and not all items are in it
-    ELSEWHERE = 4096, // the samples of an MP4 file are in another one
-    UNMARKED = 8192,  // its header does not say which are key frames
-    PARSED = 16384,   // FFmpeg has a parser for the film, which decides what is a key frame
+    ODD_CLOCK = 1024,    // a time base that makes large numbers
+    CUT_OFF = 2048,      // the size is where the file ends, and not all items are in it
+    ELSEWHERE = 4096,    // the samples of an MP4 file are in another one
+    UNMARKED = 8192,     // its header does not say which are key frames
+    PARSED = 16384,      // FFmpeg has a parser for the film, which decides what is a key frame
+    WHOLE_FAILS = 32768, // the heads of all fragments cannot be read
 };
+
+// How that fails.
+typedef enum Failure { FAILS_NOT, FAILS_OPEN, FAILS_FACTS, FAILS_FILM } Failure;
 
 typedef struct __attribute__((packed)) Item {
     uint8_t flags;
@@ -101,7 +108,10 @@ static struct {
         bool key, given, cut;
     } packets[ITEMS_MAX]; // that were read
     int opened, seeks;
-    bool closed;
+    bool whole;   // the last opening was for the index of all fragments
+    bool closed;  // or could not be opened
+    bool failed;  // the storage
+    bool is_over; // an error has ended the job
     AVPacket packet;
 } fake;
 static FFStream streams[STREAMS_MAX];
@@ -132,6 +142,14 @@ static void check(bool right, const char *text) {
     abort();
 }
 
+// The first opening has this one.
+static int64_t start_of_file(void) {
+    if (options.flags & START_UNKNOWN)
+        return AV_NOPTS_VALUE;
+    int64_t start = (int32_t)options.start;
+    return options.flags & ANY_TIMES ? (int64_t)((uint64_t)start << 32) : start;
+}
+
 // --- the host ---
 
 int32_t mediabox_record(int32_t kind, const void *data, int32_t length) {
@@ -153,6 +171,10 @@ int32_t mediabox_record(int32_t kind, const void *data, int32_t length) {
                             .position = (int64_t)AV_RL64(p + i + 16)};
             check(us >= -MOMENT_MAX && us <= MOMENT_MAX && key.time != AV_NOPTS_VALUE,
                   "the host refuses this time");
+            int64_t start = start_of_file(), shown = 0;
+            shown = av_rescale_q(key.time, fake.list[sent.film]->time_base, AV_TIME_BASE_Q);
+            check(us == av_sat_sub64(shown, start != AV_NOPTS_VALUE ? start : 0),
+                  "this is not the time after the start of the file");
             check(key.position >= -1 && key.position < input_size(), "this is not in the file");
             check(sent.length < 2 * ITEMS_MAX, "there are more key frames than packets");
             sent.list[sent.length++] = key;
@@ -180,10 +202,14 @@ static bool is_format(Format format) {
     return formats[options.format % 4] == format;
 }
 
+static bool is_fragmented(void) {
+    return is_format(FORMAT_MP4) && options.flags & SPLIT;
+}
+
 bool fragments_possible(const AVFormatContext *ic) {
     (void)ic;
     check(is_format(FORMAT_MP4), "this is no MP4 file");
-    return options.flags & SPLIT;
+    return is_fragmented();
 }
 
 SampleTable fragments_sample_table(const AVFormatContext *ic, const AVStream *st) {
@@ -200,6 +226,10 @@ int64_t input_size(void) {
 
 void input_reset(AVFormatContext *ic) {
     ic->pb->error = 0;
+}
+
+bool input_complete(void) {
+    return !fake.failed;
 }
 
 bool input_is(const AVFormatContext *ic, const char *name) {
@@ -291,8 +321,9 @@ static bool is_marked(const Item *item) {
 
 // Adds what the index of the file has. That of Matroska only has key frames, also those that only
 // the parser finds. That of AVI has no times, so they are counted, and one that is missing makes
-// all later ones wrong.
+// all later ones wrong. Without the index of all fragments, there is only the first one.
 static void read_index_of_file(FFStream *sti) {
+    int listed = is_fragmented() && !fake.whole ? FFMIN(options.listed, 1) : options.listed;
     bool samples = is_format(FORMAT_MP4) && !(options.flags & SPLIT);
     int64_t counted = 0;
     for (int i = 0, keys = 0; sti && i < item_count; i++) {
@@ -302,7 +333,7 @@ static void read_index_of_file(FFStream *sti) {
         bool key = is_marked(item);
         if (is_format(FORMAT_MATROSKA) && options.flags & PARSED)
             key |= item->flags & PARSED_KEY;
-        if (key && ++keys > options.listed && !samples)
+        if (key && ++keys > listed && !samples)
             break;
         if (!keys && !samples)
             continue;
@@ -322,20 +353,43 @@ static void read_index_of_file(FFStream *sti) {
     }
 }
 
+static Failure fails_whole(void) {
+    if (!fake.whole || !(options.flags & WHOLE_FAILS))
+        return FAILS_NOT;
+    return options.error & 8 ? FAILS_FACTS : options.error & 16 ? FAILS_FILM : FAILS_OPEN;
+}
+
+// Gives the error that the options say, which ends the job if it is one of the first two or the
+// storage has failed.
+static int fail(AVIOContext *io) {
+    static const int errors[] = {AVERROR_EXIT, AVERROR(ENOMEM), AVERROR_INVALIDDATA, AVERROR_EOF};
+    if (options.error & 4) {
+        io->error = AVERROR_EXIT;
+        fake.failed = true;
+    }
+    fake.is_over = fake.failed || options.error % 4 < 2;
+    return errors[options.error % 4];
+}
+
 int input_open(AVFormatContext **result, uint64_t extension, bool whole_index) {
     (void)extension;
     static const char *const names[] = {"matroska,webm", "mov,mp4,m4a,3gp,3g2,mj2", "avi",
                                         "mpegts"};
-    check(fake.opened < 2, "it opens the file again and again");
+    check(fake.opened < (is_fragmented() ? 3 : 2), "it opens the file again and again");
     check(!fake.opened || (fake.closed && sent.film < 0),
           "it was not closed, or has sent something");
-    check(whole_index == !fake.opened, "it wants the wrong index");
+    check(!fake.is_over && !fake.failed, "it goes on after an error that ends the job");
+    check(whole_index == (is_fragmented() && fake.opened == 1), "it wants the wrong index");
     fake.opened++;
+    fake.whole = whole_index;
     fake.closed = fake.skips = fake.waits = false;
     fake.next = fake.read = fake.seeks = 0;
     fake.shift = 0;
-    if (options.flags & NO_OPEN)
-        return AVERROR_INVALIDDATA;
+    *result = NULL;
+    if (options.flags & NO_OPEN || fails_whole() == FAILS_OPEN) {
+        fake.closed = true;
+        return options.flags & NO_OPEN ? AVERROR_INVALIDDATA : fail(&fake.io);
+    }
     AVFormatContext *ic = &fake.context;
     memset(ic, 0, sizeof *ic);
     *result = ic;
@@ -345,12 +399,14 @@ int input_open(AVFormatContext **result, uint64_t extension, bool whole_index) {
     ic->pb->error = 0;
     ic->streams = fake.list;
     ic->nb_streams = options.streams == UINT8_MAX ? STREAMS_MAX : options.streams;
-    ic->start_time = options.flags & START_UNKNOWN ? AV_NOPTS_VALUE : (int32_t)options.start;
-    if (options.flags & ANY_TIMES)
-        ic->start_time = (int64_t)((uint64_t)ic->start_time << 32);
+    ic->start_time = whole_index ? (int32_t)options.start ^ 1 : start_of_file();
+    if (is_fragmented() && !whole_index)
+        ic->flags = AVFMT_FLAG_IGNIDX;
     uint8_t films = options.films;
-    if (options.flags & TYPES_CHANGE && fake.opened == 2)
+    if (options.flags & TYPES_CHANGE && fake.opened > 1)
         films = (uint8_t)(films << 1);
+    if (fails_whole() == FAILS_FILM)
+        films = 0;
     for (unsigned i = 0; i < ic->nb_streams; i++) {
         AVStream *st = fake.list[i] = &streams[i].pub;
         streams[i].nb_index_entries = 0;
@@ -444,12 +500,15 @@ int avformat_find_stream_info(AVFormatContext *ic, AVDictionary **options_) {
           "the index has the wrong size");
     while (film_stream() && fake.read < options.probed && can_read(fake.read))
         read_item();
+    if (fails_whole() == FAILS_FACTS)
+        return fail(ic->pb);
     return options.flags & NO_FACTS ? AVERROR(ENOMEM) : 0;
 }
 
 int av_find_best_stream(AVFormatContext *ic, enum AVMediaType type, int wanted, int related,
                         const AVCodec **decoder, int flags) {
     (void)type, (void)wanted, (void)related, (void)decoder, (void)flags;
+    check(fake.opened == 1, "it could choose another film");
     return options.best < ic->nb_streams ? options.best : AVERROR_STREAM_NOT_FOUND;
 }
 
@@ -500,8 +559,10 @@ int av_seek_frame(AVFormatContext *ic, int stream, int64_t time, int flags) {
         check(sti->nb_index_entries, "there is nothing to seek to");
         time = FFMAX(time, sti->index_entries[0].timestamp);
     }
-    if (options.flags & SEEK_FAILS)
+    if (options.flags & SEEK_FAILS) {
         ic->pb->error = AVERROR_EXIT;
+        fake.failed = true;
+    }
     if (options.flags & (SEEK_FAILS | SEEK_REFUSED))
         return -1;
     int found = av_index_search_timestamp(fake.list[stream], time, flags);
@@ -540,16 +601,11 @@ void av_packet_unref(AVPacket *packet) {
 }
 
 int av_read_frame(AVFormatContext *ic, AVPacket *packet) {
-    static const int errors[] = {AVERROR_EXIT, AVERROR(ENOMEM), AVERROR_INVALIDDATA, AVERROR_EOF};
     check(!fake.closed, "the file is closed");
     int at = 0;
     do {
-        if (options.fails_at && fake.next + 1 >= options.fails_at) {
-            int err = errors[options.error % 4];
-            if (options.error & 4)
-                ic->pb->error = AVERROR_EXIT;
-            return err;
-        }
+        if (options.fails_at && fake.next + 1 >= options.fails_at)
+            return fail(ic->pb);
         if (!can_read(fake.next))
             return AVERROR_EOF;
         at = fake.next++;
@@ -638,15 +694,18 @@ static bool has_table(void) {
     return is_format(FORMAT_MP4) && !(options.flags & SPLIT);
 }
 
-// Finds what the module should, by reading the file from start to end, and what its index has of
-// the pictures that are in the file.
-static void find_expected(void) {
-    expected.length = described.length = 0;
+// Finds what the index of the file has of the pictures that are in the file.
+static void find_described(void) {
+    described.length = 0;
     AVFormatContext *ic = NULL;
-    AVPacket packet = {0};
-    if (input_open(&ic, 0, true) < 0 || !film_stream())
+    if (input_open(&ic, 0, false) < 0)
         return;
-    ic->max_index_size = is_format(FORMAT_OTHER) ? 0 : INT_MAX;
+    if (is_fragmented()) {
+        input_close(&ic);
+        input_open(&ic, 0, true);
+    }
+    if (fails_whole() || !film_stream())
+        return;
     FFStream *sti = film_stream();
     if (is_format(FORMAT_MATROSKA) && options.flags & BEHIND)
         read_index_of_file(sti);
@@ -665,8 +724,16 @@ static void find_expected(void) {
             described.list[described.length++] =
                 (KeyFrame){.time = entry->timestamp, .position = position_in_list(entry->pos)};
     }
-    if (is_format(FORMAT_MATROSKA) && options.flags & BEHIND)
-        sti->nb_index_entries = 0;
+}
+
+// Finds what the module should, by reading the file from start to end as for its packets.
+static void find_expected(void) {
+    expected.length = 0;
+    AVFormatContext *ic = NULL;
+    AVPacket packet = {0};
+    if (input_open(&ic, 0, false) < 0 || !film_stream())
+        return;
+    ic->max_index_size = is_format(FORMAT_OTHER) ? 0 : INT_MAX;
     avformat_find_stream_info(ic, NULL);
     while (av_read_frame(ic, &packet) >= 0)
         if (packet.stream_index == film_of_fake() && packet.flags & AV_PKT_FLAG_KEY) {
@@ -805,6 +872,14 @@ static bool index_is_certain(void) {
     return true;
 }
 
+// The file may only be opened again if the index is refused, and in fragments for the index.
+static void check_openings(void) {
+    int least = is_fragmented() ? 2 : 1;
+    bool refused = !sent.indexed && !has_table() && !is_format(FORMAT_OTHER);
+    check(fake.opened >= least && fake.opened <= least + refused, "it opens the file too often");
+    check(!sent.indexed || fake.whole == is_fragmented(), "this is not the whole index");
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (size < sizeof options)
         return -1;
@@ -817,9 +892,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     const uint32_t faults =
         ANY_TIMES | SEEK_FAILS | NO_MEMORY | TYPES_CHANGE | NO_FACTS | NO_OPEN | ODD_CLOCK;
     bool healthy = !(options.flags & faults) && !options.fails_at && !options.records;
+    // Then the job ends, and nobody knows what the file has.
+    if (options.flags & WHOLE_FAILS && (options.error & 4 || options.error % 4 < 2))
+        healthy = false;
     start_again();
-    if (healthy)
+    if (healthy) {
+        find_described();
+        start_again();
         find_expected();
+    }
     start_again();
 
     int64_t wanted = options.wanted == UINT8_MAX ? NOT_SET : options.wanted;
@@ -832,6 +913,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         return 0;
     check(err == (samples_are_missing() ? AVERROR_INVALIDDATA : 0),
           "it does not say what is missing, or a healthy file has an error");
+    check_openings();
     if (sent.indexed)
         check_index();
     else

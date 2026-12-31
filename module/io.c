@@ -188,17 +188,30 @@ bool input_is(const AVFormatContext *ic, const char *name) {
     return !strncmp(names, name, length) && (!names[length] || names[length] == ',');
 }
 
+// Frees what FFmpeg leaves to us, so that the file can be opened again.
+static void forget_file(AVIOContext *pb) {
+    av_freep((void *)&pb->buffer);
+    avio_context_free(&pb);
+    input.position = 0;
+    input.normal = 0;
+    input.window.length = 0;
+    input.loaded.length = 0;
+    fragments_forget();
+}
+
 int input_open(AVFormatContext **result, uint64_t extension, bool whole_index) {
     // FFmpeg looks at the extension where the content does not say enough.
     char name[2 + sizeof extension + 1] = "f.";
     memcpy(name + 2, &extension, sizeof extension);
 
+    *result = NULL;
     AVFormatContext *ic = avformat_alloc_context();
     uint8_t *buffer = av_malloc(READ_NORMAL);
     if (!ic || !buffer)
         return AVERROR(ENOMEM);
     ic->pb = avio_alloc_context(buffer, READ_NORMAL, 0, NULL, read_packet, NULL, seek);
-    if (!ic->pb)
+    AVIOContext *pb = ic->pb;
+    if (!pb)
         return AVERROR(ENOMEM);
     ic->io_open = refuse_open;
     // Otherwise FFmpeg reads the header of every fragment before it gives the first packet. With
@@ -211,18 +224,15 @@ int input_open(AVFormatContext **result, uint64_t extension, bool whole_index) {
     if (err >= 0)
         err = avformat_open_input(&ic, name, NULL, &options);
     av_dict_free(&options);
-    *result = ic;
+    if (err < 0)
+        forget_file(pb); // FFmpeg has freed its context
+    else
+        *result = ic;
     return err;
 }
 
 void input_close(AVFormatContext **ic) {
     AVIOContext *pb = (*ic)->pb;
     avformat_close_input(ic); // which leaves ours open
-    av_freep((void *)&pb->buffer);
-    avio_context_free(&pb);
-    input.position = 0;
-    input.normal = 0;
-    input.window.length = 0;
-    input.loaded.length = 0;
-    fragments_forget();
+    forget_file(pb);
 }

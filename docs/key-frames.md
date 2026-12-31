@@ -18,7 +18,8 @@ If no key frame came from an index, these are the packets of the film that have 
 list of `Packets`, in the same order. That includes those with `PacketDiscard`, which are decoded
 but not shown. With an index that is right, the list is the same, but `KeyFrames` often needs only
 a small part of the file. [What an index can hide](#what-an-index-can-hide) has the cases in which
-the two differ.
+the two differ, and also the one exception without an index, which is an AVI file whose sound is
+far from its pictures.
 
 `KeyFrameOptions.Stream` chooses the film. Without it, FFmpeg decides which one is the best,
 and a cover never counts as a film. If the file has no film, or the chosen stream is none, the
@@ -35,14 +36,20 @@ run ends with the reason `no-stream`.
 | All others, such as MPEG-TS, MPEG-PS and Ogg | The whole file | FFmpeg has no index of the file for them, so the whole file is read |
 
 An index can stop early, for example if a recording was interrupted. So the module looks up
-the last key frame of the index in the file, and reads everything behind it. The module ignores
-the index and reads the whole film if:
+one key frame of the index in the file, and reads everything behind it. That is the last one whose
+data is in the file. Later ones are behind the end of the file, and are left out. They do not make
+the index wrong, because otherwise a file that is cut off would have to be read as a whole. The
+module ignores the index and reads the whole film if:
 
-- the last key frame of the index is not there, or has another time or place,
+- the key frame that it looks up is not there, or has another time or place,
 - the index of a Matroska file has another place for a key frame that the module read while it
   opened the file, or
 - the places in the index of a Matroska or AVI file do not grow with the times, also those of
   pictures that are no key frames. Then the clock of the film went back, or the index is wrong.
+
+An MP4 file in fragments has its index in the heads of the fragments. If FFmpeg cannot read one of
+them, because it is damaged or the file ends inside it, the module goes through the whole file. The
+list and the error are then those of `Packets`.
 
 The header of an MP4 file can lack the list of key frames. If the codec has nothing but key frames,
 such as ProRes, that is right, and all pictures are listed. For any other codec, or if the list is
@@ -51,13 +58,15 @@ file. mediabox never opens that, so the list is empty.
 
 ### What an index can hide
 
-`FromIndex` is `true` if some key frames came from the index. **Only the last one of them was
-looked up in the file.** So the list can be wrong without an error:
+`FromIndex` is `true` if some key frames came from the index. **Only the last one whose data is in
+the file was looked up there.** So the list can be wrong without an error:
 
 - If an index lacks key frames in the middle, the list lacks them too. If the time or the place of
   one in the middle is wrong, it is also wrong in the list. If its data would end behind the end of
   the file, it is not in the list.
 - An index can name pictures that are no key frames. They are then in the list.
+- If the file is damaged in the middle, `Packets` can end there, also without an error. The list from
+  the index goes on, so it can have key frames that `Packets` does not reach.
 - For codecs such as H.264, FFmpeg finds some key frames in the pictures themselves, although the
   file does not mark them. That happens in MP4, Matroska and AVI. The index does not have them, so
   `Packets` can have more.
@@ -79,6 +88,11 @@ An AVI file can have all its pictures first and then all its sound. FFmpeg reads
 only through its index, so neither `KeyFrames` nor `Packets` finds what is behind the end of the
 index.
 
+If the sound of an AVI file is more than 2 seconds away from its pictures, FFmpeg changes to that
+way of reading while it goes through the packets. `KeyFrames` leaves out the sound, so FFmpeg does
+not notice it. The list can then have key frames behind the end of the index that `Packets` does
+not find, also if `FromIndex` is `false`.
+
 ### What it costs
 
 These are generated films of two hours, with small pictures. Larger pictures make the file
@@ -89,16 +103,33 @@ larger, but not the index.
 | Matroska | 106 MB | 1,440 | 4 | 0.2 MB | 11 MiB |
 | MP4 | 108 MB | 1,440 | 29 | 6.0 MB | 67 MiB |
 | AVI | 117 MB | 1,560 | 32 | 6.8 MB | 27 MiB |
-| MP4 in 1,440 fragments | 106 MB | 1,440 | 661 | 95 MB | 51 MiB |
+| MP4 in 1,440 fragments | 106 MB | 1,440 | 662 | 95 MB | 45 MiB |
 
 The index of MP4 and AVI has every picture and every packet of sound, and FFmpeg reads all of
 it.
 
 **A file in fragments needs about one request for each fragment**, because each has a head of its
 own. Such a request reads at least 64 KiB. The fragments in the table have only 74 KB, so nearly
-the whole file is read, and one request often covers more than one of them. If a file
-has a complete index of its fragments in front of them (`sidx`), FFmpeg does not read their heads
-when it opens the file. The module then goes through the whole file.
+the whole file is read, and one request often covers more than one of them.
+
+### What reads the whole file
+
+If the file is on a remote storage, all of it is transferred in these cases:
+
+- The format has no index that FFmpeg gives to the module, such as MPEG-TS, MPEG-PS and Ogg.
+- The index is missing, or the module has found out that it is wrong. The header of an MP4 file is
+  no index either if it does not say which pictures are key frames.
+- FFmpeg cannot read the head of a fragment of an MP4 file, because it is damaged or the file ends
+  inside it.
+- An MP4 file has a complete index of its fragments in front of them (`sidx`). FFmpeg then does not
+  read their heads when it opens the file, so the module goes through all of them.
+
+In the second and third case, the module can have read nearly the whole file before that. So up to
+about twice the size is transferred.
+
+The module reads the file in parts of at most 256 KiB, and never keeps it in memory as a whole.
+`Limits.ReadBytes` caps what is transferred. If it ends the run, the key frames that were found
+until then are returned with the error.
 
 ## Files that are cut off
 
@@ -108,9 +139,9 @@ fragments, the header still describes it. It is then not in the list. The run en
 frames. `Packets` can end without an error for the same file. If the header does not list the key
 frames, the picture that is cut off can be in the list, as in `Packets`.
 
-**A run without an error does not mean that the file is whole.** If the last fragment of an MP4
-file is cut off, for example, `KeyFrames` can succeed where `Packets` ends with `invalid`. The key
-frames are the same.
+**A run without an error does not mean that the file is whole.** If an MP4 file ends inside the data
+of its last fragment, for example, `KeyFrames` can succeed where `Packets` ends with `invalid`. The
+key frames are the same. If it ends inside the head of a fragment, both end with `invalid`.
 
 ## Times
 

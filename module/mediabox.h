@@ -99,7 +99,8 @@ void log_read_error(int err);
 void input_start(int64_t size, int64_t read_bytes, int64_t requests);
 // Opens the file. Packets were not read yet. The extension is the one that run() gets. With
 // whole_index, FFmpeg reads the head of every fragment of an MP4 file for its index, unless the
-// file has an index of its fragments.
+// file has an index of its fragments. After an error, the result is NULL and the file can be opened
+// again, as after input_close().
 int input_open(AVFormatContext **result, uint64_t extension, bool whole_index);
 // Closes it, so that it can be opened again. What was read still counts for the limits.
 void input_close(AVFormatContext **ic);
@@ -109,7 +110,7 @@ bool input_is(const AVFormatContext *ic, const char *name);
 void input_start_extra(void);
 // Makes FFmpeg read on after a read has failed or the end was reached.
 void input_reset(AVFormatContext *ic);
-// Whether every read since input_start_extra() worked.
+// Whether every read worked, or every one since input_start_extra().
 bool input_complete(void);
 int64_t input_size(void);
 // Whether extra reading can go through that many bytes.

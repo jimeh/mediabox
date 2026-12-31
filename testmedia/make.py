@@ -1114,6 +1114,41 @@ def fragments_unknown_box_in_front():
     store("fragments-unknown-box-in-front.mp4", box(b"pdin", bytes(4)) + d)
 
 
+def film_runs(d):
+    """Of each fragment, where the content of its list of pictures starts and ends."""
+    for kind, _, a, b in boxes(d):
+        if kind == b"moof":
+            _, _, a, b = next(x for x in boxes(d, a, b) if x[0] == b"traf")
+            _, _, a, b = next(x for x in boxes(d, a, b) if x[0] == b"trun")
+            yield a, b
+
+
+@group("keys")
+def fragments_cut_off_in_a_head():
+    """The file ends inside of the list of pictures in the head of a fragment with a key frame."""
+    d = fragmented()
+    a, b = list(film_runs(d))[29]
+    assert b - a > 48 * 4
+    store("fragments-cut-off-in-a-head.mp4", d[: (a + b) // 2])
+
+
+@group("keys")
+def fragments_times_reordered_later():
+    """Pictures can be shown before they are decoded, so some offsets are below 0. From the middle on, they are 6 pictures
+    lower, as in a part with more pictures that refer to later ones. Sound would hide what that does to the start of the
+    file, which is that of the first stream."""
+    flags = FRAGMENTS + "+negative_cts_offsets+skip_trailer"
+    ff(*picture(60, "320x180"), *X264, "-frag_duration", 2000000, "-movflags", flags, tmp("t.mp4"))
+    d = bytearray(Path(tmp("t.mp4")).read_bytes())
+    runs = list(film_runs(d))
+    for a, b in runs[15:30]:
+        flags, count = struct.unpack_from(">II", d, a)
+        assert flags == 0x01000A05 and b - a == 16 + 8 * count  # version 1, and a size and an offset for each picture
+        for at in range(a + 20, b, 8):
+            struct.pack_into(">i", d, at, struct.unpack_from(">i", d, at)[0] - 6 * 1001)
+    store("fragments-times-reordered-later.mp4", d)
+
+
 def mp4_samples(*more):
     d = Path(key_every_2s("t.mp4", 20, *more)).read_bytes()
     assert d.count(b"stss") == 1

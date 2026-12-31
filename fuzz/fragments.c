@@ -156,10 +156,19 @@ static struct {
     AVStream streams[STREAMS_MAX], *list[STREAMS_MAX];
     AVCodecParameters parameters[STREAMS_MAX];
     MOVStreamContext samples; // of all streams
+    bool failed;              // once
 } fake;
 
-// What the header says about the samples is in the lowest bits of the jump.
-enum { SAMPLES_HERE = 1, HAS_SAMPLES = 2, HAS_KEYS = 4, ONLY_KEYS = 8, EMPTY_LIST = 16 };
+// What the header says about the samples is in the lowest bits of the jump, and then that the first
+// opening fails.
+enum {
+    SAMPLES_HERE = 1,
+    HAS_SAMPLES = 2,
+    HAS_KEYS = 4,
+    ONLY_KEYS = 8,
+    EMPTY_LIST = 16,
+    FAILS_ONCE = 32,
+};
 
 const AVCodecDescriptor *avcodec_descriptor_get(enum AVCodecID id) {
     static const AVCodecDescriptor only_keys = {.props = AV_CODEC_PROP_INTRA_ONLY};
@@ -241,6 +250,11 @@ int avformat_open_input(AVFormatContext **context, const char *name, const AVInp
     read_at(INT64_MAX, SEEK_CUR, 1);
     read_at(INT64_MIN, SEEK_END, 1);
 
+    if (options.jump & FAILS_ONCE && !fake.failed) {
+        fake.failed = true;
+        avformat_close_input(context); // but nobody frees what is read with
+        return AVERROR_INVALIDDATA;
+    }
     AVFormatContext *ic = *context;
     fake.format.name = options.flags & NOT_MOV ? "matroska,webm" : "mov,mp4,m4a,3gp,3g2,mj2";
     fake.mov.trex_count = options.flags & HAS_DEFAULTS ? 1 : 0;
@@ -295,8 +309,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     input_start(file_size(), file.bytes, file.requests);
     AVFormatContext *ic = NULL;
     bool whole_index = options.flags & WHOLE_INDEX;
-    if (input_open(&ic, 0x34706d, whole_index) < 0)
-        return 0;
+    if (input_open(&ic, 0x34706d, whole_index) < 0) {
+        check(!ic && !fake.io.read_packet, "it did not free everything");
+        check(!input.position && !input.window.length && !film.track_count && !film.fragmented,
+              "something of the file is still there");
+        if (input_open(&ic, 0x34706d, whole_index) < 0)
+            return 0;
+    }
     if (options.flags & OPEN_AGAIN) {
         int64_t made = input_requests();
         // Finding the header must not depend on how much was read before.

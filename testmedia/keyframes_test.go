@@ -13,9 +13,12 @@ import (
 	"github.com/jimeh/mediabox"
 )
 
-// cutOff has the files whose sample table has pictures that are missing. FFmpeg gives
-// their packets up to the end without an error, and the last one is only a part.
+// cutOff has the files that end too early, so KeyFrames gives an error too. The first
+// one ends in the head of a fragment, where Packets has the same error. The sample table
+// of the others has pictures that are missing. FFmpeg gives their packets up to the end
+// without an error, and the last one is only a part.
 var cutOff = []string{
+	"fragments-cut-off-in-a-head.mp4",
 	"mp4-cut-off.mp4", "mp4-cut-off-behind-the-keys.mp4", "mp4-keys-not-listed-cut-off.mp4", "mp4-only-key-frames-cut-off.mp4",
 }
 
@@ -258,8 +261,11 @@ func TestKeyFramesFromIndex(t *testing.T) {
 		{"keys", "mp4-only-key-frames-cut-off.mp4", 6, false, 90, 150},
 		{"keys", "mov-only-key-frames-listed-as-none.mov", 96, false, 90, 150},
 		{"keys", "mp4-samples-in-another-file.mp4", 0, false, 0, 150},
+		// FFmpeg cannot open this one with its index.
+		{"keys", "fragments-cut-off-in-a-head.mp4", 29, false, 100, 230},
 		// These have one that is right.
 		{"keys", "fragments-unknown-box-in-front.mp4", 30, true, 80, 130},
+		{"keys", "fragments-times-reordered-later.mp4", 30, true, 0, 99},
 		{"keys", "mov-only-key-frames.mov", 96, true, 0, 100},
 		{"keys", "mp4-cut-off-behind-the-keys.mp4", 10, true, 0, 50},
 	} {
@@ -309,12 +315,20 @@ func TestKeyFramesOfAStream(t *testing.T) {
 // and then always the first key frames of the whole list. Without an index, the first
 // request can be enough for a list.
 func TestKeyFramesOfPart(t *testing.T) {
-	for name, indexed := range map[string]int{
-		"index-stops-early.mkv": 15, "avi-index-stops-early.avi": 15, "fragments-index-in-front.mp4": 1, "index-missing.mkv": 0,
+	for _, test := range []struct {
+		group, name string
+		indexed     int // so many come at once, from the index
+	}{
+		{"files", "index-stops-early.mkv", 15},
+		{"files", "avi-index-stops-early.avi", 15},
+		{"files", "fragments-index-in-front.mp4", 1},
+		{"files", "index-missing.mkv", 0},
+		// This one is opened three times.
+		{"keys", "fragments-cut-off-in-a-head.mp4", 0},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			m := find(t, "files", name)
+			m, indexed := find(t, test.group, test.name), test.indexed
 			all, report := keyFrames(t, m, mediabox.Native, nil)
 			nothing, before := 0, 0
 			for requests := int64(1); requests < report.Requests; requests++ {

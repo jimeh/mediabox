@@ -166,6 +166,8 @@ a wrong list. Their facts are not recorded.
 | `avi-index-last-too-late.avi` | The last key frame has the place of a later picture. FFmpeg has no parser for this codec, so it believes the index |
 | `avi-index-off-by-pictures.avi` | From the middle on, each entry has the place of a later picture, and the last key frame has that of the one before |
 | `fragments-unknown-box-in-front.mp4` | A box that is seldom the first one comes before everything else |
+| `fragments-cut-off-in-a-head.mp4` | The file ends in the head of a fragment, inside of the list of its pictures. So FFmpeg cannot open it with an index |
+| `fragments-times-reordered-later.mp4` | Only pictures, and some are shown before they are decoded, from the middle on by 6 pictures more. FFmpeg says another start of the file if it knows that when it opens it |
 | `mp4-keys-not-listed.mp4`, `mp4-keys-listed-as-none.mp4` | The list of key frames is missing or empty, so only the pictures say which ones are |
 | `mp4-keys-not-listed-cut-off.mp4` | The list is missing too, and the file ends inside of the 6th key frame, in bytes that only fill it up |
 | `mp4-only-key-frames-cut-off.mp4` | MPEG-1, where every picture is a key frame and nothing lists them. The file ends inside of the 6th one |

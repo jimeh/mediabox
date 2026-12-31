@@ -197,7 +197,7 @@ func probe(t testing.TB, m medium, backend mediabox.Backend) (*mediabox.Probe, m
 func packets(t testing.TB, m medium, backend mediabox.Backend) (*mediabox.Packets, mediabox.Report) {
 	t.Helper()
 	list, report, err := engine(t, backend).Packets(t.Context(), m.open(t), mediabox.PacketOptions{Limits: whole(m)})
-	if m.name == "fragments-cut-off.mp4" {
+	if m.name == "fragments-cut-off.mp4" || m.name == "fragments-cut-off-in-a-head.mp4" {
 		if report.Reason != mediabox.ReasonInvalid || list == nil {
 			t.Fatalf("%v: %v, %+v", backend, err, report)
 		}

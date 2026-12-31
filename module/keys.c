@@ -1,7 +1,8 @@
 // Lists the key frames of a film. The index of the file has them, if there is one, and FFmpeg gives
-// its content. But it can stop early or be wrong. So its last key frame is looked up in the file,
-// and everything behind that is read. FFmpeg sorts its index by time, keeps one entry for each
-// time, and adds what it finds while it reads. So what came from the file is copied before that.
+// its content. But it can stop early or be wrong. So the last key frame whose data is in the file
+// is looked up, and everything behind that is read. FFmpeg sorts its index by time, keeps one entry
+// for each time, and adds what it finds while it reads. So what came from the file is copied before
+// that.
 #include <limits.h>
 
 #include <libavformat/internal.h>
@@ -42,6 +43,9 @@ typedef struct KeyFrames {
 } KeyFrames;
 
 typedef struct Film {
+    uint64_t extension;
+    int64_t number; // of its stream, or NOT_SET until FFmpeg has chosen one
+    int64_t start;  // of the file, in microseconds
     AVFormatContext *ic;
     AVStream *st;
     Format format;
@@ -69,12 +73,11 @@ static int send_from(const Film *film, bool index) {
 }
 
 static int add(const Film *film, KeyFrame key) {
-    int64_t start = film->ic->start_time != AV_NOPTS_VALUE ? film->ic->start_time : 0;
     int64_t us = AV_NOPTS_VALUE;
     if (key.time != AV_NOPTS_VALUE)
         us = av_rescale_q(key.time, film->st->time_base, AV_TIME_BASE_Q);
     if (us != AV_NOPTS_VALUE) // which is also what av_rescale_q() gives for a number too large
-        us = av_sat_sub64(us, start);
+        us = av_sat_sub64(us, film->start);
     if (us < -MOMENT_MAX || us > MOMENT_MAX) {
         log_warning("A key frame has no time that can be used, so it is left out");
         return 0;
@@ -166,8 +169,9 @@ static void empty_index(AVStream *st) {
     ffstream(st)->nb_index_entries = 0;
 }
 
-static int open_film(Film *film, uint64_t extension, int64_t wanted, bool with_index) {
-    int err = input_open(&film->ic, extension, with_index);
+// Opens the file and finds the film. The index can be left out, for going through all packets.
+static int open_file(Film *film, bool whole_index, bool keep_index) {
+    int err = input_open(&film->ic, film->extension, whole_index);
     if (err < 0)
         return err;
     AVFormatContext *ic = film->ic;
@@ -175,31 +179,72 @@ static int open_film(Film *film, uint64_t extension, int64_t wanted, bool with_i
     // The film is only known later, when FFmpeg has added what it read.
     KeyFrames found[MAX_STREAMS] = {0};
     for (unsigned i = 0; i < ic->nb_streams && i < MAX_STREAMS; i++)
-        if (with_index && film->format != FORMAT_OTHER && stream_is_moving(ic->streams[i])) {
+        if (keep_index && film->format != FORMAT_OTHER && stream_is_moving(ic->streams[i])) {
             err = copy_index(film->format, ic->streams[i], &found[i]);
             if (err < 0)
                 return err;
         }
     // The packets are read from the start, and place_of() must not find what the cues say.
-    for (unsigned i = 0; !with_index && film->format == FORMAT_MATROSKA && i < ic->nb_streams; i++)
+    for (unsigned i = 0; !keep_index && film->format == FORMAT_MATROSKA && i < ic->nb_streams; i++)
         empty_index(ic->streams[i]);
     // Otherwise FFmpeg drops every second entry when there are more than about 43,000.
     if (film->format != FORMAT_OTHER)
         ic->max_index_size = INT_MAX;
     err = avformat_find_stream_info(ic, NULL);
+    film->st = err < 0 ? NULL : choose_film(ic, film->number);
+    if (film->st)
+        film->index = found[film->st->index];
+    for (int i = 0; i < MAX_STREAMS; i++)
+        if (!film->st || i != film->st->index)
+            av_freep((void *)&found[i].list);
     if (err < 0)
         return err;
-    film->st = choose_film(ic, wanted);
     if (!film->st)
         return AVERROR_STREAM_NOT_FOUND;
-    film->index = found[film->st->index];
-    for (int i = 0; i < MAX_STREAMS; i++)
-        if (i != film->st->index)
-            av_freep((void *)&found[i].list);
     for (unsigned i = 0; i < ic->nb_streams; i++)
         if (ic->streams[i] != film->st)
             ic->streams[i]->discard = AVDISCARD_ALL;
     return 0;
+}
+
+// Tells an error that ends the job from one that only says that the index is wrong, which is 0.
+// FFmpeg does not return every error of a read.
+static int error_of_job(int err) {
+    if (!input_complete())
+        return AVERROR_EXIT;
+    return err == AVERROR(ENOMEM) || err == AVERROR_EXIT ? err : 0;
+}
+
+static int open_again(Film *film, bool whole_index, bool keep_index) {
+    av_freep((void *)&film->index.list);
+    film->index = (KeyFrames){0};
+    if (film->ic)
+        input_close(&film->ic);
+    return open_file(film, whole_index, keep_index);
+}
+
+// Opens the file as for its packets, without an index.
+static int open_for_packets(Film *film) {
+    return open_again(film, false, false);
+}
+
+// Opens the file with its index, if it has one that can be read. The first opening is always that
+// of the other jobs, so the film and the start of the file are the same as there.
+static int open_film(Film *film) {
+    int err = open_file(film, false, true);
+    if (err < 0)
+        return err;
+    film->number = film->st->index;
+    film->start = film->ic->start_time != AV_NOPTS_VALUE ? film->ic->start_time : 0;
+    if (!(film->ic->flags & AVFMT_FLAG_IGNIDX))
+        return 0;
+    // FFmpeg has stopped behind the first samples of a file in fragments, see input_open(). It can
+    // only read the heads of all of them if none is damaged.
+    err = open_again(film, true, true);
+    if (err >= 0)
+        return 0;
+    err = error_of_job(err);
+    return err < 0 ? err : open_for_packets(film);
 }
 
 // --- packets ---
@@ -246,14 +291,6 @@ static int read_on(const Film *film, AVPacket *packet) {
 
 // --- the index ---
 
-// Tells an error that ends the job from one that only says that the index is wrong, which is 0.
-// FFmpeg does not return every error of a read.
-static int error_of_job(const Film *film, int err) {
-    if (film->ic->pb->error < 0)
-        return film->ic->pb->error;
-    return err == AVERROR(ENOMEM) || err == AVERROR_EXIT ? err : 0;
-}
-
 // Whether both have an entry for the same time, but with different places. Both are sorted.
 static bool contradict(const KeyFrames *a, const KeyFrames *b) {
     for (int i = 0, j = 0; i < a->count && j < b->count;) {
@@ -287,7 +324,7 @@ static int read_cues(Film *film) {
     if (behind) {
         input_reset(film->ic);
         err = av_seek_frame(film->ic, st->index, 0, AVSEEK_FLAG_BACKWARD);
-        err = err < 0 ? error_of_job(film, err) : 0;
+        err = err < 0 ? error_of_job(err) : 0;
         if (err >= 0)
             err = copy_index(film->format, st, &film->index);
     }
@@ -302,7 +339,7 @@ static int find(const Film *film, KeyFrame wanted, AVPacket *packet) {
     input_reset(film->ic);
     int err = av_seek_frame(film->ic, film->st->index, wanted.time, AVSEEK_FLAG_BACKWARD);
     if (err < 0)
-        return error_of_job(film, err);
+        return error_of_job(err);
     // The entry that is looked up here must not confirm itself. That of AVI is never used for it,
     // and FFmpeg needs it to read on.
     if (film->format == FORMAT_MATROSKA)
@@ -319,7 +356,7 @@ static int find(const Film *film, KeyFrame wanted, AVPacket *packet) {
         if (key && time != AV_NOPTS_VALUE && time > wanted.time)
             return false;
     }
-    return error_of_job(film, err);
+    return error_of_job(err);
 }
 
 static int list_index(const Film *film) {
@@ -330,8 +367,8 @@ static int list_index(const Film *film) {
     return err;
 }
 
-static int list(Film *film, uint64_t extension, int64_t wanted, AVPacket *packet) {
-    int err = open_film(film, extension, wanted, true);
+static int list(Film *film, AVPacket *packet) {
+    int err = open_film(film);
     if (err < 0)
         return err;
     KeyFrames *index = &film->index;
@@ -365,12 +402,7 @@ static int list(Film *film, uint64_t extension, int64_t wanted, AVPacket *packet
     if (!found && (index->count || film->format == FORMAT_MATROSKA)) {
         // There is no index or a wrong one, and the file was moved. This happens before anything
         // is sent.
-        av_freep((void *)&index->list);
-        int before = film->st->index;
-        input_close(&film->ic);
-        err = open_film(film, extension, wanted, false);
-        if (err >= 0 && film->st->index != before)
-            err = AVERROR_INVALIDDATA;
+        err = open_for_packets(film);
         if (err < 0)
             return err;
     }
@@ -385,8 +417,8 @@ int keys_run(uint64_t extension, int64_t wanted) {
     AVPacket *packet = av_packet_alloc();
     if (!packet)
         return AVERROR(ENOMEM);
-    Film film = {0};
-    int err = list(&film, extension, wanted, packet);
+    Film film = {.extension = extension, .number = wanted};
+    int err = list(&film, packet);
     int sent = keys_send();
     return err < 0 ? err : sent;
 }

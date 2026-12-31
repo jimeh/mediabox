@@ -36,6 +36,9 @@ The harnesses also check what a sanitizer cannot see:
   can end inside of a picture. If the module uses an index that is wrong, then nothing that was read
   may contradict it, its places have to grow, and its last entry has to be right. A key frame of
   Matroska can have the place of an earlier block with the same time.
+  An MP4 file in fragments has to be opened as for its packets first, and then for its index. That
+  second opening can fail, and it says another start of the file, which must not be used. All other
+  files may only be opened again if their index is refused.
   The index moves in the memory with every call, so a pointer that is used too long is a fault.
 
 `fragments` and `keys` try thousands of inputs in a second. `host` starts a process for each,

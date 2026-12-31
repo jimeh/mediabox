@@ -24,7 +24,8 @@ type KeyFrames struct {
 	Stream int
 	// FromIndex means that some of them came from the index of the file. Only the last
 	// one of these was looked up in the file, or none if the header of an MP4 file has
-	// all of them. Without it, the list has the key frames of Packets.
+	// all of them. Without it, the list has the key frames of Packets. The exception is
+	// an AVI file whose sound is far from its pictures, see docs/key-frames.md.
 	FromIndex bool
 	// Frames are in the order in which the film is decoded. Their times can go back,
 	// because the clock of a recording can start again.
@@ -47,8 +48,8 @@ type KeyFrame struct {
 
 // KeyFrames lists the key frames of a film. If the file has an index, that needs a few
 // requests, and the module reads the end of the film to find those that the index lacks.
-// If it has none, or one that stops early or is found to be wrong, the module reads up
-// to the whole file. docs/key-frames.md says what an index can hide.
+// If it has none, or one that stops early, is damaged or is found to be wrong, the
+// module reads up to the whole file. docs/key-frames.md says what an index can hide.
 //
 // The error is an *Error, unless an argument is wrong. If a limit or a deadline ended
 // the run, or the file is damaged or cut off, the key frames so far are returned
