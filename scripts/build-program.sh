@@ -51,7 +51,7 @@ if [[ ! $version =~ ^[0-9A-Za-z.+-]+$ ]]; then
 fi
 
 # go:embed would take any other file too, also one that Git ignores.
-others=$(find cmd/mediabox/files ! -name README.txt ! -name files)
+others=$(find cmd/mediabox/files -mindepth 1 ! -path cmd/mediabox/files/README.txt)
 if [[ $others ]]; then
   echo "Move these away, because they would get into the program: $others" >&2
   exit 1

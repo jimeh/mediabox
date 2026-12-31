@@ -265,6 +265,22 @@ test_prepare_refuses_another_version_or_other_files() {
   expect_error "The folder is not empty"
 }
 
+# It stops before it needs Go.
+test_build_refuses_files_that_would_get_into_the_program() {
+  local file
+  cp "$root/scripts/build-program.sh" scripts
+  mkdir -p cmd/mediabox/files
+  echo text >cmd/mediabox/files/README.txt
+  for file in old.tmp files folder/README.txt; do
+    mkdir -p "cmd/mediabox/files/$(dirname "$file")"
+    echo other >"cmd/mediabox/files/$file"
+    must_fail scripts/build-program.sh "$work/new" linux_amd64
+    expect_error "Move these away"
+    expect_error "cmd/mediabox/files/$file"
+    rm "cmd/mediabox/files/$file"
+  done
+}
+
 # Of this repository as it is, also if it is not committed.
 test_prepare_gives_the_same_bytes_twice_and_a_program_that_works() {
   if [[ ! ${BUILT_FILES:-} ]]; then

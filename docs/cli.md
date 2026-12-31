@@ -169,8 +169,10 @@ number grows if a field is removed or renamed, or means something else.
 | `packets` | The packets in the order of the file | There is no list |
 | `report` | How the run went, see [`report`](#report) | No run started |
 
-As in `probe`, only the first 256 streams count. If a file has more, `report.warnings`
-says so, but there is no error.
+As in `probe`, only the first 256 streams count. The packets of any others are left out,
+and that is no error. `report.warnings` says so once the run comes to such a packet, so
+there is no warning if the other streams have none. It can also be one of the
+`dropped_warnings`.
 
 **`error` and `packets` can both be set.** If a limit ended the run, or if the file is damaged or
 cut off, the list has the packets up to there, which can be none. Other errors give no list.
@@ -245,7 +247,8 @@ except for `facts.start_seconds`.
 | `streams` | The streams, so that the first has the `index` 0. At most 256 | never |
 | `chapters` | The chapters in the order of the file. At most 4096 | never |
 
-If a file has more streams or chapters, `report.warnings` says that some were left out.
+If a file has more streams or chapters, `report.warnings` says that some were left out,
+unless that is one of the `dropped_warnings`.
 
 #### A stream
 
