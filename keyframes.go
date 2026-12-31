@@ -24,8 +24,8 @@ type KeyFrames struct {
 	Stream int
 	// FromIndex means that some of them came from the index of the file. Only the last
 	// one of these was looked up in the file, or none if the header of an MP4 file has
-	// all of them. Without it, the list has the key frames of Packets. The exception is
-	// an AVI file whose sound is far from its pictures, see docs/key-frames.md.
+	// all of them. Without it, the list has the key frames of Packets, and can have more
+	// if something is wrong with the sound, see docs/key-frames.md.
 	FromIndex bool
 	// Frames are in the order in which the film is decoded. Their times can go back,
 	// because the clock of a recording can start again.

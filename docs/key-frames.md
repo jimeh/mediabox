@@ -18,8 +18,8 @@ If no key frame came from an index, these are the packets of the film that have 
 list of `Packets`, in the same order. That includes those with `PacketDiscard`, which are decoded
 but not shown. With an index that is right, the list is the same, but `KeyFrames` often needs only
 a small part of the file. [What an index can hide](#what-an-index-can-hide) has the cases in which
-the two differ, and also the one exception without an index, which is an AVI file whose sound is
-far from its pictures.
+the two differ. Without one, they only differ if
+[something is wrong with the sound](#sound-that-ends-packets).
 
 `KeyFrameOptions.Stream` chooses the film. Without it, FFmpeg decides which one is the best,
 and a cover never counts as a film. If the file has no film, or the chosen stream is none, the
@@ -48,7 +48,7 @@ module ignores the index and reads the whole film if:
   pictures that are no key frames. Then the clock of the film went back, or the index is wrong.
 
 An MP4 file in fragments has its index in the heads of the fragments. If FFmpeg cannot read one of
-them, because it is damaged or the file ends inside it, the module goes through the whole file. The
+them, because it is damaged or the file ends inside it, the module goes through the packets. The
 list and the error are then those of `Packets`.
 
 The header of an MP4 file can lack the list of key frames. If the codec has nothing but key frames,
@@ -88,10 +88,15 @@ An AVI file can have all its pictures first and then all its sound. FFmpeg reads
 only through its index, so neither `KeyFrames` nor `Packets` finds what is behind the end of the
 index.
 
-If the sound of an AVI file is more than 2 seconds away from its pictures, FFmpeg changes to that
-way of reading while it goes through the packets. `KeyFrames` leaves out the sound, so FFmpeg does
-not notice it. The list can then have key frames behind the end of the index that `Packets` does
-not find, also if `FromIndex` is `false`.
+### Sound that ends Packets
+
+`KeyFrames` does not read the sound and the other streams, so what is wrong with them does not end
+it. The list can then have more key frames than `Packets`, also if `FromIndex` is `false`, and
+either of them can end without an error:
+
+- The sound of an MP4 file is damaged, or is not in the file. `Packets` ends there.
+- The sound of an AVI file is more than 2 seconds away from its pictures. `Packets` then finds
+  nothing behind the end of the index, as for a file that has all its sound at the end.
 
 ### What it costs
 
@@ -141,12 +146,15 @@ frames, the picture that is cut off can be in the list, as in `Packets`.
 
 **A run without an error does not mean that the file is whole.** If an MP4 file ends inside the data
 of its last fragment, for example, `KeyFrames` can succeed where `Packets` ends with `invalid`. The
-key frames are the same. If it ends inside the head of a fragment, both end with `invalid`.
+key frames are the same. If it ends inside the head of a fragment, both have the same key frames and
+the same reason. That is mostly `invalid`, but FFmpeg takes some of these places for the end of the
+file, and then there is no error.
 
 ## Times
 
-`Start` is relative to the start of the file, which is `Facts.Start`, like the times of the
-facts. `Time` is the same as the file counts it, in units of `Stream.TimeBase`, and exact.
+`Start` is relative to the start of the file, which is `Facts.Start`, or 0 if that is not known,
+like the times of the facts. `Time` is the same as the file counts it, in units of
+`Stream.TimeBase`, and exact.
 
 | Container | What the time is |
 | --- | --- |

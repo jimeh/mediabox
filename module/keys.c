@@ -178,19 +178,17 @@ static int open_file(Film *film, bool whole_index, bool keep_index) {
     film->format = find_format(ic);
     // The film is only known later, when FFmpeg has added what it read.
     KeyFrames found[MAX_STREAMS] = {0};
-    for (unsigned i = 0; i < ic->nb_streams && i < MAX_STREAMS; i++)
-        if (keep_index && film->format != FORMAT_OTHER && stream_is_moving(ic->streams[i])) {
+    for (unsigned i = 0; err >= 0 && i < ic->nb_streams && i < MAX_STREAMS; i++)
+        if (keep_index && film->format != FORMAT_OTHER && stream_is_moving(ic->streams[i]))
             err = copy_index(film->format, ic->streams[i], &found[i]);
-            if (err < 0)
-                return err;
-        }
     // The packets are read from the start, and place_of() must not find what the cues say.
     for (unsigned i = 0; !keep_index && film->format == FORMAT_MATROSKA && i < ic->nb_streams; i++)
         empty_index(ic->streams[i]);
     // Otherwise FFmpeg drops every second entry when there are more than about 43,000.
     if (film->format != FORMAT_OTHER)
         ic->max_index_size = INT_MAX;
-    err = avformat_find_stream_info(ic, NULL);
+    if (err >= 0)
+        err = avformat_find_stream_info(ic, NULL);
     film->st = err < 0 ? NULL : choose_film(ic, film->number);
     if (film->st)
         film->index = found[film->st->index];
@@ -235,7 +233,9 @@ static int open_film(Film *film) {
     if (err < 0)
         return err;
     film->number = film->st->index;
-    film->start = film->ic->start_time != AV_NOPTS_VALUE ? film->ic->start_time : 0;
+    // As in the facts, a time that is not known or that no fact can hold counts as 0.
+    int64_t start = film->ic->start_time;
+    film->start = start >= -MOMENT_MAX && start <= MOMENT_MAX ? start : 0;
     if (!(film->ic->flags & AVFMT_FLAG_IGNIDX))
         return 0;
     // FFmpeg has stopped behind the first samples of a file in fragments, see input_open(). It can
@@ -243,7 +243,8 @@ static int open_film(Film *film) {
     err = open_again(film, true, true);
     if (err >= 0)
         return 0;
-    err = error_of_job(err);
+    // One that is can also say that it has more samples than there is memory for.
+    err = error_of_job(err == AVERROR(ENOMEM) ? 0 : err);
     return err < 0 ? err : open_for_packets(film);
 }
 

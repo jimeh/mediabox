@@ -2,6 +2,7 @@ package testmedia
 
 import (
 	"bytes"
+	"math"
 	"math/big"
 	"math/bits"
 	"reflect"
@@ -13,12 +14,17 @@ import (
 	"github.com/jimeh/mediabox"
 )
 
-// cutOff has the files that end too early, so KeyFrames gives an error too. The first
-// one ends in the head of a fragment, where Packets has the same error. The sample table
-// of the others has pictures that are missing. FFmpeg gives their packets up to the end
-// without an error, and the last one is only a part.
+// damaged has the files with a fragment whose head cannot be read. Packets and KeyFrames
+// both give what is in front of it, and end with this reason.
+var damaged = map[string]mediabox.Reason{
+	"fragments-cut-off-in-a-head.mp4": mediabox.ReasonInvalid,
+	"fragments-too-many-samples.mp4":  mediabox.ReasonMemory,
+}
+
+// cutOff has the files whose sample table has pictures that are missing, so KeyFrames
+// gives an error too. FFmpeg gives their packets up to the end without an error, and the
+// last one is only a part.
 var cutOff = []string{
-	"fragments-cut-off-in-a-head.mp4",
 	"mp4-cut-off.mp4", "mp4-cut-off-behind-the-keys.mp4", "mp4-keys-not-listed-cut-off.mp4", "mp4-only-key-frames-cut-off.mp4",
 }
 
@@ -27,11 +33,11 @@ var cutOff = []string{
 var notMarked = map[string]int{"cues-key-frame-not-marked.mkv": 14}
 
 // keyFrames returns the list of a healthy file with the default limits, or what there
-// is of cutOff.
+// is of damaged and cutOff.
 func keyFrames(t testing.TB, m medium, backend mediabox.Backend, stream *int) (*mediabox.KeyFrames, mediabox.Report) {
 	t.Helper()
 	list, report, err := engine(t, backend).KeyFrames(t.Context(), m.open(t), mediabox.KeyFrameOptions{Stream: stream})
-	want := mediabox.Reason("")
+	want := damaged[m.name]
 	if slices.Contains(cutOff, m.name) {
 		want = mediabox.ReasonInvalid
 	}
@@ -128,7 +134,7 @@ func wantKeyFrames(t *testing.T, m medium, facts *mediabox.Facts, all *mediabox.
 		if at, _ := slices.BinarySearch(clusters, k.Position); at > 0 {
 			k.Position = clusters[at-1]
 		}
-		if k.Time != mediabox.UnknownTicks {
+		if k.Time != mediabox.UnknownTicks && usable(k.Time, all.TimeBases[list.Stream]) {
 			keys = append(keys, k)
 		}
 	}
@@ -213,6 +219,13 @@ func duration(at int64, base mediabox.Rational) time.Duration {
 	return time.Duration(n.Quo(n, big.NewInt(int64(base.Den))).Int64())
 }
 
+// usable says if the time is less than about 146 years, which is the most that KeyFrames
+// takes.
+func usable(at int64, base mediabox.Rational) bool {
+	seconds := float64(at) * float64(base.Num) / float64(base.Den)
+	return math.Abs(seconds) < math.MaxInt64/2/float64(time.Second)
+}
+
 // Whether the index is used and how much has to be read depends on the index. The
 // numbers of key frames are those that the recipes make, so the end is really there.
 func TestKeyFramesFromIndex(t *testing.T) {
@@ -261,11 +274,14 @@ func TestKeyFramesFromIndex(t *testing.T) {
 		{"keys", "mp4-only-key-frames-cut-off.mp4", 6, false, 90, 150},
 		{"keys", "mov-only-key-frames-listed-as-none.mov", 96, false, 90, 150},
 		{"keys", "mp4-samples-in-another-file.mp4", 0, false, 0, 150},
-		// FFmpeg cannot open this one with its index.
+		// FFmpeg cannot open these with their index.
 		{"keys", "fragments-cut-off-in-a-head.mp4", 29, false, 100, 230},
+		{"keys", "fragments-too-many-samples.mp4", 15, false, 0, 100},
 		// These have one that is right.
 		{"keys", "fragments-unknown-box-in-front.mp4", 30, true, 80, 130},
 		{"keys", "fragments-times-reordered-later.mp4", 30, true, 0, 99},
+		// Only the first one has no time that can be used.
+		{"keys", "fragments-start-damaged.mp4", 29, true, 0, 130},
 		{"keys", "mov-only-key-frames.mov", 96, true, 0, 100},
 		{"keys", "mp4-cut-off-behind-the-keys.mp4", 10, true, 0, 50},
 	} {

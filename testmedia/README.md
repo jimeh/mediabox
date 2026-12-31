@@ -167,6 +167,8 @@ a wrong list. Their facts are not recorded.
 | `avi-index-off-by-pictures.avi` | From the middle on, each entry has the place of a later picture, and the last key frame has that of the one before |
 | `fragments-unknown-box-in-front.mp4` | A box that is seldom the first one comes before everything else |
 | `fragments-cut-off-in-a-head.mp4` | The file ends in the head of a fragment, inside of the list of its pictures. So FFmpeg cannot open it with an index |
+| `fragments-start-damaged.mp4` | The first fragment has a time of millions of years, so the start of the file is not known |
+| `fragments-too-many-samples.mp4` | The head of a fragment says that it has 12 million samples of sound. FFmpeg does not have the memory for them |
 | `fragments-times-reordered-later.mp4` | Only pictures, and some are shown before they are decoded, from the middle on by 6 pictures more. FFmpeg says another start of the file if it knows that when it opens it |
 | `mp4-keys-not-listed.mp4`, `mp4-keys-listed-as-none.mp4` | The list of key frames is missing or empty, so only the pictures say which ones are |
 | `mp4-keys-not-listed-cut-off.mp4` | The list is missing too, and the file ends inside of the 6th key frame, in bytes that only fill it up |

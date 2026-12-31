@@ -193,15 +193,15 @@ func probe(t testing.TB, m medium, backend mediabox.Backend) (*mediabox.Probe, m
 }
 
 // packets returns the packets of a healthy file, or those before the end of one
-// that is cut off. The limits are those of a caller who wants all of a small file.
+// that is cut off or damaged. The limits are those of a caller who wants all of a small file.
 func packets(t testing.TB, m medium, backend mediabox.Backend) (*mediabox.Packets, mediabox.Report) {
 	t.Helper()
 	list, report, err := engine(t, backend).Packets(t.Context(), m.open(t), mediabox.PacketOptions{Limits: whole(m)})
-	if m.name == "fragments-cut-off.mp4" || m.name == "fragments-cut-off-in-a-head.mp4" {
-		if report.Reason != mediabox.ReasonInvalid || list == nil {
-			t.Fatalf("%v: %v, %+v", backend, err, report)
-		}
-	} else if err != nil {
+	want := damaged[m.name]
+	if m.name == "fragments-cut-off.mp4" {
+		want = mediabox.ReasonInvalid
+	}
+	if report.Reason != want || list == nil {
 		t.Fatalf("%v: %v, %+v", backend, err, report)
 	}
 	return list, report

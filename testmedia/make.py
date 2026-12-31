@@ -1149,6 +1149,44 @@ def fragments_times_reordered_later():
     store("fragments-times-reordered-later.mp4", d)
 
 
+@group("keys")
+def fragments_start_damaged():
+    """The first fragment has a time of millions of years, which no fact can hold. All later ones are right."""
+    flags = FRAGMENTS + "+skip_trailer"
+    ff(*picture(60, "320x180"), *X264, "-frag_duration", 2000000, "-movflags", flags, tmp("t.mp4"))
+    d = bytearray(Path(tmp("t.mp4")).read_bytes())
+    at = d.index(b"tfdt") + 4
+    assert d[at] == 1  # the version whose time has 8 bytes
+    d[at + 4] = 1
+    store("fragments-start-damaged.mp4", d)
+
+
+@group("keys")
+def fragments_too_many_samples():
+    """The sound has no compression, so the head of a fragment only says how many samples it has. In the 16th one, that
+    is a number for which FFmpeg wants more memory than there is, but fewer than the file has bytes."""
+    many = 12_000_000
+    ff(
+        *picture(60, "320x180"),
+        *sound(60, 1, 8000),
+        *X264,
+        "-c:a",
+        "pcm_s16le",
+        "-frag_duration",
+        2000000,
+        "-movflags",
+        FRAGMENTS + "+skip_trailer",
+        tmp("t.mp4"),
+    )
+    d = bytearray(Path(tmp("t.mp4")).read_bytes())
+    _, _, a, b = [x for x in boxes(d) if x[0] == b"moof"][15]
+    _, _, a, b = [x for x in boxes(d, a, b) if x[0] == b"traf"][1]
+    _, _, a, b = next(x for x in boxes(d, a, b) if x[0] == b"trun")
+    assert int.from_bytes(d[a + 1 : a + 4], "big") & 0xF00 == 0  # nothing for each sample
+    d[a + 4 : a + 8] = struct.pack(">I", many)
+    store("fragments-too-many-samples.mp4", d + box(b"free", bytes(many)))
+
+
 def mp4_samples(*more):
     d = Path(key_every_2s("t.mp4", 20, *more)).read_bytes()
     assert d.count(b"stss") == 1

@@ -173,7 +173,8 @@ int32_t mediabox_record(int32_t kind, const void *data, int32_t length) {
                   "the host refuses this time");
             int64_t start = start_of_file(), shown = 0;
             shown = av_rescale_q(key.time, fake.list[sent.film]->time_base, AV_TIME_BASE_Q);
-            check(us == av_sat_sub64(shown, start != AV_NOPTS_VALUE ? start : 0),
+            bool usable = start >= -MOMENT_MAX && start <= MOMENT_MAX;
+            check(us == av_sat_sub64(shown, usable ? start : 0),
                   "this is not the time after the start of the file");
             check(key.position >= -1 && key.position < input_size(), "this is not in the file");
             check(sent.length < 2 * ITEMS_MAX, "there are more key frames than packets");
@@ -360,14 +361,14 @@ static Failure fails_whole(void) {
 }
 
 // Gives the error that the options say, which ends the job if it is one of the first two or the
-// storage has failed.
+// storage has failed. Too little memory for the index of all fragments does not.
 static int fail(AVIOContext *io) {
     static const int errors[] = {AVERROR_EXIT, AVERROR(ENOMEM), AVERROR_INVALIDDATA, AVERROR_EOF};
     if (options.error & 4) {
         io->error = AVERROR_EXIT;
         fake.failed = true;
     }
-    fake.is_over = fake.failed || options.error % 4 < 2;
+    fake.is_over = fake.failed || options.error % 4 < (fails_whole() ? 1 : 2);
     return errors[options.error % 4];
 }
 
@@ -893,7 +894,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         ANY_TIMES | SEEK_FAILS | NO_MEMORY | TYPES_CHANGE | NO_FACTS | NO_OPEN | ODD_CLOCK;
     bool healthy = !(options.flags & faults) && !options.fails_at && !options.records;
     // Then the job ends, and nobody knows what the file has.
-    if (options.flags & WHOLE_FAILS && (options.error & 4 || options.error % 4 < 2))
+    if (options.flags & WHOLE_FAILS && (options.error & 4 || options.error % 4 < 1))
         healthy = false;
     start_again();
     if (healthy) {
