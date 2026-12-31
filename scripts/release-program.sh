@@ -213,7 +213,8 @@ test_archive() {
   program=./mediabox
   if [[ $platform == windows_* ]]; then
     program=./mediabox.exe
-    unzip -q "$folder/$archive" -d "$work"
+    # Git Bash has no unzip, and its own tar cannot read a .zip file. That of Windows can.
+    "$SYSTEMROOT/System32/tar.exe" -xf "$folder/$archive" -C "$work"
   else
     tar -xzf "$folder/$archive" -C "$work"
   fi
