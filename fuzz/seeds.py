@@ -314,7 +314,7 @@ MATROSKA, MP4, AVI, OTHER = range(4)
 START_UNKNOWN, SPLIT, ANY_TIMES, BEHIND, SEEK_FAILS, SEEK_REFUSED = 1, 2, 4, 8, 16, 32
 NO_MEMORY, TYPES_CHANGE, NO_FACTS, NO_OPEN, ODD_CLOCK, CUT_OFF = 64, 128, 256, 512, 1024, 2048
 ELSEWHERE, UNMARKED, PARSED = 4096, 8192, 16384
-KEY, OTHER_STREAM, NO_PTS, NO_DTS, ONLY_INDEX, SET_TIME, SAME_CLUSTER, PARSED_KEY = 1, 2, 4, 8, 16, 32, 64, 128
+KEY, OTHER_STREAM, NO_PTS, NO_DTS, NO_PACKET, SET_TIME, SAME_CLUSTER, PARSED_KEY = 1, 2, 4, 8, 16, 32, 64, 128
 BOTH = KEY | PARSED_KEY
 OF_ITEM, BYTES_OFF, TIME_OFF, MISSING = 1, 2, 3, 4
 NOT_SET = 255
@@ -390,13 +390,10 @@ KEYS = {
     "cues-missing-not-marked-same-time": film(
         MATROSKA, item(BOTH | SET_TIME, 40) + item(0) + item(PARSED_KEY | SET_TIME, 40), flags=PARSED
     ),
-    "cues-behind-a-skipped-one-with-the-same-time": film(
+    "cues-last-without-a-packet": film(MATROSKA, pictures(changes={16: (NO_PACKET, 40)}), listed=5),
+    "cues-last-confirmed-by-one-without-a-packet": film(
         MATROSKA,
-        item(BOTH | SET_TIME, 40)
-        + item(BOTH | SAME_CLUSTER)
-        + item(0)
-        + item(PARSED_KEY | SET_TIME, 40)
-        + item(BOTH, 99),
+        item(BOTH) + item(BOTH | NO_PACKET | SET_TIME, 80) + item(PARSED_KEY | SET_TIME, 80) + item(BOTH),
         listed=2,
         flags=PARSED,
     ),
@@ -431,6 +428,9 @@ KEYS = {
     "chunks-last-next": film(AVI, pictures({16: (OF_ITEM, 1)}), listed=5),
     "chunks-parsed": film(AVI, pictures(changes={29: (PARSED_KEY, 40)}, key=BOTH), listed=5, flags=PARSED),
     "chunks-last-off-by-one": film(AVI, pictures({16: (BYTES_OFF, 1)}), listed=5),
+    "chunks-cut-off-and-one-too-late": film(
+        AVI, item(KEY) + item(KEY, fault=(BYTES_OFF, 120)) + item(KEY, length=1), listed=3, flags=CUT_OFF, size=430
+    ),
     "chunks-lack-one": film(AVI, pictures({9: (MISSING, 0)}), listed=5),
     "chunks-not-in-order": film(AVI, pictures({8: (OF_ITEM, 8)}), listed=5),
     "chunks-cut-off-in-a-picture": film(AVI, listed=8, flags=CUT_OFF, size=AT + 57),
@@ -463,7 +463,7 @@ KEYS = {
     "large-units": film(OTHER, item(KEY, 1 << 40) + item(KEY, 5), flags=ANY_TIMES | ODD_CLOCK, start=99),
     "late-entry": film(
         MATROSKA,
-        item(KEY) + item(KEY | ONLY_INDEX, LARGE // 2) + item(KEY | ONLY_INDEX, 9),
+        item(KEY) + item(KEY | NO_PACKET, LARGE // 2) + item(KEY | NO_PACKET, 9),
         listed=9,
         flags=ANY_TIMES,
     ),

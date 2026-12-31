@@ -1146,6 +1146,19 @@ def mp4_keys_not_listed_cut_off():
     assert "K" in last[0] and "C" in last[0], last
 
 
+@group("keys")
+def mp4_only_key_frames_cut_off():
+    """MPEG-1 with only key frames, so nothing lists them. The file ends inside of the 6th one."""
+    video = ["-c:v", "mpeg1video", "-g", 1, "-b:v", "500k"]
+    ff(*picture(4, "320x180", 25), *sound(4), *video, "-c:a", "aac", "-movflags", "faststart", tmp("t.mp4"))
+    d = Path(tmp("t.mp4")).read_bytes()
+    assert b"stss" not in d
+    packets = probe(tmp("t.mp4"), "packet=size,pos,flags", "-select_streams", "v")
+    assert all("K" in flags for _, _, flags, *_ in packets)
+    size, at, *_ = packets[5]
+    store("mp4-only-key-frames-cut-off.mp4", d[: int(at) + int(size) // 2])
+
+
 def only_key_frames_in_mov():
     """Every picture of this codec is a key frame, so nothing lists them."""
     ff(*picture(4, "320x180"), *sound(4), "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-c:a", "aac", tmp("t.mov"))

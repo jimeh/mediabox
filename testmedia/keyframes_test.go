@@ -15,7 +15,9 @@ import (
 
 // cutOff has the files whose sample table has pictures that are missing. FFmpeg gives
 // their packets up to the end without an error, and the last one is only a part.
-var cutOff = []string{"mp4-cut-off.mp4", "mp4-cut-off-behind-the-keys.mp4", "mp4-keys-not-listed-cut-off.mp4"}
+var cutOff = []string{
+	"mp4-cut-off.mp4", "mp4-cut-off-behind-the-keys.mp4", "mp4-keys-not-listed-cut-off.mp4", "mp4-only-key-frames-cut-off.mp4",
+}
 
 // notMarked has the key frame of a Matroska file that only the picture itself shows to
 // be one, counted from 0. FFmpeg does not say in which cluster it is.
@@ -109,7 +111,8 @@ func wantKeyFrames(t *testing.T, m medium, facts *mediabox.Facts, all *mediabox.
 		if p.Stream != list.Stream || p.Flags&mediabox.PacketKey == 0 {
 			continue
 		}
-		if slices.Contains(cutOff, m.name) && p.Flags&mediabox.PacketCorrupt != 0 {
+		// Only a list from the header leaves out what is not completely there.
+		if slices.Contains(cutOff, m.name) && list.FromIndex && p.Flags&mediabox.PacketCorrupt != 0 {
 			continue
 		}
 		k := mediabox.KeyFrame{Time: p.PTS, Position: p.Position}
@@ -250,7 +253,9 @@ func TestKeyFramesFromIndex(t *testing.T) {
 		{"keys", "avi-index-off-by-pictures.avi", 31, false, 100, 150},
 		{"keys", "mp4-keys-not-listed.mp4", 10, false, 90, 150},
 		{"keys", "mp4-keys-listed-as-none.mp4", 10, false, 90, 150},
-		{"keys", "mp4-keys-not-listed-cut-off.mp4", 5, false, 90, 150},
+		// Like Packets, these have the part of the 6th one.
+		{"keys", "mp4-keys-not-listed-cut-off.mp4", 6, false, 90, 150},
+		{"keys", "mp4-only-key-frames-cut-off.mp4", 6, false, 90, 150},
 		{"keys", "mov-only-key-frames-listed-as-none.mov", 96, false, 90, 150},
 		{"keys", "mp4-samples-in-another-file.mp4", 0, false, 0, 150},
 		// These have one that is right.

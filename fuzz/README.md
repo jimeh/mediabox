@@ -32,9 +32,10 @@ The harnesses also check what a sanitizer cannot see:
 - `keys.c` checks that the list has exactly the key frames of the packets if it does not use the
   index, or if the index is right. The index can stop early, have wrong places and times, or name
   pictures behind the end of the file, and times can go back and repeat. The parser can find other
-  key frames than the file marks, and the file can end inside of a picture. If the module uses an
-  index that is wrong, then nothing that was read may contradict it, its places have to grow, and its
-  last entry has to be right.
+  key frames than the file marks, a block of Matroska can be marked and have no picture, and the file
+  can end inside of a picture. If the module uses an index that is wrong, then nothing that was read
+  may contradict it, its places have to grow, and its last entry has to be right. A key frame of
+  Matroska can have the place of an earlier block with the same time.
   The index moves in the memory with every call, so a pointer that is used too long is a fault.
 
 `fragments` and `keys` try thousands of inputs in a second. `host` starts a process for each,

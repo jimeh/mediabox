@@ -24,8 +24,7 @@ type KeyFrames struct {
 	Stream int
 	// FromIndex means that some of them came from the index of the file. Only the last
 	// one of these was looked up in the file, or none if the header of an MP4 file has
-	// all of them. Without it, the list has the key frames of Packets, except one that
-	// is cut off in an MP4 file without fragments.
+	// all of them. Without it, the list has the key frames of Packets.
 	FromIndex bool
 	// Frames are in the order in which the film is decoded. Their times can go back,
 	// because the clock of a recording can start again.
@@ -41,7 +40,8 @@ type KeyFrame struct {
 	// Time is the same as the file counts it, in units of the time base of the stream.
 	Time int64
 	// Position is where the file has to be read to find it again, or -1 if that is not
-	// known. In Matroska, that is the cluster with the picture.
+	// known. In Matroska, that is the cluster with the picture, or an earlier one if the
+	// file is damaged.
 	Position int64
 }
 

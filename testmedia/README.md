@@ -168,6 +168,7 @@ a wrong list. Their facts are not recorded.
 | `fragments-unknown-box-in-front.mp4` | A box that is seldom the first one comes before everything else |
 | `mp4-keys-not-listed.mp4`, `mp4-keys-listed-as-none.mp4` | The list of key frames is missing or empty, so only the pictures say which ones are |
 | `mp4-keys-not-listed-cut-off.mp4` | The list is missing too, and the file ends inside of the 6th key frame, in bytes that only fill it up |
+| `mp4-only-key-frames-cut-off.mp4` | MPEG-1, where every picture is a key frame and nothing lists them. The file ends inside of the 6th one |
 | `mov-only-key-frames.mov`, `mov-only-key-frames-listed-as-none.mov` | Motion JPEG, where every picture is a key frame. The list of key frames is missing or empty |
 | `mp4-samples-in-another-file.mp4` | The header says that the pictures and the sound are in another file |
 | `mp4-cut-off-behind-the-keys.mp4` | The header describes 20 s, but the file ends in a picture behind the last key frame |
