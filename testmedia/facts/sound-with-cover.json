@@ -1,0 +1,44 @@
+{
+  "Format": "mov,mp4,m4a,3gp,3g2,mj2",
+  "Start": "0.000000",
+  "Duration": "4.000000",
+  "DurationFrom": "container",
+  "Streams": [
+    {
+      "Kind": "audio",
+      "Codec": "aac",
+      "Profile": "LC",
+      "TimeBase": "1/48000",
+      "Start": "0.000000",
+      "Duration": "4.000000",
+      "End": "4.000000",
+      "Dispositions": [
+        "default"
+      ],
+      "Audio": {
+        "SampleRate": 48000,
+        "Channels": 2,
+        "Layout": "stereo"
+      }
+    },
+    {
+      "Kind": "video",
+      "Codec": "mjpeg",
+      "Profile": "Baseline",
+      "TimeBase": "1/90000",
+      "Dispositions": [
+        "attached_pic"
+      ],
+      "Video": {
+        "Width": 640,
+        "Height": 360,
+        "SampleAspectRatio": "1/1",
+        "PixelFormat": "yuvj420p",
+        "Depth": 8,
+        "Range": "pc",
+        "Matrix": "bt470bg",
+        "KeyFrame": true
+      }
+    }
+  ]
+}

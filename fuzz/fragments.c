@@ -35,6 +35,9 @@ enum {
     NO_TIMES = 4,     // no start and duration of the streams
     LAST_TIMES = 8,   // the largest ones
     PACKETS_FAIL = 16,
+    KEYS_FAIL = 32,
+    WHOLE_INDEX = 64, // FFmpeg shall read the head of every fragment
+    OPEN_AGAIN = 128,
 };
 
 enum {
@@ -126,6 +129,10 @@ int packets_send(void) {
     return options.flags & PACKETS_FAIL ? -1 : 0;
 }
 
+int keys_send(void) {
+    return options.flags & KEYS_FAIL ? -1 : 0;
+}
+
 void log_warning(const char *text) {
     (void)text;
 }
@@ -148,7 +155,26 @@ static struct {
     uint8_t buffer[READ_NORMAL];
     AVStream streams[STREAMS_MAX], *list[STREAMS_MAX];
     AVCodecParameters parameters[STREAMS_MAX];
+    MOVStreamContext samples; // of all streams
+    bool failed;              // once
 } fake;
+
+// What the header says about the samples is in the lowest bits of the jump, and then that the first
+// opening fails.
+enum {
+    SAMPLES_HERE = 1,
+    HAS_SAMPLES = 2,
+    HAS_KEYS = 4,
+    ONLY_KEYS = 8,
+    EMPTY_LIST = 16,
+    FAILS_ONCE = 32,
+};
+
+const AVCodecDescriptor *avcodec_descriptor_get(enum AVCodecID id) {
+    static const AVCodecDescriptor only_keys = {.props = AV_CODEC_PROP_INTRA_ONLY};
+    (void)id;
+    return options.jump & ONLY_KEYS ? &only_keys : NULL;
+}
 
 AVFormatContext *avformat_alloc_context(void) {
     return &fake.context;
@@ -172,10 +198,28 @@ AVIOContext *avio_alloc_context(unsigned char *buffer, int size, int write_flag,
                                 int (*read_)(void *, uint8_t *, int),
                                 int (*write_)(void *, const uint8_t *, int),
                                 int64_t (*seek_)(void *, int64_t, int)) {
-    (void)buffer, (void)size, (void)write_flag, (void)opaque, (void)write_;
+    fake.io.buffer = buffer;
+    (void)size, (void)write_flag, (void)opaque, (void)write_;
     fake.io.read_packet = read_;
     fake.io.seek = seek_;
     return &fake.io;
+}
+
+void avformat_close_input(AVFormatContext **context) {
+    check(*context == &fake.context, "it closes another file");
+    memset(*context, 0, sizeof **context);
+    *context = NULL;
+}
+
+void av_freep(void *pointer) {
+    check(*(void **)pointer == fake.buffer, "it frees another buffer");
+    *(void **)pointer = NULL;
+}
+
+void avio_context_free(AVIOContext **io) {
+    check(*io == &fake.io && !fake.io.buffer, "it frees something else, or before the buffer");
+    memset(&fake.io, 0, sizeof fake.io);
+    *io = NULL;
 }
 
 static void read_at(int64_t offset, int whence, int length) {
@@ -206,9 +250,18 @@ int avformat_open_input(AVFormatContext **context, const char *name, const AVInp
     read_at(INT64_MAX, SEEK_CUR, 1);
     read_at(INT64_MIN, SEEK_END, 1);
 
+    if (options.jump & FAILS_ONCE && !fake.failed) {
+        fake.failed = true;
+        avformat_close_input(context); // but nobody frees what is read with
+        return AVERROR_INVALIDDATA;
+    }
     AVFormatContext *ic = *context;
     fake.format.name = options.flags & NOT_MOV ? "matroska,webm" : "mov,mp4,m4a,3gp,3g2,mj2";
     fake.mov.trex_count = options.flags & HAS_DEFAULTS ? 1 : 0;
+    fake.samples.pb = options.jump & SAMPLES_HERE ? ic->pb : NULL;
+    fake.samples.sample_count = options.jump & HAS_SAMPLES ? 9 : 0;
+    fake.samples.keyframe_count = options.jump & HAS_KEYS ? 1 : 0;
+    fake.samples.keyframe_absent = options.jump & EMPTY_LIST ? 1 : 0;
     ic->iformat = &fake.format;
     ic->priv_data = &fake.mov;
     ic->streams = fake.list;
@@ -216,6 +269,7 @@ int avformat_open_input(AVFormatContext **context, const char *name, const AVInp
     for (unsigned i = 0; i < ic->nb_streams; i++) {
         AVStream *st = fake.list[i] = &fake.streams[i];
         st->id = (int)i + 1;
+        st->priv_data = &fake.samples;
         st->time_base = (AVRational){1, 48000};
         st->codecpar = &fake.parameters[i];
         st->codecpar->codec_type =
@@ -254,8 +308,40 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     file.requests = options.requests ? options.requests : REQUESTS_MAX;
     input_start(file_size(), file.bytes, file.requests);
     AVFormatContext *ic = NULL;
-    if (input_open(&ic, 0x34706d) < 0)
-        return 0;
+    bool whole_index = options.flags & WHOLE_INDEX;
+    if (input_open(&ic, 0x34706d, whole_index) < 0) {
+        check(!ic && !fake.io.read_packet, "it did not free everything");
+        check(!input.position && !input.window.length && !film.track_count && !film.fragmented,
+              "something of the file is still there");
+        if (input_open(&ic, 0x34706d, whole_index) < 0)
+            return 0;
+    }
+    if (options.flags & OPEN_AGAIN) {
+        int64_t made = input_requests();
+        // Finding the header must not depend on how much was read before.
+        for (int i = 0; i < HEAD_REQUESTS_MAX; i++)
+            input_load(0, 1);
+        typeof(film) before = film;
+        input_close(&ic);
+        check(!ic && !film.track_count && !film.fragmented, "something of the file is still there");
+        if (input_open(&ic, 0x34706d, whole_index) < 0)
+            return 0;
+        check(input_requests() >= made, "it forgot some requests");
+        check(input.over || !memcmp(&before, &film, sizeof film), "it found another header");
+    }
+    check(!whole_index || !(ic->flags & AVFMT_FLAG_IGNIDX), "FFmpeg does not read the whole index");
+    check(input_is(ic, options.flags & NOT_MOV ? "matroska" : "mov") && !input_is(ic, "mo"),
+          "this is another format");
+    if (!(options.flags & NOT_MOV) && ic->nb_streams) {
+        check(fragments_possible(ic) || !fragments_present(ic), "it forgot the fragments");
+        SampleTable table = fragments_sample_table(ic, &fake.streams[0]);
+        bool here = options.jump & SAMPLES_HERE;
+        // An empty list makes FFmpeg mark only the first sample, whatever else there is.
+        bool marked = options.jump & (HAS_KEYS | ONLY_KEYS) && !(options.jump & EMPTY_LIST);
+        marked |= !(options.jump & HAS_SAMPLES);
+        check(table == (here ? marked ? SAMPLES_MARKED : SAMPLES_UNMARKED : SAMPLES_ELSEWHERE),
+              "it says something else about the samples");
+    }
     StreamFacts facts[MAX_STREAMS];
     for (int i = 0; i < MAX_STREAMS; i++)
         facts[i] = (StreamFacts){

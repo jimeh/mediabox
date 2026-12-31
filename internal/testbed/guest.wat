@@ -4,10 +4,11 @@
   (import "mediabox" "read" (func $read (param i64 i32 i32) (result i32)))
   (import "mediabox" "record" (func $record (param i32 i32 i32) (result i32)))
   (import "mediabox" "warn" (func $warn (param i32 i32 i32)))
-  ;; Page 0 has constant text, 1 to 3 have the commands, 4 to 7 what "read" returns.
+  ;; Page 0 has constant text and the parameters, 1 to 3 have the commands, 4 to 7 what "read" returns.
   (memory (export "memory") 8 16384)
   (data (i32.const 16) "demuxer\00the packet %d is damaged\00the index is missing\00")
   (func (export "_initialize"))
+  (func (export "parameters") (result i32) (i32.const 0x400))
 
   (func $recurse (param i32) (result i32)
     (i32.add (call $recurse (i32.add (local.get 0) (i32.const 1))) (local.get 0)))
@@ -49,6 +50,12 @@
         (call $warn (i32.load8_u (local.get $at))
           (i32.add (local.get $at) (i32.const 5)) (local.get $n))
         (local.set $at (i32.add (local.get $at) (i32.add (local.get $n) (i32.const 5))))
+        (br $next)))
+      ;; parameters: kind u8, length u32, of a record with them
+      (if (i32.eq (local.get $command) (i32.const 0x70)) (then
+        (drop (call $record (i32.load8_u (local.get $at)) (i32.const 0x400)
+          (i32.load offset=1 (local.get $at))))
+        (local.set $at (i32.add (local.get $at) (i32.const 5)))
         (br $next)))
       ;; read: offset i64, length u32
       (if (i32.eq (local.get $command) (i32.const 0x72)) (then

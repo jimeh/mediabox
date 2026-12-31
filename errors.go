@@ -28,6 +28,9 @@ const (
 	ReasonOutside Reason = "outside"
 	// ReasonInvalid means that the file is damaged or not a media file.
 	ReasonInvalid Reason = "invalid"
+	// ReasonNoStream means that the file has no film, or that the stream which the
+	// caller chose is not one.
+	ReasonNoStream Reason = "no-stream"
 	// ReasonUnsupported means that FFmpeg, or this build of it, cannot read this
 	// kind of file.
 	ReasonUnsupported Reason = "unsupported"
@@ -105,6 +108,8 @@ func (r Reason) text() string {
 		return "the module asked for bytes outside of the file"
 	case ReasonInvalid:
 		return "the file is damaged or not a media file"
+	case ReasonNoStream:
+		return "the file has no such stream"
 	case ReasonUnsupported:
 		return "the file is of a kind that is not supported"
 	case ReasonFailed:
@@ -144,8 +149,10 @@ func codeReason(code int32) Reason {
 	switch code {
 	case codeNoMemory:
 		return ReasonMemory
-	case codeInvalidData, codeEndOfFile, codeNoStream:
+	case codeInvalidData, codeEndOfFile:
 		return ReasonInvalid
+	case codeNoStream:
+		return ReasonNoStream
 	case codeNoFunction, codeNotSupported, codePatchWelcome,
 		codeNoDemuxer, codeNoDecoder, codeNoProtocol, codeBitstreamNone:
 		return ReasonUnsupported

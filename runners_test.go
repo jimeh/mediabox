@@ -2,11 +2,14 @@ package mediabox
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jimeh/mediabox/internal/testbed"
@@ -235,6 +238,139 @@ func TestPacketsUntilAnError(t *testing.T) {
 				t.Errorf("got %+v", got)
 			}
 		})
+	}
+}
+
+// The parameters of the job reach the module in both runners, and those that it does not
+// have are 0. The record of the origin begins with the number of the stream, and the
+// module gives back what it got.
+func TestRunnersPassParameters(t *testing.T) {
+	const chosen = 5
+	script := testbed.Script(nil).Parameters(wire.RecordKeyFramesFrom, wire.KeyFramesFromSize).
+		Parameters(wire.RecordKeyFrames, wire.KeyFrameSize)
+	want := &KeyFrames{Stream: chosen, Frames: []KeyFrame{{Start: chosen * time.Microsecond}}}
+	for _, e := range []*Engine{
+		newTestEngine(t, Config{Program: testbed.Program(t, "script")}, builtFiles{}),
+		newTestEngine(t, Config{Backend: Wazero}, builtFiles{module: file(testbed.Guest)}),
+	} {
+		got, report, err := e.KeyFrames(t.Context(), scriptSource(script), KeyFrameOptions{Stream: ptr(chosen)})
+		wantReason(t, "", report, err)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%v: got %+v, want %+v", e.Backend(), got, want)
+		}
+		// The smallest number is no stream, and its lower half is 0.
+		script := testbed.Script(nil).Parameters(wire.RecordKeyFramesFrom, wire.KeyFramesFromSize)
+		_, report, err = e.KeyFrames(t.Context(), scriptSource(script), KeyFrameOptions{})
+		wantReason(t, ReasonProtocol, report, err)
+	}
+}
+
+// The reasons that keep the list of packets keep the one of key frames too, but only
+// once the module has said where it comes from.
+func TestKeyFramesUntilAnError(t *testing.T) {
+	from, frames := keyFramesFrom(1, 1), keyFrames(keyFrame(0, 0, 0), keyFrame(7, 1, -1))
+	origin := testbed.Script(nil).Record(from.kind, from.data)
+	begun := origin.Record(frames.kind, frames.data)
+	want := &KeyFrames{Stream: 1, FromIndex: true, Frames: []KeyFrame{{}, {Start: 7 * time.Microsecond, Time: 1, Position: -1}}}
+	for _, e := range []*Engine{
+		newTestEngine(t, Config{Program: testbed.Program(t, "script")}, builtFiles{}),
+		newTestEngine(t, Config{Backend: Wazero}, builtFiles{module: file(testbed.Guest)}),
+	} {
+		for _, test := range []struct {
+			name   string
+			script testbed.Script
+			limits Limits
+			reason Reason
+			want   *KeyFrames
+		}{
+			{"to the end", begun, Limits{}, "", want},
+			{"no key frame", origin, Limits{}, "", &KeyFrames{Stream: 1, FromIndex: true}},
+			{"no origin", nil, Limits{}, ReasonProtocol, nil},
+			{"output", begun.Record(frames.kind, frames.data), Limits{Output: 100}, ReasonOutput, want},
+			{"bytes", begun.Read(0, 10).Read(0, 10), Limits{ReadBytes: 110}, ReasonBytes, want},
+			{"requests", begun.Read(0, 1).Read(0, 1), Limits{Requests: 2}, ReasonRequests, want},
+			{"memory", begun.Grow().Code(codeNoMemory), Limits{Memory: 4 << 20}, ReasonMemory, want},
+			{"damaged", begun.Code(codeInvalidData), Limits{}, ReasonInvalid, want},
+			{"requests before the origin", testbed.Script(nil).Read(0, 1).Again(), Limits{Requests: 2}, ReasonRequests, nil},
+			{"damaged before the origin", testbed.Script(nil).Code(codeInvalidData), Limits{}, ReasonInvalid, nil},
+			{"no film", testbed.Script(nil).Code(codeNoStream), Limits{}, ReasonNoStream, nil},
+			{"a stream that is gone", begun.Code(codeNoStream), Limits{}, ReasonNoStream, nil},
+			{"a trap", begun.Trap(), Limits{}, ReasonTrap, nil},
+			{"unsupported", begun.Code(codeNoDemuxer), Limits{}, ReasonUnsupported, nil},
+			{"a record that is refused", begun.Record(from.kind, from.data), Limits{}, ReasonProtocol, nil},
+		} {
+			t.Run(e.Backend().String()+"/"+test.name, func(t *testing.T) {
+				got, report, err := e.KeyFrames(t.Context(), scriptSource(test.script), KeyFrameOptions{Limits: test.limits})
+				wantReason(t, test.reason, report, err)
+				if !reflect.DeepEqual(got, test.want) {
+					t.Errorf("got %+v, want %+v", got, test.want)
+				}
+			})
+		}
+	}
+}
+
+// A run that a time limit ends keeps the list. The clock of the test is not a real one.
+func TestKeyFramesUntilATimeLimit(t *testing.T) {
+	from, frames := keyFramesFrom(0, 0), keyFrames(keyFrame(0, 0, 0))
+	script := testbed.Script(nil).Record(from.kind, from.data).Record(frames.kind, frames.data).Loop()
+	for reason, limits := range map[Reason]Limits{
+		ReasonWork: {Work: time.Second}, ReasonTime: {Total: time.Second},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			e := pipedEngine(t, testbed.Serve)
+			got, report, err := e.KeyFrames(t.Context(), scriptSource(script), KeyFrameOptions{Limits: limits})
+			wantReason(t, reason, report, err)
+			if got == nil || len(got.Frames) != 1 {
+				t.Errorf("%s: got %+v", reason, got)
+			}
+		})
+	}
+}
+
+func TestKeyFrameArguments(t *testing.T) {
+	e := pipedEngine(t, testbed.Serve)
+	for _, stream := range []int{-1, wire.MaxStreams} {
+		got, report, err := e.KeyFrames(t.Context(), scriptSource(nil), KeyFrameOptions{Stream: ptr(stream)})
+		var of *Error
+		if got != nil || err == nil || errors.As(err, &of) || report.Reason != "" || report.Backend != Native {
+			t.Errorf("stream %d: got %+v, %+v, %v", stream, got, report, err)
+		}
+	}
+	_, report, err := e.KeyFrames(t.Context(), Source{ReadAt: scriptSource(nil).ReadAt, Size: -1}, KeyFrameOptions{})
+	if err == nil || report.Reason != "" {
+		t.Errorf("a negative size: got %+v, %v", report, err)
+	}
+}
+
+func TestDefaultKeyFrameLimits(t *testing.T) {
+	for _, test := range []struct {
+		size            int64
+		bytes, requests int64
+		work, total     time.Duration
+	}{
+		{0, 64 << 20, 1 << 10, 30 * time.Second, 5 * time.Minute},
+		{-1, 64 << 20, 1 << 10, 30 * time.Second, 5 * time.Minute},
+		{3 << 30, 6<<30 + 64<<20, 3<<15 + 1<<10, time.Minute, 11 * time.Minute},
+		{math.MaxInt64, math.MaxInt64, math.MaxInt64 >> 16, math.MaxInt64, math.MaxInt64},
+	} {
+		want := Limits{
+			Memory: 256 << 20, ReadBytes: test.bytes, Requests: test.requests, Output: 16 << 20,
+			Work: test.work, Total: test.total,
+		}
+		if got := DefaultKeyFrameLimits(test.size); got != want {
+			t.Errorf("%d bytes: got %+v, want %+v", test.size, got, want)
+		}
+	}
+	// What the caller did not set is that of the job.
+	e := pipedEngine(t, testbed.Serve)
+	from := keyFramesFrom(0, 0)
+	source := scriptSource(testbed.Script(nil).Record(from.kind, from.data))
+	_, report, err := e.KeyFrames(t.Context(), source, KeyFrameOptions{Limits: Limits{Requests: 9}})
+	want := DefaultKeyFrameLimits(source.Size)
+	want.Requests = 9
+	if err != nil || report.Limits != want {
+		t.Errorf("got %+v, %v, want %+v", report.Limits, err, want)
 	}
 }
 

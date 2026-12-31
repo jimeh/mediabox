@@ -63,6 +63,33 @@ func TestHostileFiles(t *testing.T) {
 	}
 }
 
+// The same files, when only their key frames are asked for. The other limits are those
+// that a caller has.
+func TestHostileFilesKeyFrames(t *testing.T) {
+	files := media(t, "hostile")
+	for _, m := range files {
+		for _, backend := range backends {
+			t.Run(strings.TrimSuffix(m.name, filepath.Ext(m.name))+"/"+backend.String(), func(t *testing.T) {
+				t.Parallel()
+				options := mediabox.KeyFrameOptions{Limits: mediabox.Limits{Work: 10 * time.Second}}
+				e := engine(t, backend)
+				start := time.Now()
+				_, report, err := e.KeyFrames(t.Context(), m.open(t), options)
+				took := time.Since(start)
+				t.Logf("%s: %q after %v, %v work, %d MiB of memory, %d MiB in %d requests", m.name, report.Reason,
+					took.Round(time.Millisecond), report.Work.Round(time.Millisecond), report.PeakMemory>>20,
+					report.ReadBytes>>20, report.Requests)
+				if !acceptable(report.Reason) {
+					t.Errorf("it ended with %v", err)
+				}
+				if exceeded(report, took) {
+					t.Errorf("a limit was exceeded: it took %v, %+v", took, report)
+				}
+			})
+		}
+	}
+}
+
 // meeting is a place where a run arrives once.
 type meeting struct {
 	arrive  func()
@@ -93,7 +120,7 @@ func meet(source mediabox.Source, here, there meeting) mediabox.Source {
 // acceptable says if a file may end a run for this reason.
 func acceptable(reason mediabox.Reason) bool {
 	switch reason {
-	case "", mediabox.ReasonInvalid, mediabox.ReasonUnsupported, mediabox.ReasonFailed,
+	case "", mediabox.ReasonInvalid, mediabox.ReasonNoStream, mediabox.ReasonUnsupported, mediabox.ReasonFailed,
 		mediabox.ReasonMemory, mediabox.ReasonBytes, mediabox.ReasonRequests, mediabox.ReasonOutput,
 		mediabox.ReasonWork, mediabox.ReasonTime:
 		return true

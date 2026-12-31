@@ -113,6 +113,11 @@ EXPORT("_initialize") void initialize(void) {
 #endif
 }
 
+// The host asks for this only if the job has parameters.
+EXPORT("parameters") int32_t parameters(void) {
+    return BAD_POINTER;
+}
+
 EXPORT("run")
 int32_t run(int32_t job, int32_t flags, int64_t size, int64_t extension, int64_t read_bytes,
             int64_t requests) {

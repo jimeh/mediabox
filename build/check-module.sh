@@ -8,6 +8,7 @@ import mediabox.record (i32, i32, i32) -> i32
 import mediabox.warn (i32, i32, i32) -> nil
 export _initialize () -> nil
 export memory
+export parameters () -> i32
 export run (i32, i32, i64, i64, i64, i64) -> i32
 memory max=16384'
 

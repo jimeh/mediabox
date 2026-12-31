@@ -123,10 +123,14 @@ func (c *changes) try(number uint64) {
 	job := "probe"
 	var report mediabox.Report
 	start := time.Now()
-	if number%4 == 0 {
+	switch number % 4 {
+	case 0:
 		job = "packets"
 		_, report, _ = e.Packets(c.Context(), source, mediabox.PacketOptions{Limits: limits})
-	} else {
+	case 1:
+		job = "keyframes"
+		_, report, _ = e.KeyFrames(c.Context(), source, mediabox.KeyFrameOptions{Limits: limits})
+	default:
 		_, report, _ = e.Probe(c.Context(), source, mediabox.ProbeOptions{Limits: limits, Tags: true, CodecHeaders: true})
 	}
 	took := time.Since(start)
@@ -141,7 +145,7 @@ func (c *changes) try(number uint64) {
 	c.seen[kind] = true
 	c.mu.Unlock()
 
-	ordinary := []mediabox.Reason{"", mediabox.ReasonInvalid, mediabox.ReasonUnsupported, mediabox.ReasonFailed}
+	ordinary := []mediabox.Reason{"", mediabox.ReasonInvalid, mediabox.ReasonNoStream, mediabox.ReasonUnsupported, mediabox.ReasonFailed}
 	// One file is enough for each place where a limit works as it should.
 	if !wrong && !trap && (slices.Contains(ordinary, report.Reason) || !first) {
 		return

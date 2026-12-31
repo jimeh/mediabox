@@ -1,0 +1,41 @@
+{
+  "Format": "matroska,webm",
+  "Start": "0.000000",
+  "Duration": "7204.672000",
+  "DurationFrom": "container",
+  "Streams": [
+    {
+      "Kind": "video",
+      "Codec": "h264",
+      "Profile": "High",
+      "Level": 12,
+      "TimeBase": "1/1000",
+      "Start": "0.000000",
+      "End": "7204.660000",
+      "Video": {
+        "Width": 320,
+        "Height": 180,
+        "SampleAspectRatio": "1/1",
+        "FrameRate": "24000/1001",
+        "PixelFormat": "yuv420p",
+        "Depth": 8,
+        "FieldOrder": "progressive",
+        "Range": "tv",
+        "KeyFrame": true
+      }
+    },
+    {
+      "Kind": "audio",
+      "Codec": "aac",
+      "Profile": "LC",
+      "TimeBase": "1/1000",
+      "Start": "0.000000",
+      "End": "7204.651000",
+      "Audio": {
+        "SampleRate": 48000,
+        "Channels": 1,
+        "Layout": "mono"
+      }
+    }
+  ]
+}

@@ -28,6 +28,8 @@ stopped when it reaches a limit.
   raw headers of the codecs.
 - **List packets.** Get the time, size and position of every packet, without any
   picture or sound data.
+- **List key frames.** Get the time and position of every key frame of a film. If the
+  file has an index, that often needs only a small part of the file.
 - **Read from anywhere.** A source is one function that reads a range of bytes,
   so a file can be on disk, in an object store or somewhere else.
 - **Set limits.** You control how much memory, input, output and time each run
@@ -138,9 +140,12 @@ mediabox probe film.mkv
 ## Limits
 
 Each run ends when it reaches one of its limits, and `Report.Reason` says which.
-You can set them for each run in `ProbeOptions` and `PacketOptions`. The defaults
-are enough to probe nearly every file, but `Packets` reads the whole file and
-needs higher ones for all but small files:
+You can set them for each run in `ProbeOptions`, `PacketOptions` and
+`KeyFrameOptions`. The defaults are enough to probe nearly every file, but `Packets`
+reads the whole file and needs higher ones for all but small files. `KeyFrames` has
+[defaults of its own](docs/key-frames.md#limits), which grow with the size of the file.
+
+These are the defaults of `Probe` and `Packets`:
 
 | Limit | Default | What it covers |
 | --- | --- | --- |
@@ -159,6 +164,7 @@ limit and 160 MiB more from your process.
 
 - [API reference](https://pkg.go.dev/github.com/jimeh/mediabox)
 - [What the facts mean](docs/probing.md), and where they differ from `ffprobe`
+- [Key frames](docs/key-frames.md): where they come from, and what listing them costs
 - [Design](docs/design.md): how the isolation works, and what it does not protect
   against
 - [Build and delivery](docs/build.md): how to get, build and pin the files, and

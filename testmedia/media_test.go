@@ -2,7 +2,7 @@
 // API and with both runners.
 //
 // The variable MEDIABOX_MEDIA is the folder with the files, in the folders
-// "files", "long", "hostile" and "public". It can also have only the files of
+// "files", "long", "hostile", "keys" and "public". It can also have only the files of
 // small.txt, without a folder around them. A test is skipped if it needs a folder
 // that is not there, but fails if a file is missing in one that is. Without the
 // variable, every test is skipped. scripts/test-media.sh runs the tests in a
@@ -35,7 +35,7 @@ const ffprobe = "/ffprobe"
 
 // medium is one file to test.
 type medium struct {
-	group string // "small", "files", "long", "hostile" or "public"
+	group string // "small", "files", "long", "hostile", "keys" or "public"
 	name  string
 	path  string
 	size  int64
@@ -51,7 +51,7 @@ func media(t testing.TB, groups ...string) []medium {
 		t.Skip("MEDIABOX_MEDIA is not set, run: mise run test:media")
 	}
 	there := map[string]bool{}
-	for _, group := range []string{"files", "long", "hostile", "public"} {
+	for _, group := range []string{"files", "long", "hostile", "keys", "public"} {
 		_, err := os.Stat(filepath.Join(folder, group))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
@@ -68,7 +68,7 @@ func media(t testing.TB, groups ...string) []medium {
 			all[group] = append(all[group], medium{group: group, name: filepath.Base(path), path: path, size: info.Size()})
 		}
 	}
-	for _, group := range []string{"files", "long", "hostile"} {
+	for _, group := range []string{"files", "long", "hostile", "keys"} {
 		if !there[group] {
 			continue
 		}
@@ -85,7 +85,7 @@ func media(t testing.TB, groups ...string) []medium {
 			if !slices.ContainsFunc(all["files"], func(m medium) bool { return m.name == row[0] }) {
 				t.Fatalf("%s of small.txt is missing", row[0])
 			}
-		} else if !there["long"] && !there["hostile"] && !there["public"] {
+		} else if !there["long"] && !there["hostile"] && !there["keys"] && !there["public"] {
 			add("small", filepath.Join(folder, row[0]))
 		}
 	}
@@ -193,15 +193,15 @@ func probe(t testing.TB, m medium, backend mediabox.Backend) (*mediabox.Probe, m
 }
 
 // packets returns the packets of a healthy file, or those before the end of one
-// that is cut off. The limits are those of a caller who wants all of a small file.
+// that is cut off or damaged. The limits are those of a caller who wants all of a small file.
 func packets(t testing.TB, m medium, backend mediabox.Backend) (*mediabox.Packets, mediabox.Report) {
 	t.Helper()
 	list, report, err := engine(t, backend).Packets(t.Context(), m.open(t), mediabox.PacketOptions{Limits: whole(m)})
+	want := damaged[m.name]
 	if m.name == "fragments-cut-off.mp4" {
-		if report.Reason != mediabox.ReasonInvalid || list == nil {
-			t.Fatalf("%v: %v, %+v", backend, err, report)
-		}
-	} else if err != nil {
+		want = mediabox.ReasonInvalid
+	}
+	if report.Reason != want || list == nil {
 		t.Fatalf("%v: %v, %+v", backend, err, report)
 	}
 	return list, report

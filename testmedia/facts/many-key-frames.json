@@ -1,0 +1,28 @@
+{
+  "Format": "matroska,webm",
+  "Start": "0.000000",
+  "Duration": "2000.000000",
+  "DurationFrom": "container",
+  "Streams": [
+    {
+      "Kind": "video",
+      "Codec": "h264",
+      "Profile": "High",
+      "Level": 10,
+      "TimeBase": "1/1000",
+      "Start": "0.000000",
+      "End": "2000.000000",
+      "Video": {
+        "Width": 32,
+        "Height": 32,
+        "SampleAspectRatio": "1/1",
+        "FrameRate": "25/1",
+        "PixelFormat": "yuv420p",
+        "Depth": 8,
+        "FieldOrder": "progressive",
+        "Range": "tv",
+        "KeyFrame": true
+      }
+    }
+  ]
+}

@@ -3,13 +3,15 @@ package mediabox
 import (
 	"cmp"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/jimeh/mediabox/internal/wire"
 )
 
 // Limits end a run that needs more than the caller wants to give. A field that
-// is zero has the value of DefaultLimits. There is no way to turn a limit off.
+// is zero has the value of DefaultLimits, or of DefaultKeyFrameLimits for
+// Engine.KeyFrames. There is no way to turn a limit off.
 type Limits struct {
 	// Memory is the memory of the module, in bytes. It is rounded down to 64 KiB
 	// and can be at most 1 GiB. The runner itself needs some more. With Wazero, a
@@ -44,13 +46,39 @@ func DefaultLimits() Limits {
 	}
 }
 
-// complete fills in the defaults, and refuses limits that no run can have.
+// DefaultKeyFrameLimits returns limits that are enough to list the key frames of
+// nearly every file of this size, also if it has to be read from start to end:
+// 256 MiB of memory, 64 MiB and twice the size of the file in requests of 64 KiB,
+// 16 MiB of output, 30 seconds of work and 10 more for each GiB, and in all 5
+// minutes and 2 more for each GiB.
+func DefaultKeyFrameLimits(size int64) Limits {
+	size = max(size, 0)
+	const perGiB = 1 << 10 // MiB
+	bytes := grow(64<<20, 2, size)
+	return Limits{
+		Memory:    256 << 20,
+		ReadBytes: bytes,
+		Requests:  bytes / (64 << 10),
+		Output:    16 << 20,
+		Work:      time.Duration(grow(int64(30*time.Second), int64(10*time.Second/perGiB), size>>20)),
+		Total:     time.Duration(grow(int64(5*time.Minute), int64(2*time.Minute/perGiB), size>>20)),
+	}
+}
+
+// grow returns base + each*count, or the largest number if that is less.
+func grow(base, each, count int64) int64 {
+	if count > (math.MaxInt64-base)/each {
+		return math.MaxInt64
+	}
+	return base + each*count
+}
+
+// complete fills in the defaults d, and refuses limits that no run can have.
 // pages is the memory that the module starts with.
-func (l Limits) complete(pages uint32) (Limits, error) {
+func (l Limits) complete(pages uint32, d Limits) (Limits, error) {
 	if min(l.Memory, l.ReadBytes, l.Requests, l.Output, int64(l.Work), int64(l.Total)) < 0 {
 		return l, errors.New("mediabox: a limit is negative")
 	}
-	d := DefaultLimits()
 	l = Limits{
 		Memory:    cmp.Or(l.Memory, d.Memory),
 		ReadBytes: cmp.Or(l.ReadBytes, d.ReadBytes),

@@ -64,6 +64,14 @@ func TestHostileModule(t *testing.T) {
 				t.Errorf("got %s", all)
 			}
 		})
+		t.Run(fmt.Sprintf("%v/parameters", backend), func(t *testing.T) {
+			// It wants the parameters outside of its memory. Only this job has some.
+			got, report, err := e.KeyFrames(t.Context(), FromReaderAt(strings.NewReader(text), 16), KeyFrameOptions{})
+			wantReason(t, ReasonTrap, report, err)
+			if got != nil || report.Requests != 0 {
+				t.Errorf("got %+v, %+v", got, report)
+			}
+		})
 		t.Run(fmt.Sprintf("%v/healthy again", backend), func(t *testing.T) {
 			_, report, err := e.Probe(t.Context(), FromReaderAt(strings.NewReader(text), 16), ProbeOptions{})
 			wantReason(t, "", report, err)

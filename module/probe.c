@@ -21,12 +21,6 @@ typedef struct Probe {
     bool read_to_end;
 } Probe;
 
-static bool is_format(const AVFormatContext *ic, const char *name) {
-    const char *names = ic->iformat->name;
-    size_t length = strlen(name);
-    return !strncmp(names, name, length) && (!names[length] || names[length] == ',');
-}
-
 // --- times ---
 
 static int64_t to_us(int64_t ticks, const AVStream *st) {
@@ -47,7 +41,7 @@ static void read_header_times(Probe *probe) {
 
 // Adds the times that FFmpeg measured. It has seen times of a stream if it knows its first one.
 static void read_measured_times(Probe *probe) {
-    bool measured = is_format(probe->ic, "mpegts") || is_format(probe->ic, "mpeg");
+    bool measured = input_is(probe->ic, "mpegts") || input_is(probe->ic, "mpeg");
     for (int i = 0; i < probe->stream_count; i++) {
         AVStream *st = probe->ic->streams[i];
         StreamFacts *facts = &probe->streams[i];
@@ -56,7 +50,7 @@ static void read_measured_times(Probe *probe) {
             facts->start = st->start_time;
         // The index has the times of decoding. Those of a film are not the ones of showing, which
         // pictures_read() finds.
-        else if (facts->start == AV_NOPTS_VALUE && is_format(probe->ic, "mov") &&
+        else if (facts->start == AV_NOPTS_VALUE && input_is(probe->ic, "mov") &&
                  !stream_is_moving(st) && avformat_index_get_entries_count(st) > 0)
             facts->start = avformat_index_get_entry(st, 0)->timestamp;
         if (measured && seen && st->duration > 0)
@@ -66,8 +60,8 @@ static void read_measured_times(Probe *probe) {
 
 // The header of an MP4 file knows where each track ends, and FFmpeg measures it in MPEG streams.
 static void read_ends(Probe *probe) {
-    if (!is_format(probe->ic, "mov") && !is_format(probe->ic, "mpegts") &&
-        !is_format(probe->ic, "mpeg"))
+    if (!input_is(probe->ic, "mov") && !input_is(probe->ic, "mpegts") &&
+        !input_is(probe->ic, "mpeg"))
         return;
     for (int i = 0; i < probe->stream_count; i++) {
         StreamFacts *facts = &probe->streams[i];
@@ -506,14 +500,14 @@ static int read_facts(Probe *probe) {
     read_ends(probe);
     if (err >= 0 && fragments_present(ic))
         read_fragment_times(probe);
-    if (err >= 0 && is_format(ic, "matroska"))
+    if (err >= 0 && input_is(ic, "matroska"))
         err = ending_read(ic, probe->streams);
     return err;
 }
 
 int probe_run(uint64_t extension, int flags) {
     static Probe probe;
-    int err = input_open(&probe.ic, extension);
+    int err = input_open(&probe.ic, extension, false);
     if (err < 0)
         return err;
     read_header_times(&probe);

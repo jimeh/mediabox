@@ -15,6 +15,7 @@ scripts/test-c.sh host -max_total_time=600 seeds/host   # one fuzzer, with flags
 | `host` | `host/main.c`, in a process of its own for each input, over real pipes. The module in it is the small one of the Go tests | AddressSanitizer and UndefinedBehaviorSanitizer |
 | `host-thread` | The same, for the answers that its two threads share | ThreadSanitizer |
 | `fragments` | `module/fragments.c` and `module/io.c`, with a file from memory in place of the host | AddressSanitizer and UndefinedBehaviorSanitizer, as 32-bit code |
+| `keys` | `module/keys.c`, with a list of packets and an index in place of FFmpeg | The same as `fragments` |
 
 They run at the same time in the image `mediabox-fuzz`, without a network. `seeds.py` makes
 the inputs that they start with. After that, the test runs all inputs in a build that
@@ -28,10 +29,21 @@ The harnesses also check what a sanitizer cannot see:
   answer that is there.
 - `fragments.c` checks each request against the file, the limits and the buffer that it is
   for, and compares what FFmpeg would get with the file.
+- `keys.c` checks that the list has exactly the key frames of the packets if it does not use the
+  index, or if the index is right. The index can stop early, have wrong places and times, or name
+  pictures behind the end of the file, and times can go back and repeat. The parser can find other
+  key frames than the file marks, a block of Matroska can be marked and have no picture, and the file
+  can end inside of a picture. If the module uses an index that is wrong, then nothing that was read
+  may contradict it, its places have to grow, and its last entry has to be right. A key frame of
+  Matroska can have the place of an earlier block with the same time.
+  An MP4 file in fragments has to be opened as for its packets first, and then for its index. That
+  second opening can fail, and it says another start of the file, which must not be used. All other
+  files may only be opened again if their index is refused.
+  The index moves in the memory with every call, so a pointer that is used too long is a fault.
 
-`fragments` tries thousands of inputs in a second. `host` starts a process for each, and only
-tries about 50. In a minute it does little more than the inputs of `seeds.py` and their
-closest changes, so run it for longer after a change of `host/main.c`.
+`fragments` and `keys` try thousands of inputs in a second. `host` starts a process for each,
+and only tries about 50. In a minute it does little more than the inputs of `seeds.py` and
+their closest changes, so run it for longer after a change of `host/main.c`.
 
 The compiler is clang from Debian, because none of the toolchain can do all of this. The
 clang of wasi-sdk only makes WebAssembly, Zig has no runtime for AddressSanitizer, and gcc
@@ -52,10 +64,10 @@ to see what. When the fix is released, add the input to `seeds.py`.
 
 ## What it can miss or make up
 
-The module is really compiled to WebAssembly. `fragments` is built as 32-bit code for x86,
-where `long`, `size_t` and pointers have 4 bytes and `int64_t` is aligned to 8, as in wasm32.
-So a calculation that overflows only with these sizes does so here too. 64-bit code would miss
-it.
+The module is really compiled to WebAssembly. `fragments` and `keys` are built as 32-bit code
+for x86, where `long`, `size_t` and pointers have 4 bytes and `int64_t` is aligned to 8, as in
+wasm32. So a calculation that overflows only with these sizes does so here too. 64-bit code
+would miss it.
 
 These differences remain:
 
@@ -67,10 +79,12 @@ These differences remain:
   files with changed media.
 - **The stack and the memory are larger** than the 4 MiB and the limit that the module has.
   So it does not find too deep calls, or what happens when memory runs out.
-- **FFmpeg is a stand-in** that only reads and jumps, and says which streams there are. Real
-  FFmpeg could call our functions in another order.
-- **A wrong result is no fault.** A box that is read past its end, but within the bytes that
-  were received, is not found. `testmedia/fragments_test.go` checks the results.
+- **FFmpeg is a stand-in.** For `fragments` it only reads and jumps, and says which streams
+  there are. For `keys` it has packets, and an index that it sorts, changes while it reads, and
+  follows to wrong places as FFmpeg does for each format. Real FFmpeg could still do some of this
+  in another way. `testmedia/keyframes_test.go` compares real files with their packets.
+- **A wrong result of `fragments` is no fault.** A box that is read past its end, but within
+  the bytes that were received, is not found. `testmedia/fragments_test.go` checks the results.
 - **A cast hides a lost part of a number**, because it says that this is wanted.
 - **Variables that were never set** are not found, because that needs MemorySanitizer, which
   has no 32-bit version.

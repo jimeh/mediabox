@@ -33,6 +33,8 @@ enum { EXIT_PARENT_GONE = 3, EXIT_BAD_FRAME = 4 };
 enum {
     HEAD_LENGTH = 5,
     ANSWER_MAX = 256 << 10,
+    START_LENGTH = 40, // without its parameters
+    PARAMETERS_MAX = 32,
     FILL_MAX = 1 << 20,
     OUTPUT_MAX = 1 << 20,   // after that the parent ends, because the module can write for ever
     SILENCE_MAX_MS = 50,    // the same, because it can compute for ever
@@ -183,10 +185,12 @@ static void send_start(Parent *parent) {
         uint32_t length = get_length(head);
         // A second byte that is not there can be filled with a zero.
         bool ends_early = rest == HEAD_LENGTH + 1 && parent->fill;
-        bool same_version = rest > HEAD_LENGTH && head[5] == 1 &&
+        bool same_version = rest > HEAD_LENGTH && head[5] == 2 &&
                             (ends_early || (rest > HEAD_LENGTH + 1 && !head[6]));
         parent->wrong =
-            head[0] != 'S' || length < 2 || length > 1024 || (same_version && length != 40);
+            head[0] != 'S' || length < 2 || length > 1024 ||
+            (same_version &&
+             (length < START_LENGTH || length > START_LENGTH + 8 * PARAMETERS_MAX || length % 8));
     }
     send_frame(parent);
 }

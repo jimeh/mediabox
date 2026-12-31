@@ -3,6 +3,7 @@ package mediabox
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -25,6 +26,22 @@ func packet(stream, flags uint32, at int64) []byte {
 		b = binary.LittleEndian.AppendUint64(b, uint64(n))
 	}
 	return binary.LittleEndian.AppendUint64(b, 7)
+}
+
+// keyFramesFrom says which stream the key frames are of, and if they came from an index.
+func keyFramesFrom(stream, indexed uint32) entry {
+	b := binary.LittleEndian.AppendUint32(nil, stream)
+	return entry{wire.RecordKeyFramesFrom, string(binary.LittleEndian.AppendUint32(b, indexed))}
+}
+
+func keyFrame(us, ticks, position int64) string {
+	b := binary.LittleEndian.AppendUint64(nil, uint64(us))
+	b = binary.LittleEndian.AppendUint64(b, uint64(ticks))
+	return string(binary.LittleEndian.AppendUint64(b, uint64(position)))
+}
+
+func keyFrames(frames ...string) entry {
+	return entry{wire.RecordKeyFrames, strings.Join(frames, "")}
 }
 
 type entry struct {
@@ -386,6 +403,74 @@ func TestPacketsThatAreRefused(t *testing.T) {
 				t.Errorf("got %v, want %v", err, test.want)
 			}
 		})
+	}
+}
+
+func TestKeyFrames(t *testing.T) {
+	const most = math.MaxInt64 / 1000 / 2 // microseconds in half of the longest Duration
+	r := newKeyFrameRecords(ptr(255), 100)
+	err := addAll(r, []entry{
+		keyFramesFrom(255, 1),
+		keyFrames(keyFrame(-most, math.MinInt64+1, -1), keyFrame(most, math.MaxInt64, 99)),
+		// Times may go back.
+		keyFrames(keyFrame(1500, 3, 0)),
+	})
+	want := &KeyFrames{Stream: 255, FromIndex: true, Frames: []KeyFrame{
+		{Start: -most * time.Microsecond, Time: math.MinInt64 + 1, Position: -1},
+		{Start: most * time.Microsecond, Time: math.MaxInt64, Position: 99},
+		{Start: 1500 * time.Microsecond, Time: 3, Position: 0},
+	}}
+	if err != nil || !reflect.DeepEqual(r.keyFrames, want) {
+		t.Errorf("got %+v, %v", r.keyFrames, err)
+	}
+	// A film without a key frame is a result too.
+	r = newKeyFrameRecords(nil, 100)
+	if err := addAll(r, []entry{keyFramesFrom(3, 0)}); err != nil || !reflect.DeepEqual(r.keyFrames, &KeyFrames{Stream: 3}) {
+		t.Errorf("got %+v, %v", r.keyFrames, err)
+	}
+}
+
+func TestKeyFramesThatAreRefused(t *testing.T) {
+	const most = math.MaxInt64 / 1000 / 2
+	from, one := keyFramesFrom(2, 0), keyFrames(keyFrame(0, 0, 0))
+	for _, test := range []struct {
+		name    string
+		want    error
+		entries []entry
+	}{
+		{"nothing", errOrder, nil},
+		{"a file", errKind, []entry{{wire.RecordFile, `{"format":"avi"}`}}},
+		{"packets", errKind, []entry{from, {wire.RecordPackets, string(packet(2, 0, 0))}}},
+		{"no origin", errOrder, []entry{one}},
+		{"two origins", errOrder, []entry{from, from}},
+		{"an origin after a key frame", errOrder, []entry{from, one, from}},
+		{"half an origin", errContent, []entry{{from.kind, from.data[:4]}}},
+		{"another stream", errContent, []entry{keyFramesFrom(1, 0)}},
+		{"stream 256", errContent, []entry{keyFramesFrom(256, 0)}},
+		{"an origin of 2", errContent, []entry{keyFramesFrom(2, 2)}},
+		{"no key frame", errContent, []entry{from, keyFrames()}},
+		{"half a key frame", errContent, []entry{from, {one.kind, one.data[:12]}}},
+		{"one and a half", errContent, []entry{from, {one.kind, one.data + one.data[:12]}}},
+		{"a time that is too late", errContent, []entry{from, keyFrames(keyFrame(most+1, 0, 0))}},
+		{"a time that is too early", errContent, []entry{from, keyFrames(keyFrame(-most-1, 0, 0))}},
+		{"an unknown time", errContent, []entry{from, keyFrames(keyFrame(0, math.MinInt64, 0))}},
+		{"a position of -2", errContent, []entry{from, keyFrames(keyFrame(0, 0, -2))}},
+		{"a position at the end", errContent, []entry{from, keyFrames(keyFrame(0, 0, 100))}},
+		{"a bad one after a good one", errContent, []entry{from, keyFrames(one.data, keyFrame(0, 0, 100))}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := addAll(newKeyFrameRecords(ptr(2), 100), test.entries); err != test.want {
+				t.Errorf("got %v, want %v", err, test.want)
+			}
+		})
+	}
+	if err := newKeyFrameRecords(nil, 100).add(wire.RecordKeyFramesFrom, []byte(keyFramesFrom(256, 0).data)); err != errContent {
+		t.Errorf("got %v for stream 256 when none was chosen", err)
+	}
+	for _, job := range []wire.Job{wire.JobProbe, wire.JobPackets} {
+		if err := newRecords(job, 0).add(from.kind, []byte(from.data)); err != errKind {
+			t.Errorf("job %d: got %v for key frames", job, err)
+		}
 	}
 }
 

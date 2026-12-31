@@ -44,7 +44,7 @@ static int add_entry(const AVPacket *packet) {
 
 int packets_run(uint64_t extension) {
     AVFormatContext *ic = NULL;
-    int err = input_open(&ic, extension);
+    int err = input_open(&ic, extension, false);
     if (err >= 0)
         err = avformat_find_stream_info(ic, NULL);
     if (err < 0)

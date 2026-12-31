@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import zlib
+from functools import partial
 from itertools import pairwise
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from containers import *
 
 OUT, DOWNLOADS = sys.argv[1], sys.argv[2]
 RATE = "24000/1001"
-GROUPS = {"files": {}, "long": {}, "hostile": {}}
+GROUPS = {"files": {}, "long": {}, "hostile": {}, "keys": {}}
 RECIPES = GROUPS["files"]
 
 
@@ -557,7 +558,8 @@ def vob_few_times():
             d[o + 7] &= 0x3F
             d[o + 9 : o + 9 + size] = b"\xff" * size
             n += 1
-    assert n > 700
+    # Of 899 pictures, every 15th one is a key frame, but in the order of decoding the second one comes after 13.
+    assert n > 700 and d.count(b"\0\0\1\xb3") == 1 + 60
     Path(out("vob-few-times.vob")).write_bytes(d)
     times = [
         t[0] for t in probe(out("vob-few-times.vob"), "packet=pts_time", "-select_streams", "a", "-fflags", "+genpts")
@@ -695,6 +697,102 @@ def ogm_vorbis():
     ogm("ogm-vorbis.ogm", b"".join(pages[:n]), [(b, p) for b, p in zip([0] + at[n:], pages[n:])])
 
 
+# --- Indexes ---
+
+
+def key_every_2s(name, seconds=60, *more):
+    """A key frame every 48 pictures, and nowhere else."""
+    ff(*picture(seconds, "320x180"), *sound(seconds), *X264, "-sc_threshold", 0, "-c:a", "ac3", *more, tmp(name))
+    return tmp(name)
+
+
+def matroska_with_cues(name, cues, **more):
+    m = Matroska(key_every_2s("t.mkv"))
+    assert sum(b.key for b in m.of(1)) == 30
+    m.write(out(name), cues=cues, **more)
+
+
+@recipe
+def index_stops_early():
+    matroska_with_cues("index-stops-early.mkv", lambda rows: rows[:15])
+
+
+@recipe
+def index_missing():
+    matroska_with_cues("index-missing.mkv", lambda rows: [])
+
+
+@recipe
+def index_wrong():
+    """Each entry has the place of the key frame after it."""
+    matroska_with_cues("index-wrong.mkv", lambda rows: [(t, i) for (t, _), (_, i) in pairwise(rows)])
+
+
+@recipe
+def avi_index_stops_early():
+    ff(*picture(60, "320x180"), *sound(60), *OLD_VIDEO, "-sc_threshold", 1000000000, "-c:a", "ac3", tmp("t.avi"))
+    a = Avi(tmp("t.avi"))
+    assert sum(c[0] == b"00dc" and key == 0x10 for c, key in zip(a.chunks, a.keys)) == 31
+    a.write(out("avi-index-stops-early.avi"), listed=len(a.chunks) // 2)
+
+
+@recipe
+def fragments_index_in_front():
+    d = fragmented(flags="+global_sidx+skip_trailer")
+    kinds = [x[0] for x in boxes(d)]
+    assert b"sidx" in kinds[: kinds.index(b"moof")] and b"mfra" not in kinds, kinds[:9]
+    store("fragments-index-in-front.mp4", d)
+
+
+@recipe
+def fragments_after_samples():
+    """The header has the samples of the first 2 seconds, and fragments the others."""
+    d = fragmented(kind="default_base_moof")
+    moov = next(x for x in boxes(d) if x[0] == b"moov")
+    assert d[moov[2] : moov[3]].count(b"stss") == 1 and any(x[0] == b"moof" for x in boxes(d))
+    store("fragments-after-samples.mp4", d)
+
+
+@recipe
+def mp4_cut_off():
+    """The header comes first and has all samples, but the file ends inside of the 16th key frame."""
+    d = Path(key_every_2s("t.mp4", 60, "-movflags", "faststart")).read_bytes()
+    packets = probe(tmp("t.mp4"), "packet=size,pos,flags", "-select_streams", "v")
+    size, at = [(int(size), int(at)) for size, at, flags, *_ in packets if "K" in flags][15]
+    assert size > 343
+    store("mp4-cut-off.mp4", d[: at + 343])
+
+
+@recipe
+def sound_with_cover():
+    """Its only picture is a cover, which is no film."""
+    cover = [*picture(0.04), "-c:v", "mjpeg", "-q:v", 4, "-pix_fmt", "yuvj420p"]
+    ff(
+        *sound(4),
+        *cover,
+        "-map",
+        0,
+        "-map",
+        1,
+        "-c:a",
+        "aac",
+        "-disposition:v",
+        "attached_pic",
+        out("sound-with-cover.m4a"),
+    )
+
+
+@recipe
+def many_key_frames():
+    """More than 43,690, where FFmpeg drops every second entry of its index by default. They are all the same."""
+    ff(*picture(1, "32x32", 25), *X264[:4], "-g", 1, tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    first = m.blocks[0]
+    m.blocks = [Block(1, 40 * i, True, first.frames) for i in range(50_000)]
+    m.info = [(k, struct.pack(">d", 2_000_000) if k == 0x4489 else x) for k, x in m.info]  # the duration
+    m.write(out("many-key-frames.mkv"), cues_first=True)
+
+
 # --- Damaged tags ---
 
 
@@ -734,20 +832,36 @@ def sound_goes_on_long():
 FRAGMENTS = "empty_moov+default_base_moof"
 
 
+def repeated_120_times(name, *more, video=("libx264", "-preset", "veryfast"), audio="aac", minute="t.mkv"):
+    small = ["-c:v", *video, "-g", 120, "-bf", 2, "-b:v", "80k", "-c:a", audio, "-b:a", "32k"]
+    ff(*picture(60, "320x180"), *sound(60, 1), *small, tmp(minute))
+    ff("-stream_loop", 119, "-i", tmp(minute), "-c", "copy", *more, out(name))
+
+
 def two_hours(name, flags):
-    small = ["-c:v", "libx264", "-preset", "veryfast", "-g", 120, "-bf", 2, "-b:v", "80k", "-c:a", "aac", "-b:a", "32k"]
-    ff(*picture(60, "320x180"), *sound(60, 1), *small, tmp("t.mkv"))
-    ff(
-        "-stream_loop",
-        119,
-        "-i",
-        tmp("t.mkv"),
-        "-c",
-        "copy",
-        "-movflags",
-        f"frag_keyframe+{FRAGMENTS}{flags}",
-        out(name),
-    )
+    repeated_120_times(name, "-movflags", f"frag_keyframe+{FRAGMENTS}{flags}")
+
+
+@group("long")
+def long_mp4():
+    repeated_120_times("long-mp4.mp4")
+
+
+@group("long")
+def long_matroska():
+    repeated_120_times("long-matroska.mkv")
+
+
+@group("long")
+def long_avi():
+    # From another format, it would get the clock of that, and an empty chunk for each millisecond.
+    xvid = ("mpeg4", "-vtag", "XVID")
+    repeated_120_times("long-avi.avi", video=xvid, audio="ac3", minute="t.avi")
+    a = Avi(out("long-avi.avi"))
+    film = [(data, key) for (kind, data), key in zip(a.chunks, a.keys, strict=True) if kind == b"00dc"]
+    # Each minute has 1439 pictures. The encoder counts to 120 in the order of decoding, where the second key frame
+    # comes after 118, so there is a 13th one.
+    assert len(film) < 121 * 1439 and sum(key == 0x10 for _, key in film) == 13 * 120, len(film)
 
 
 @group("long")
@@ -760,7 +874,7 @@ def fragments_with_index():
     two_hours("fragments-with-index.mp4", "")
 
 
-def fragmented(*more, seconds=60, sound_seconds=60, flags="+skip_trailer"):
+def fragmented(*more, seconds=60, sound_seconds=60, kind=None, flags="+skip_trailer"):
     """A file of one minute with fragments of 2 seconds."""
     ff(
         *more,
@@ -772,7 +886,7 @@ def fragmented(*more, seconds=60, sound_seconds=60, flags="+skip_trailer"):
         "-frag_duration",
         2000000,
         "-movflags",
-        FRAGMENTS + flags,
+        (kind or FRAGMENTS) + flags,
         tmp("t.mp4"),
     )
     return bytearray(Path(tmp("t.mp4")).read_bytes())
@@ -872,6 +986,289 @@ def fragments_after_many_boxes():
     d = fragmented()
     end = next(x[3] for x in boxes(d) if x[0] == b"ftyp")
     store("fragments-after-many-boxes.mp4", d[:end] + box(b"free", bytes(8)) * 100 + d[end:])
+
+
+# --- For the key frames alone ---
+
+
+def last_early(rows):
+    """Only the first half, and its last entry has the cluster before its own."""
+    return [*rows[:14], (rows[14][0], rows[14][1] - 1)]
+
+
+for name, cues, in_front in [
+    ("cues-first-cluster", lambda rows: [(t, 0) for t, _ in rows], False),
+    ("cues-one-cluster-early", lambda rows: [(t, max(i - 1, 0)) for t, i in rows], True),
+    ("cues-last-one-early", last_early, False),
+]:
+    GROUPS["keys"][name] = partial(matroska_with_cues, name + ".mkv", cues, cues_first=in_front)
+
+
+def clock_restarts(name, first):
+    """The clock starts again at the 16th key frame, with this time. The index is right."""
+    m = Matroska(key_every_2s("t.mkv"))
+    at = [i for i, b in enumerate(m.blocks) if b.track == 1 and b.key][15]
+    before = m.blocks[at].time
+    for b in m.blocks[at:]:
+        b.time = max(b.time - before + first, 0)
+    m.write(out(name))
+
+
+@group("keys")
+def cues_clock_restarts():
+    clock_restarts("cues-clock-restarts.mkv", 0)
+
+
+@group("keys")
+def cues_clock_restarts_shifted():
+    """No key frame has the time of another one."""
+    clock_restarts("cues-clock-restarts-shifted.mkv", 30)
+
+
+@group("keys")
+def cues_key_frame_not_marked():
+    """An index of the first half. The block of its last key frame is not marked as one, and the index has the cluster
+    before its own for it."""
+    m = Matroska(key_every_2s("t.mkv"))
+    last = [b for b in m.of(1) if b.key][14]
+    last.key = False
+    m.write(out("cues-key-frame-not-marked.mkv"), cues=lambda rows: [*rows[:14], (last.time, rows[13][1])])
+
+
+def only_key_frames(name, times, **more):
+    """A few key frames with these times, so that FFmpeg reads all of them when it opens the file."""
+    ff(*picture(1, "32x32", 25), *X264[:4], "-g", 1, tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    m.blocks = [Block(1, t, True, b.frames) for t, b in zip(times, m.blocks)]
+    m.write(out(name), **more)
+
+
+@group("keys")
+def times_repeat():
+    only_key_frames("times-repeat.mkv", [0, 40, 40, 120], cues=lambda rows: [])
+
+
+@group("keys")
+def times_go_back():
+    only_key_frames("times-go-back.mkv", [0, 40, 80, 5, 45, 85], cues=lambda rows: [])
+
+
+@group("keys")
+def cues_in_seconds():
+    only_key_frames("cues-in-seconds.mkv", range(0, 12000, 2000), cues=lambda rows: [(t // 1000, i) for t, i in rows])
+
+
+def avi_with_index(name, change):
+    """change() gets the entries of the index, and the numbers of those that are key frames of the film."""
+    ff(*picture(60, "320x180"), *sound(60), *OLD_VIDEO, "-sc_threshold", 1000000000, "-c:a", "ac3", tmp("t.avi"))
+    Avi(tmp("t.avi")).write(out(name), change=change)
+
+
+@group("keys")
+def avi_index_last_too_early():
+    def change(entries, keys):
+        entries[keys[-1]][2] = entries[keys[-2]][2]
+
+    avi_with_index("avi-index-last-too-early.avi", change)
+
+
+@group("keys")
+def avi_index_last_off_by_one():
+    def change(entries, keys):
+        entries[keys[-1]][2] += 1
+
+    avi_with_index("avi-index-last-off-by-one.avi", change)
+
+
+@group("keys")
+def avi_index_off_by_pictures():
+    """From the middle on, each picture has the place of the one that is 3 later."""
+
+    def change(entries, keys):
+        film = [i for i, e in enumerate(entries) if e[0] == b"00dc"]
+        places = [entries[i][2] for i in film]
+        half = len(film) // 2
+        for i, place in zip(film[half:], places[half + 3 :]):
+            entries[i][2] = place
+        entries[keys[-1]][2] = entries[keys[-2]][2]
+
+    avi_with_index("avi-index-off-by-pictures.avi", change)
+
+
+@group("keys")
+def avi_index_last_too_late():
+    """The last key frame has the place of a later picture. FFmpeg has no parser for this codec, so it takes that
+    picture for a key frame."""
+    ff(*picture(20, "320x180"), "-c:v", "msmpeg4", "-vtag", "DIV3", "-g", 48, "-sc_threshold", 1000000000, tmp("t.avi"))
+
+    def change(entries, keys):
+        assert len(keys) == 10
+        entries[keys[-1]][2] = entries[keys[-1] + 5][2]
+
+    Avi(tmp("t.avi")).write(out("avi-index-last-too-late.avi"), change=change)
+
+
+@group("keys")
+def fragments_unknown_box_in_front():
+    d = fragmented(flags="+global_sidx+skip_trailer")
+    store("fragments-unknown-box-in-front.mp4", box(b"pdin", bytes(4)) + d)
+
+
+def film_runs(d):
+    """Of each fragment, where the content of its list of pictures starts and ends."""
+    for kind, _, a, b in boxes(d):
+        if kind == b"moof":
+            _, _, a, b = next(x for x in boxes(d, a, b) if x[0] == b"traf")
+            _, _, a, b = next(x for x in boxes(d, a, b) if x[0] == b"trun")
+            yield a, b
+
+
+@group("keys")
+def fragments_cut_off_in_a_head():
+    """The file ends inside of the list of pictures in the head of a fragment with a key frame."""
+    d = fragmented()
+    a, b = list(film_runs(d))[29]
+    assert b - a > 48 * 4
+    store("fragments-cut-off-in-a-head.mp4", d[: (a + b) // 2])
+
+
+@group("keys")
+def fragments_times_reordered_later():
+    """Pictures can be shown before they are decoded, so some offsets are below 0. From the middle on, they are 6 pictures
+    lower, as in a part with more pictures that refer to later ones. Sound would hide what that does to the start of the
+    file, which is that of the first stream."""
+    flags = FRAGMENTS + "+negative_cts_offsets+skip_trailer"
+    ff(*picture(60, "320x180"), *X264, "-frag_duration", 2000000, "-movflags", flags, tmp("t.mp4"))
+    d = bytearray(Path(tmp("t.mp4")).read_bytes())
+    runs = list(film_runs(d))
+    for a, b in runs[15:30]:
+        flags, count = struct.unpack_from(">II", d, a)
+        assert flags == 0x01000A05 and b - a == 16 + 8 * count  # version 1, and a size and an offset for each picture
+        for at in range(a + 20, b, 8):
+            struct.pack_into(">i", d, at, struct.unpack_from(">i", d, at)[0] - 6 * 1001)
+    store("fragments-times-reordered-later.mp4", d)
+
+
+@group("keys")
+def fragments_start_damaged():
+    """The first fragment has a time of millions of years, which no fact can hold. All later ones are right."""
+    flags = FRAGMENTS + "+skip_trailer"
+    ff(*picture(60, "320x180"), *X264, "-frag_duration", 2000000, "-movflags", flags, tmp("t.mp4"))
+    d = bytearray(Path(tmp("t.mp4")).read_bytes())
+    at = d.index(b"tfdt") + 4
+    assert d[at] == 1  # the version whose time has 8 bytes
+    d[at + 4] = 1
+    store("fragments-start-damaged.mp4", d)
+
+
+@group("keys")
+def fragments_too_many_samples():
+    """The sound has no compression, so the head of a fragment only says how many samples it has. In the 16th one, that
+    is a number for which FFmpeg wants more memory than there is, but fewer than the file has bytes."""
+    many = 12_000_000
+    ff(
+        *picture(60, "320x180"),
+        *sound(60, 1, 8000),
+        *X264,
+        "-c:a",
+        "pcm_s16le",
+        "-frag_duration",
+        2000000,
+        "-movflags",
+        FRAGMENTS + "+skip_trailer",
+        tmp("t.mp4"),
+    )
+    d = bytearray(Path(tmp("t.mp4")).read_bytes())
+    _, _, a, b = [x for x in boxes(d) if x[0] == b"moof"][15]
+    _, _, a, b = [x for x in boxes(d, a, b) if x[0] == b"traf"][1]
+    _, _, a, b = next(x for x in boxes(d, a, b) if x[0] == b"trun")
+    assert int.from_bytes(d[a + 1 : a + 4], "big") & 0xF00 == 0  # nothing for each sample
+    d[a + 4 : a + 8] = struct.pack(">I", many)
+    store("fragments-too-many-samples.mp4", d + box(b"free", bytes(many)))
+
+
+def mp4_samples(*more):
+    d = Path(key_every_2s("t.mp4", 20, *more)).read_bytes()
+    assert d.count(b"stss") == 1
+    return d
+
+
+@group("keys")
+def mp4_keys_not_listed():
+    store("mp4-keys-not-listed.mp4", mp4_samples().replace(b"stss", b"free"))
+
+
+@group("keys")
+def mp4_keys_listed_as_none():
+    empty = lambda content: bytes(8)
+    store("mp4-keys-listed-as-none.mp4", replaced_boxes(mp4_samples(), b"stss", empty))
+
+
+@group("keys")
+def mp4_keys_not_listed_cut_off():
+    """The file ends inside of the 6th key frame, but behind its picture, in bytes that only fill it up. So FFmpeg still
+    finds out that it is a key frame."""
+    rate = ["-b:v", "3M", "-maxrate", "3M", "-bufsize", "3M", "-x264-params", "nal-hrd=cbr"]
+    d = mp4_samples("-movflags", "faststart", *rate).replace(b"stss", b"free")
+    packets = probe(tmp("t.mp4"), "packet=size,pos,flags", "-select_streams", "v")
+    size, at = [(int(size), int(at)) for size, at, flags, *_ in packets if "K" in flags][5]
+    end = at + size - 20
+    assert d[end - 20 : end] == b"\xff" * 20
+    store("mp4-keys-not-listed-cut-off.mp4", d[:end])
+    *_, last = probe(out("mp4-keys-not-listed-cut-off.mp4"), "packet=flags", "-select_streams", "v")
+    assert "K" in last[0] and "C" in last[0], last
+
+
+@group("keys")
+def mp4_only_key_frames_cut_off():
+    """MPEG-1 with only key frames, so nothing lists them. The file ends inside of the 6th one."""
+    video = ["-c:v", "mpeg1video", "-g", 1, "-b:v", "500k"]
+    ff(*picture(4, "320x180", 25), *sound(4), *video, "-c:a", "aac", "-movflags", "faststart", tmp("t.mp4"))
+    d = Path(tmp("t.mp4")).read_bytes()
+    assert b"stss" not in d
+    packets = probe(tmp("t.mp4"), "packet=size,pos,flags", "-select_streams", "v")
+    assert all("K" in flags for _, _, flags, *_ in packets)
+    size, at, *_ = packets[5]
+    store("mp4-only-key-frames-cut-off.mp4", d[: int(at) + int(size) // 2])
+
+
+def only_key_frames_in_mov():
+    """Every picture of this codec is a key frame, so nothing lists them."""
+    ff(*picture(4, "320x180"), *sound(4), "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-c:a", "aac", tmp("t.mov"))
+    d = Path(tmp("t.mov")).read_bytes()
+    assert b"stss" not in d
+    return d
+
+
+@group("keys")
+def mov_only_key_frames():
+    store("mov-only-key-frames.mov", only_key_frames_in_mov())
+
+
+@group("keys")
+def mov_only_key_frames_listed_as_none():
+    d = only_key_frames_in_mov()
+    assert d.index(b"mdat") < d.index(b"moov")  # so the samples stay where they are
+    add = lambda content: content + box(b"stss", bytes(8))
+    store("mov-only-key-frames-listed-as-none.mov", replaced_boxes(d, b"stbl", add))
+
+
+@group("keys")
+def mp4_samples_in_another_file():
+    fixed = bytes(4 + 10 + 1 + 27 + 12 + 1 + 63 + 16 + 2 + 2 + 16)
+    alias = box(b"alis", fixed, struct.pack(">HH4s", 2, 4, b"/f.m"), struct.pack(">hH", -1, 0))
+    reference = box(b"dref", struct.pack(">II", 0, 1), alias)
+    store("mp4-samples-in-another-file.mp4", replaced_boxes(mp4_samples(), b"dinf", lambda content: reference))
+
+
+@group("keys")
+def mp4_cut_off_behind_the_keys():
+    """The header comes first and has all samples, but the file ends inside of a picture behind the last key frame."""
+    d = mp4_samples("-movflags", "faststart")
+    packets = [p[:3] for p in probe(tmp("t.mp4"), "packet=size,pos,flags", "-select_streams", "v")]
+    last = max(i for i, (_, _, flags) in enumerate(packets) if "K" in flags)
+    size, at, _ = packets[last + 5]
+    store("mp4-cut-off-behind-the-keys.mp4", d[: int(at) + int(size) // 2])
 
 
 import hostile  # here, because its recipes need the helpers above

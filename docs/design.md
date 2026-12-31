@@ -22,15 +22,15 @@ changes.
 | Import | What it does |
 | --- | --- |
 | `mediabox.read` | Asks for up to 256 KiB of the file |
-| `mediabox.record` | Returns a record: facts, tags, codec headers or packets |
+| `mediabox.record` | Returns a record: facts, tags, codec headers, packets or key frames |
 | `mediabox.warn` | Returns the constant text of a warning, without the values in it |
 
 The module does not get WASI, the usual system interface of WebAssembly, so it has
 no function for files, sockets, clocks or random numbers. Some containers can ask
 FFmpeg to open other files. The module refuses that too.
 
-A record has at most 64 KiB. It is a JSON object, or has a binary form for packets and
-for a part of a codec header. The package checks the order and number of the records,
+A record has at most 64 KiB. It is a JSON object, or has a binary form for packets, for key
+frames and for a part of a codec header. The package checks the order and number of the records,
 and every value in them.
 An unknown name, an impossible number or a character that no technical name has
 ends the run. A module that was taken over can still return wrong facts that look
@@ -63,6 +63,10 @@ trusts that program.
 A run is one job on one file, such as `Probe`. The native program and wazero send
 every request through the same Go code, so limits and results are the same.
 
+- **The job.** The module gets numbers and no text: the job, the size of the file, its
+  extension as a number, two limits, and up to 32 parameters, such as the stream whose key
+  frames are wanted. The module says where in its memory the parameters go. That address
+  is not trusted, so one outside of the memory ends the run.
 - **Reading.** A range that is not in the file ends the run. The limits for bytes
   and requests are checked before the caller's function is called.
 - **Slow or hanging storage.** `Source.ReadAt` runs on its own goroutine, with its
@@ -78,6 +82,10 @@ every request through the same Go code, so limits and results are the same.
 
 Some facts need more reading than the rest. The module gives up on those by itself
 before they would reach a limit. The run then succeeds, and that fact is unknown.
+
+`Packets` and `KeyFrames` return a part of their list if a limit ends the run. The module
+therefore hands over what it has before each request for more of the file.
+[Key frames](key-frames.md) describes how much of a file is read for them.
 
 ## The native program
 
@@ -141,7 +149,7 @@ native program is in its own process, and none of it in the caller's.
 
 ## What can come later
 
-mediabox only reads facts and packets. Another job, such as writing a part of a
-file to another container, would need a job number, a kind of record for its bytes
+mediabox only reads facts, packets and key frames. Another job, such as writing a part
+of a file to another container, would need a job number, a kind of record for its bytes
 and a writer in its Go options. The boundary, the limits and the frames would stay
 as they are.

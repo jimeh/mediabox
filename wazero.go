@@ -2,6 +2,7 @@ package mediabox
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"sync"
 
@@ -97,8 +98,10 @@ func (w *wazeroRunner) check(ctx context.Context) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	if instance.ExportedFunction("_initialize") == nil || instance.ExportedFunction("run") == nil {
-		err = errors.New("the module has no function to run")
+	for _, name := range []string{"_initialize", "parameters", "run"} {
+		if instance.ExportedFunction(name) == nil {
+			err = errors.New("the module lacks a function")
+		}
 	}
 	return memory.Min(), errors.Join(err, instance.Close(ctx))
 }
@@ -122,6 +125,9 @@ func (w *wazeroRunner) do(r *run, start wire.Start) {
 	defer func() { _ = instance.Close(context.WithoutCancel(ctx)) }()
 
 	_, err = instance.ExportedFunction("_initialize").Call(ctx)
+	if err == nil && len(start.Parameters) > 0 {
+		err = setParameters(ctx, instance, start.Parameters)
+	}
 	var results []uint64
 	if err == nil {
 		results, err = instance.ExportedFunction("run").Call(ctx,
@@ -135,6 +141,22 @@ func (w *wazeroRunner) do(r *run, start wire.Start) {
 		o.code = api.DecodeI32(results[0])
 	}
 	r.finish(o)
+}
+
+// setParameters copies the parameters of the job to where the module wants them.
+func setParameters(ctx context.Context, instance api.Module, parameters []int64) error {
+	results, err := instance.ExportedFunction("parameters").Call(ctx)
+	if err != nil {
+		return err
+	}
+	b := make([]byte, 0, 8*len(parameters))
+	for _, p := range parameters {
+		b = binary.LittleEndian.AppendUint64(b, uint64(p))
+	}
+	if !instance.Memory().Write(api.DecodeU32(results[0]), b) {
+		return errOutside
+	}
+	return nil
 }
 
 // guestMemory is the memory of one instance. Only the goroutine of the run uses

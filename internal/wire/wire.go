@@ -7,10 +7,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
+	"slices"
 )
 
 // Version is the version of the protocol, which both sides must share.
-const Version = 1
+const Version = 2
 
 // Limits of the protocol.
 const (
@@ -31,6 +33,15 @@ const (
 	// CodecHeaderHead is the size of what is in front of the bytes in a
 	// RecordCodecHeader: the number of the stream and the size of its whole header.
 	CodecHeaderHead = 8
+	// KeyFramesFromSize is the size of a RecordKeyFramesFrom: the number of the
+	// stream, and 1 if key frames came from the index of the file, else 0.
+	KeyFramesFromSize = 8
+	// KeyFrameSize is the size of one key frame in a RecordKeyFrames: its time in
+	// microseconds after the start of the file, its time in units of the stream, and
+	// its position in the file or -1.
+	KeyFrameSize = 24
+	// MaxParameters is the largest number of parameters of a job.
+	MaxParameters = 32
 
 	// The largest numbers of streams, chapters and tags of a file, and the
 	// largest sizes of a tag in bytes.
@@ -51,7 +62,8 @@ const (
 
 	maxFFmpeg    = 32
 	minHelloSize = 40
-	startSize    = 40
+	startSize    = 40 // without parameters
+	parameter    = 8
 	readSize     = 12
 	endSize      = 12
 )
@@ -73,8 +85,9 @@ const (
 // RecordKind says what a record describes.
 type RecordKind uint8
 
-// The first six are objects of JSON, and the others are binary. RecordTimeBase and
-// each packet in RecordPackets have fixed sizes. RecordCodecHeader has a head and
+// The first six are objects of JSON, and the others are binary. RecordTimeBase,
+// RecordKeyFramesFrom, and each packet or key frame in RecordPackets and
+// RecordKeyFrames have fixed sizes. RecordCodecHeader has a head and
 // then a part of the header, or nothing if there is none or if it is left out.
 const (
 	RecordFile RecordKind = iota + 1
@@ -86,6 +99,8 @@ const (
 	RecordTimeBase
 	RecordPackets
 	RecordCodecHeader
+	RecordKeyFramesFrom
+	RecordKeyFrames
 )
 
 // Job is what the module shall do.
@@ -96,7 +111,12 @@ const (
 	JobCheck Job = iota
 	JobProbe
 	JobPackets
+	// JobKeyFrames has one parameter, the number of the film or NotSet.
+	JobKeyFrames
 )
+
+// NotSet is the value of a parameter that the caller did not set.
+const NotSet = math.MinInt64
 
 // These flags ask a JobProbe for more than the facts.
 const (
@@ -125,7 +145,7 @@ func ReadHeader(r io.Reader) (Header, error) {
 	var least, most uint32
 	switch kind {
 	case KindStart:
-		least, most = startSize, startSize
+		least, most = startSize, startSize+MaxParameters*parameter
 	case KindData:
 		least, most = 0, MaxRead
 	case KindHello:
@@ -139,7 +159,7 @@ func ReadHeader(r io.Reader) (Header, error) {
 	default:
 		return Header{}, ErrInvalid
 	}
-	if size < least || size > most {
+	if size < least || size > most || kind == KindStart && (size-startSize)%parameter != 0 {
 		return Header{}, ErrInvalid
 	}
 	return Header{Kind: kind, Size: int(size)}, nil
@@ -170,26 +190,32 @@ type Start struct {
 	Extension uint64
 	ReadBytes int64
 	Requests  int64
+	// Parameters are up to MaxParameters numbers, whose meaning depends on the Job.
+	Parameters []int64
 }
 
 // Encode returns the payload of the frame.
 func (s Start) Encode() []byte {
-	b := make([]byte, 0, startSize)
+	b := make([]byte, 0, startSize+len(s.Parameters)*parameter)
 	b = binary.LittleEndian.AppendUint16(b, s.Version)
 	b = append(b, byte(s.Job), s.Flags)
 	b = binary.LittleEndian.AppendUint32(b, s.MaxPages)
 	b = binary.LittleEndian.AppendUint64(b, uint64(s.Size))
 	b = binary.LittleEndian.AppendUint64(b, s.Extension)
 	b = binary.LittleEndian.AppendUint64(b, uint64(s.ReadBytes))
-	return binary.LittleEndian.AppendUint64(b, uint64(s.Requests))
+	b = binary.LittleEndian.AppendUint64(b, uint64(s.Requests))
+	for _, p := range s.Parameters {
+		b = binary.LittleEndian.AppendUint64(b, uint64(p))
+	}
+	return b
 }
 
 // DecodeStart reads the payload of a KindStart.
 func DecodeStart(b []byte) (Start, error) {
-	if len(b) != startSize {
+	if len(b) < startSize || len(b) > startSize+MaxParameters*parameter || (len(b)-startSize)%parameter != 0 {
 		return Start{}, ErrInvalid
 	}
-	return Start{
+	s := Start{
 		Version:   binary.LittleEndian.Uint16(b),
 		Job:       Job(b[2]),
 		Flags:     b[3],
@@ -198,7 +224,11 @@ func DecodeStart(b []byte) (Start, error) {
 		Extension: binary.LittleEndian.Uint64(b[16:]),
 		ReadBytes: int64(binary.LittleEndian.Uint64(b[24:])),
 		Requests:  int64(binary.LittleEndian.Uint64(b[32:])),
-	}, nil
+	}
+	for b := range slices.Chunk(b[startSize:], parameter) {
+		s.Parameters = append(s.Parameters, int64(binary.LittleEndian.Uint64(b)))
+	}
+	return s, nil
 }
 
 // Status says if the program can do its job.

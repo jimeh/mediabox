@@ -8,9 +8,10 @@ The files themselves are not in Git. `make.sh` generates them, and `public.sh`
 downloads files that others published:
 
 ```sh
-testmedia/make.sh /some/folder              # the ordinary ones, 400 MB in all
+testmedia/make.sh /some/folder              # the ordinary ones, 470 MB in all
 testmedia/make.sh /some/folder long         # long files and files with fragments
 testmedia/make.sh /some/folder hostile      # files that ask for much work or memory
+testmedia/make.sh /some/folder keys         # files only for the tests of key frames
 testmedia/make.sh /some/folder ts-encrypted # one of them
 testmedia/public.sh /some/other/folder      # files that others published
 ```
@@ -40,7 +41,8 @@ with those that others published and that state a license. Both run
 `scripts/test-media.sh`, which makes or downloads missing files, and only opens
 them in containers without a network.
 
-- `facts/` has the facts of each generated file. They were checked by hand.
+- `facts/` has the facts of each generated file that is ordinary or long. They were checked by
+  hand.
 - `faults.txt` lists the recorded facts that are wrong, with the right ones.
 - `differences.txt` lists where mediabox says something else than `ffprobe`, and
   why.
@@ -98,6 +100,19 @@ them.**
 | `avi-xvid.avi`, `avi-xvid-packed.avi` | B-frames in AVI. The second one has two pictures in one chunk and then an empty one |
 | `ogm-ac3.ogm`, `ogm-vorbis.ogm` | OGM numbers its pictures in the order of decoding, and only the last one of a page |
 
+### Indexes and key frames
+
+| File | What is special |
+| --- | --- |
+| `index-stops-early.mkv`, `avi-index-stops-early.avi` | The index only has the first half of the film |
+| `index-missing.mkv` | Matroska without an index |
+| `index-wrong.mkv` | Each entry of the index has the place of the next key frame |
+| `fragments-index-in-front.mp4` | An index of all fragments comes before them, so FFmpeg does not read their heads when it opens the file |
+| `fragments-after-samples.mp4` | The header has the pictures of the first 2 s, and fragments have the others |
+| `mp4-cut-off.mp4` | The header describes 60 s, but the file ends 343 bytes into the 16th of 30 key frames |
+| `many-key-frames.mkv` | 50,000 key frames. FFmpeg drops every second entry of an index with more than about 43,000, unless a program allows more |
+| `sound-with-cover.m4a` | The only picture is a cover, so there is no film |
+
 ### Sound
 
 | File | What is special |
@@ -124,6 +139,7 @@ them.**
 | `fragments-last-without-time.mp4` | The last fragment does not say its time. It follows the one before |
 | `fragments-without-times.mp4` | No fragment says its time |
 | `fragments-after-many-boxes.mp4` | 100 empty boxes come before the header |
+| `long-mp4.mp4`, `long-matroska.mkv`, `long-avi.avi` | Two hours with a complete index, to see how little of the file is needed to list the key frames |
 | `sound-goes-on-long.mkv` | 12 s of picture and 8 minutes of sound with 640 kbit/s |
 
 ### Hostile files
@@ -132,6 +148,34 @@ These files claim more than they have, such as a header of 1 GB, four billion
 samples, or a block that unpacks to 512 MB. A program must end within its limits,
 with an error or a result. Some are sparse files with a hole of up to 1.2 GB, which
 takes no space on the disk.
+
+### Files for the key frames
+
+Most of these have an index that is wrong or cannot say what the film has, so using it would give
+a wrong list. Their facts are not recorded.
+
+| File | What is special |
+| --- | --- |
+| `cues-first-cluster.mkv`, `cues-one-cluster-early.mkv` | Every entry of the index has the place of the first cluster, or of the one before its own |
+| `cues-last-one-early.mkv` | An index of the first half, where only the last entry has a wrong place |
+| `cues-key-frame-not-marked.mkv` | The same, but the block of that key frame is also not marked as one, so only the picture shows it |
+| `cues-in-seconds.mkv` | The times in the index are in seconds, and those of the file in milliseconds |
+| `cues-clock-restarts.mkv`, `cues-clock-restarts-shifted.mkv` | The index is right, but the clock starts again after 30 s. In the second one, all times are 30 ms later then |
+| `times-repeat.mkv`, `times-go-back.mkv` | A few key frames without an index, whose times repeat or go back |
+| `avi-index-last-too-early.avi`, `avi-index-last-off-by-one.avi` | The last key frame has the place of the one before, or is off by a byte |
+| `avi-index-last-too-late.avi` | The last key frame has the place of a later picture. FFmpeg has no parser for this codec, so it believes the index |
+| `avi-index-off-by-pictures.avi` | From the middle on, each entry has the place of a later picture, and the last key frame has that of the one before |
+| `fragments-unknown-box-in-front.mp4` | A box that is seldom the first one comes before everything else |
+| `fragments-cut-off-in-a-head.mp4` | The file ends in the head of a fragment, inside of the list of its pictures. So FFmpeg cannot open it with an index |
+| `fragments-start-damaged.mp4` | The first fragment has a time of millions of years, so the start of the file is not known |
+| `fragments-too-many-samples.mp4` | The head of a fragment says that it has 12 million samples of sound. FFmpeg does not have the memory for them |
+| `fragments-times-reordered-later.mp4` | Only pictures, and some are shown before they are decoded, from the middle on by 6 pictures more. FFmpeg says another start of the file if it knows that when it opens it |
+| `mp4-keys-not-listed.mp4`, `mp4-keys-listed-as-none.mp4` | The list of key frames is missing or empty, so only the pictures say which ones are |
+| `mp4-keys-not-listed-cut-off.mp4` | The list is missing too, and the file ends inside of the 6th key frame, in bytes that only fill it up |
+| `mp4-only-key-frames-cut-off.mp4` | MPEG-1, where every picture is a key frame and nothing lists them. The file ends inside of the 6th one |
+| `mov-only-key-frames.mov`, `mov-only-key-frames-listed-as-none.mov` | Motion JPEG, where every picture is a key frame. The list of key frames is missing or empty |
+| `mp4-samples-in-another-file.mp4` | The header says that the pictures and the sound are in another file |
+| `mp4-cut-off-behind-the-keys.mp4` | The header describes 20 s, but the file ends in a picture behind the last key frame |
 
 ### Public files
 

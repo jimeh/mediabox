@@ -246,8 +246,9 @@ static bool is_root_type(uint32_t type) {
 
 bool fragments_detect(void) {
     int64_t at = 0;
+    int64_t before = input_requests(); // the file can be opened a second time
     for (;;) {
-        if (input_requests() >= HEAD_REQUESTS_MAX) {
+        if (input_requests() - before >= HEAD_REQUESTS_MAX) {
             film.not_read = true;
             break;
         }
@@ -267,11 +268,32 @@ bool fragments_detect(void) {
     return film.fragmented || film.not_read;
 }
 
+void fragments_forget(void) {
+    memset(&film, 0, sizeof film);
+}
+
 bool fragments_present(const AVFormatContext *ic) {
     if (film.fragmented || !film.not_read || strncmp(ic->iformat->name, "mov", 3) != 0)
         return film.fragmented;
     const MOVContext *mov = ic->priv_data;
     return mov->trex_count > 0;
+}
+
+bool fragments_possible(const AVFormatContext *ic) {
+    const MOVContext *mov = ic->priv_data;
+    return film.fragmented || mov->trex_count || mov->frag_index.nb_items;
+}
+
+SampleTable fragments_sample_table(const AVFormatContext *ic, const AVStream *st) {
+    const MOVStreamContext *sc = st->priv_data;
+    if (!sc || sc->pb != ic->pb)
+        return SAMPLES_ELSEWHERE;
+    // Without a list of key frames, FFmpeg marks all samples, and only the first one if the list is
+    // empty. It finds out later.
+    const AVCodecDescriptor *codec = avcodec_descriptor_get(st->codecpar->codec_id);
+    bool only_keys = codec && codec->props & AV_CODEC_PROP_INTRA_ONLY;
+    bool marked = !sc->keyframe_absent && (sc->keyframe_count || only_keys);
+    return !sc->sample_count || marked ? SAMPLES_MARKED : SAMPLES_UNMARKED;
 }
 
 // --- the end of a track ---
