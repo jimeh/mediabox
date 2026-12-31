@@ -67,7 +67,8 @@ program that is made from that module, or in wazero.
   for your own platform. `check` does the rest.
 - The CI job `required` is the only check that a merge needs, and is called `summary`
   for drafts and for other base branches. A new job that has to pass must be in its
-  `needs` and its script.
+  `needs` and its script. The job `go` asks GitHub once whether the pull request is a
+  draft. Use its output `draft`, never the event, which can be older.
 - The built files are not in Git, but assets of a release. Tests get them from
   `testbed.BuiltFiles`, and callers of `New` from `cmd/fetch`.
 - The workflow "Release built files" makes the release after `SHA256SUMS` changed.

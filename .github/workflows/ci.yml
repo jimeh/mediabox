@@ -11,9 +11,10 @@ on:
     - cron: "17 4 * * 1"
   workflow_dispatch:
 
-# Only an older run of the same pull request is cancelled. Runs for a draft are
-# apart, because one for a push can start after the one for "ready for review" and
-# would otherwise cancel it, and macOS and Windows with it.
+# Only another run of the same pull request is cancelled. A push to a draft and "ready
+# for review" can make two runs for the same commit, in any order. They are in
+# different groups, because only the newer one counts for the required check, and in a
+# group the older one could cancel it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
   cancel-in-progress: true
@@ -28,7 +29,13 @@ jobs:
   go:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
+      # Whether this run tests less, because the pull request is a draft. Every job
+      # has to use this and not the event, which can be older.
+      draft: ${{ steps.changes.outputs.draft }}
       # Whether these two jobs have to run, and the tests with public files.
       module: ${{ steps.changes.outputs.module }}
       platforms: ${{ steps.changes.outputs.platforms }}
@@ -44,7 +51,8 @@ jobs:
         id: changes
         env:
           EVENT: ${{ github.event_name }}
-          DRAFT: ${{ github.event.pull_request.draft }}
+          GH_TOKEN: ${{ github.token }}
+          PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
         run: |
           # An error counts as a change.
           changed() {
@@ -52,6 +60,7 @@ jobs:
           }
           # Something that the tests with real files depend on changed.
           tests=$(changed ':!docs' ':(exclude,glob)*.md' ':!LICENSE' ':!LICENSES' ':!NOTICE')
+          draft=false
           module=true
           platforms=false
           public=true
@@ -59,14 +68,16 @@ jobs:
             push) module=$tests ;;
             pull_request)
               module=$tests
+              # What the pull request is now. Without an answer, everything is tested.
+              if [[ $(gh api "$PULL" --jq .draft) = true ]]; then draft=true; fi
               # A draft gets its result sooner without the platforms.
-              if [[ $DRAFT != true ]]; then platforms=$tests; fi
+              if [[ $draft = false ]]; then platforms=$tests; fi
               # Something that is in the built files changed.
               public=$(changed module host build internal/hostile internal/embedded)
               ;;
             workflow_dispatch) platforms=true ;;
           esac
-          printf '%s\n' "module=$module" "platforms=$platforms" "public=$public" | tee -a "$GITHUB_OUTPUT"
+          printf '%s\n' "draft=$draft" "module=$module" "platforms=$platforms" "public=$public" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -93,7 +104,7 @@ jobs:
     timeout-minutes: 45
     env:
       # A draft only needs the program for this system.
-      TARGETS: ${{ github.event.pull_request.draft && 'linux_amd64' || 'all' }}
+      TARGETS: ${{ needs.go.outputs.draft == 'true' && 'linux_amd64' || 'all' }}
       MEDIABOX_REQUIRE_BUILT: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -205,11 +216,12 @@ jobs:
   # The only check that the ruleset of main requires. It always runs, because
   # GitHub counts a skipped job as passed. A result stays with its commit, also when
   # a draft becomes ready or a pull request for another branch is changed to main.
-  # Those test less, so only a ready pull request for main gets the name "required".
+  # So only a run for main that did not test less gets the name "required". If the
+  # first job failed before it decided that, the name is "summary".
   required:
     name: >-
       ${{ github.event_name == 'pull_request' && github.base_ref == 'main' &&
-      !github.event.pull_request.draft && 'required' || 'summary' }}
+      needs.go.outputs.draft == 'false' && 'required' || 'summary' }}
     needs: [go, module, platforms]
     if: always()
     runs-on: ubuntu-latest
