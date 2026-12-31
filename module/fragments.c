@@ -288,10 +288,12 @@ SampleTable fragments_sample_table(const AVFormatContext *ic, const AVStream *st
     const MOVStreamContext *sc = st->priv_data;
     if (!sc || sc->pb != ic->pb)
         return SAMPLES_ELSEWHERE;
-    // Without a list of key frames, FFmpeg marks all samples or none, and finds out later.
+    // Without a list of key frames, FFmpeg marks all samples, and only the first one if the list is
+    // empty. It finds out later.
     const AVCodecDescriptor *codec = avcodec_descriptor_get(st->codecpar->codec_id);
     bool only_keys = codec && codec->props & AV_CODEC_PROP_INTRA_ONLY;
-    return !sc->sample_count || sc->keyframe_count || only_keys ? SAMPLES_MARKED : SAMPLES_UNMARKED;
+    bool marked = !sc->keyframe_absent && (sc->keyframe_count || only_keys);
+    return !sc->sample_count || marked ? SAMPLES_MARKED : SAMPLES_UNMARKED;
 }
 
 // --- the end of a track ---

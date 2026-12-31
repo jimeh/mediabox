@@ -159,7 +159,7 @@ static struct {
 } fake;
 
 // What the header says about the samples is in the lowest bits of the jump.
-enum { SAMPLES_HERE = 1, HAS_SAMPLES = 2, HAS_KEYS = 4, ONLY_KEYS = 8 };
+enum { SAMPLES_HERE = 1, HAS_SAMPLES = 2, HAS_KEYS = 4, ONLY_KEYS = 8, EMPTY_LIST = 16 };
 
 const AVCodecDescriptor *avcodec_descriptor_get(enum AVCodecID id) {
     static const AVCodecDescriptor only_keys = {.props = AV_CODEC_PROP_INTRA_ONLY};
@@ -247,6 +247,7 @@ int avformat_open_input(AVFormatContext **context, const char *name, const AVInp
     fake.samples.pb = options.jump & SAMPLES_HERE ? ic->pb : NULL;
     fake.samples.sample_count = options.jump & HAS_SAMPLES ? 9 : 0;
     fake.samples.keyframe_count = options.jump & HAS_KEYS ? 1 : 0;
+    fake.samples.keyframe_absent = options.jump & EMPTY_LIST ? 1 : 0;
     ic->iformat = &fake.format;
     ic->priv_data = &fake.mov;
     ic->streams = fake.list;
@@ -316,7 +317,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         check(fragments_possible(ic) || !fragments_present(ic), "it forgot the fragments");
         SampleTable table = fragments_sample_table(ic, &fake.streams[0]);
         bool here = options.jump & SAMPLES_HERE;
-        bool marked = !(options.jump & HAS_SAMPLES) || options.jump & (HAS_KEYS | ONLY_KEYS);
+        // An empty list makes FFmpeg mark only the first sample, whatever else there is.
+        bool marked = options.jump & (HAS_KEYS | ONLY_KEYS) && !(options.jump & EMPTY_LIST);
+        marked |= !(options.jump & HAS_SAMPLES);
         check(table == (here ? marked ? SAMPLES_MARKED : SAMPLES_UNMARKED : SAMPLES_ELSEWHERE),
               "it says something else about the samples");
     }

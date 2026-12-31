@@ -36,7 +36,9 @@ typedef struct KeyFrame {
 typedef struct KeyFrames {
     KeyFrame *list;
     int count;
-    bool cut; // a picture, also one that is no key frame, is not completely in the file
+    // Both are about all entries, also those that are no key frames.
+    bool cut;      // a picture is not completely in the file
+    bool in_order; // the places are in the file and grow with the times
 } KeyFrames;
 
 typedef struct Film {
@@ -44,6 +46,7 @@ typedef struct Film {
     AVStream *st;
     Format format;
     KeyFrames index; // only what came from the file
+    bool cut;        // the header of an MP4 file has pictures that are not completely in it
 } Film;
 
 // --- records ---
@@ -133,11 +136,17 @@ static bool is_inside(Format format, const AVIndexEntry *entry) {
 static int copy_index(Format format, AVStream *st, KeyFrames *keys) {
     int count = avformat_index_get_entries_count(st);
     int most = 0;
-    *keys = (KeyFrames){0};
+    // Key frames of Matroska can share a cluster, but each picture of AVI has a chunk of its own.
+    int64_t step = format == FORMAT_MATROSKA ? 0 : 1, next = 0;
+    *keys = (KeyFrames){.in_order = true};
     for (int i = 0; i < count; i++) {
         const AVIndexEntry *entry = avformat_index_get_entry(st, i);
         most += is_wanted(entry);
         keys->cut |= !is_inside(format, entry);
+        if (entry->timestamp >= LATE)
+            continue;
+        keys->in_order &= entry->pos >= next;
+        next = av_sat_add64(entry->pos, step);
     }
     if (!most)
         return 0;
@@ -151,6 +160,11 @@ static int copy_index(Format format, AVStream *st, KeyFrames *keys) {
                 (KeyFrame){entry->timestamp, entry->pos, is_inside(format, entry)};
     }
     return 0;
+}
+
+// Makes FFmpeg forget its index, so that afterwards it only has what is read from here on.
+static void empty_index(AVStream *st) {
+    ffstream(st)->nb_index_entries = 0;
 }
 
 static int open_film(Film *film, uint64_t extension, int64_t wanted, bool with_index) {
@@ -167,6 +181,9 @@ static int open_film(Film *film, uint64_t extension, int64_t wanted, bool with_i
             if (err < 0)
                 return err;
         }
+    // The packets are read from the start, and place_of() must not find what the cues say.
+    for (unsigned i = 0; !with_index && film->format == FORMAT_MATROSKA && i < ic->nb_streams; i++)
+        empty_index(ic->streams[i]);
     // Otherwise FFmpeg drops every second entry when there are more than about 43,000.
     if (film->format != FORMAT_OTHER)
         ic->max_index_size = INT_MAX;
@@ -199,29 +216,35 @@ static int64_t time_of(const Film *film, const AVPacket *packet) {
 }
 
 // Gives where the packet is, as the index of the format has it: the head of its chunk in AVI, and
-// its cluster in Matroska. Only FFmpeg's index has the cluster, which is right once the packet was
-// read. If a later one had the same time and was read too, it has that of the later one.
+// its cluster in Matroska. Only FFmpeg's index has the cluster, and only for a block that the file
+// marks as a key frame. So the index may only have what FFmpeg added while it read. If a later one
+// had the same time and was read too, it has that of the later one. Call this once for each packet
+// of the film, because an entry is only for one.
 static int64_t place_of(const Film *film, const AVPacket *packet, int64_t time) {
     if (film->format == FORMAT_AVI)
         return packet->pos - CHUNK_HEAD;
     if (film->format != FORMAT_MATROSKA)
         return packet->pos;
-    int found =
-        time == AV_NOPTS_VALUE
-            ? -1
-            : av_index_search_timestamp(film->st, time, AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY);
-    const AVIndexEntry *entry = found >= 0 ? avformat_index_get_entry(film->st, found) : NULL;
-    return entry && entry->timestamp == time && entry->pos <= packet->pos ? entry->pos : -1;
+    if (packet->stream_index != film->st->index || time == AV_NOPTS_VALUE)
+        return -1;
+    int found = av_index_search_timestamp(film->st, time, AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY);
+    AVIndexEntry *entry = found >= 0 ? &ffstream(film->st)->index_entries[found] : NULL;
+    if (!entry || entry->timestamp != time || entry->pos > packet->pos)
+        return -1;
+    int64_t place = entry->pos;
+    entry->pos = -1; // a later picture with this time can be in another cluster
+    return place;
 }
 
 // Lists what comes from here on to the end of the file.
 static int read_on(const Film *film, AVPacket *packet) {
     int err = 0;
     while ((err = av_read_frame(film->ic, packet)) >= 0) {
-        if (is_key(film, packet)) {
-            int64_t time = time_of(film, packet);
-            err = add(film, (KeyFrame){.time = time, .position = place_of(film, packet, time)});
-        }
+        int64_t time = time_of(film, packet);
+        KeyFrame key = {.time = time, .position = place_of(film, packet, time)};
+        bool part = film->cut && packet->flags & AV_PKT_FLAG_CORRUPT;
+        if (is_key(film, packet) && !part)
+            err = add(film, key);
         av_packet_unref(packet);
         if (err < 0)
             return err;
@@ -264,7 +287,7 @@ static int read_cues(Film *film) {
     // FFmpeg reads an index behind the clusters only when it seeks. Then nothing else may be there.
     bool behind = !film->index.count;
     if (behind)
-        ffstream(st)->nb_index_entries = 0;
+        empty_index(st);
     // On a seek to the last entry, FFmpeg reads on to the end to look for later ones. So there is
     // always one more.
     if (av_add_index_entry(st, input_size(), LATE, 0, 0, AVINDEX_KEYFRAME) < 0)
@@ -282,16 +305,11 @@ static int read_cues(Film *film) {
     return err;
 }
 
-// Whether the places are in the file and grow with the times. Otherwise the clock went back, and
-// the index can lack key frames, or it is wrong.
-static bool in_order(const KeyFrames *index) {
-    int64_t last = 0;
-    for (int i = 0; i < index->count; i++) {
-        if (index->list[i].position < last)
-            return false;
-        last = index->list[i].position;
-    }
-    return true;
+// FFmpeg adds what it skips on the way to a key frame, which place_of() never gets.
+static void forget_skipped(AVStream *st, int64_t time) {
+    AVIndexEntry *entries = ffstream(st)->index_entries;
+    for (int i = 0; i < ffstream(st)->nb_index_entries && entries[i].timestamp < time; i++)
+        entries[i].pos = -1;
 }
 
 // Goes behind a key frame of the index. The result is whether it is there, or an error.
@@ -300,14 +318,22 @@ static int find(const Film *film, KeyFrame wanted, AVPacket *packet) {
     int err = av_seek_frame(film->ic, film->st->index, wanted.time, AVSEEK_FLAG_BACKWARD);
     if (err < 0)
         return error_of_job(film, err);
+    // The entry that is looked up here must not confirm itself. That of AVI is never used for it,
+    // and FFmpeg needs it to read on.
+    if (film->format == FORMAT_MATROSKA)
+        empty_index(film->st);
     while ((err = av_read_frame(film->ic, packet)) >= 0) {
         bool key = is_key(film, packet);
         int64_t time = time_of(film, packet);
+        int64_t place = place_of(film, packet, time);
         // That of AVI counts from where the index says, so only the place tells if it is right.
-        bool here = key && time == wanted.time && place_of(film, packet, time) == wanted.position;
+        bool here = key && time == wanted.time && place == wanted.position;
         av_packet_unref(packet);
-        if (here)
+        if (here) {
+            if (film->format == FORMAT_MATROSKA)
+                forget_skipped(film->st, time);
             return true;
+        }
         // FFmpeg can go to a key frame before it, but not to a later one.
         if (key && time != AV_NOPTS_VALUE && time > wanted.time)
             return false;
@@ -328,7 +354,6 @@ static int list(Film *film, uint64_t extension, int64_t wanted, AVPacket *packet
     if (err < 0)
         return err;
     KeyFrames *index = &film->index;
-    bool cut = false;
     if (film->format == FORMAT_MATROSKA) {
         err = read_cues(film);
         if (err < 0)
@@ -337,16 +362,17 @@ static int list(Film *film, uint64_t extension, int64_t wanted, AVPacket *packet
         SampleTable table = fragments_sample_table(film->ic, film->st);
         bool all = !fragments_possible(film->ic);
         // The caller has to know if some samples are not in the file.
-        cut = all && table != SAMPLES_ELSEWHERE && index->cut;
+        film->cut = all && table != SAMPLES_ELSEWHERE && index->cut;
         if (table != SAMPLES_MARKED) {
             index->count = 0;
         } else if (all && index->count) {
             // The table has every sample, so nothing is read.
             err = list_index(film);
-            return err >= 0 && cut ? AVERROR_INVALIDDATA : err;
+            return err >= 0 && film->cut ? AVERROR_INVALIDDATA : err;
         }
     }
-    if (film->format != FORMAT_MP4 && !in_order(index))
+    // Otherwise the clock went back, and the index can lack key frames, or it is wrong.
+    if (film->format != FORMAT_MP4 && !index->in_order)
         index->count = 0;
     while (index->count && !index->list[index->count - 1].inside)
         index->count--;
@@ -370,7 +396,7 @@ static int list(Film *film, uint64_t extension, int64_t wanted, AVPacket *packet
     av_freep((void *)&index->list);
     if (err >= 0)
         err = read_on(film, packet);
-    return err >= 0 && cut ? AVERROR_INVALIDDATA : err;
+    return err >= 0 && film->cut ? AVERROR_INVALIDDATA : err;
 }
 
 int keys_run(uint64_t extension, int64_t wanted) {

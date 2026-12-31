@@ -1025,6 +1025,16 @@ def cues_clock_restarts_shifted():
     clock_restarts("cues-clock-restarts-shifted.mkv", 30)
 
 
+@group("keys")
+def cues_key_frame_not_marked():
+    """An index of the first half. The block of its last key frame is not marked as one, and the index has the cluster
+    before its own for it."""
+    m = Matroska(key_every_2s("t.mkv"))
+    last = [b for b in m.of(1) if b.key][14]
+    last.key = False
+    m.write(out("cues-key-frame-not-marked.mkv"), cues=lambda rows: [*rows[:14], (last.time, rows[13][1])])
+
+
 def only_key_frames(name, times, **more):
     """A few key frames with these times, so that FFmpeg reads all of them when it opens the file."""
     ff(*picture(1, "32x32", 25), *X264[:4], "-g", 1, tmp("t.mkv"))
@@ -1086,6 +1096,19 @@ def avi_index_off_by_pictures():
 
 
 @group("keys")
+def avi_index_last_too_late():
+    """The last key frame has the place of a later picture. FFmpeg has no parser for this codec, so it takes that
+    picture for a key frame."""
+    ff(*picture(20, "320x180"), "-c:v", "msmpeg4", "-vtag", "DIV3", "-g", 48, "-sc_threshold", 1000000000, tmp("t.avi"))
+
+    def change(entries, keys):
+        assert len(keys) == 10
+        entries[keys[-1]][2] = entries[keys[-1] + 5][2]
+
+    Avi(tmp("t.avi")).write(out("avi-index-last-too-late.avi"), change=change)
+
+
+@group("keys")
 def fragments_unknown_box_in_front():
     d = fragmented(flags="+global_sidx+skip_trailer")
     store("fragments-unknown-box-in-front.mp4", box(b"pdin", bytes(4)) + d)
@@ -1109,12 +1132,39 @@ def mp4_keys_listed_as_none():
 
 
 @group("keys")
-def mov_only_key_frames():
+def mp4_keys_not_listed_cut_off():
+    """The file ends inside of the 6th key frame, but behind its picture, in bytes that only fill it up. So FFmpeg still
+    finds out that it is a key frame."""
+    rate = ["-b:v", "3M", "-maxrate", "3M", "-bufsize", "3M", "-x264-params", "nal-hrd=cbr"]
+    d = mp4_samples("-movflags", "faststart", *rate).replace(b"stss", b"free")
+    packets = probe(tmp("t.mp4"), "packet=size,pos,flags", "-select_streams", "v")
+    size, at = [(int(size), int(at)) for size, at, flags, *_ in packets if "K" in flags][5]
+    end = at + size - 20
+    assert d[end - 20 : end] == b"\xff" * 20
+    store("mp4-keys-not-listed-cut-off.mp4", d[:end])
+    *_, last = probe(out("mp4-keys-not-listed-cut-off.mp4"), "packet=flags", "-select_streams", "v")
+    assert "K" in last[0] and "C" in last[0], last
+
+
+def only_key_frames_in_mov():
     """Every picture of this codec is a key frame, so nothing lists them."""
     ff(*picture(4, "320x180"), *sound(4), "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-c:a", "aac", tmp("t.mov"))
     d = Path(tmp("t.mov")).read_bytes()
     assert b"stss" not in d
-    store("mov-only-key-frames.mov", d)
+    return d
+
+
+@group("keys")
+def mov_only_key_frames():
+    store("mov-only-key-frames.mov", only_key_frames_in_mov())
+
+
+@group("keys")
+def mov_only_key_frames_listed_as_none():
+    d = only_key_frames_in_mov()
+    assert d.index(b"mdat") < d.index(b"moov")  # so the samples stay where they are
+    add = lambda content: content + box(b"stss", bytes(8))
+    store("mov-only-key-frames-listed-as-none.mov", replaced_boxes(d, b"stbl", add))
 
 
 @group("keys")

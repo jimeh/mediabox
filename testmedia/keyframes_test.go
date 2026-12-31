@@ -15,7 +15,11 @@ import (
 
 // cutOff has the files whose sample table has pictures that are missing. FFmpeg gives
 // their packets up to the end without an error, and the last one is only a part.
-var cutOff = []string{"mp4-cut-off.mp4", "mp4-cut-off-behind-the-keys.mp4"}
+var cutOff = []string{"mp4-cut-off.mp4", "mp4-cut-off-behind-the-keys.mp4", "mp4-keys-not-listed-cut-off.mp4"}
+
+// notMarked has the key frame of a Matroska file that only the picture itself shows to
+// be one, counted from 0. FFmpeg does not say in which cluster it is.
+var notMarked = map[string]int{"cues-key-frame-not-marked.mkv": 14}
 
 // keyFrames returns the list of a healthy file with the default limits, or what there
 // is of cutOff.
@@ -139,6 +143,9 @@ func wantKeyFrames(t *testing.T, m medium, facts *mediabox.Facts, all *mediabox.
 			slices.ContainsFunc(keys[i+1:], func(k mediabox.KeyFrame) bool { return k.Time == got.Time }) {
 			want.Position = -1
 		}
+		if at, ok := notMarked[m.name]; ok && i == at {
+			want.Position = -1
+		}
 		if off := got.Start - want.Start; off.Abs() <= time.Microsecond {
 			want.Start = got.Start // it was rounded
 		}
@@ -231,16 +238,20 @@ func TestKeyFramesFromIndex(t *testing.T) {
 		{"keys", "cues-first-cluster.mkv", 30, false, 100, 250},
 		{"keys", "cues-one-cluster-early.mkv", 30, false, 100, 150},
 		{"keys", "cues-last-one-early.mkv", 30, false, 100, 150},
+		{"keys", "cues-key-frame-not-marked.mkv", 30, false, 100, 150},
 		{"keys", "cues-in-seconds.mkv", 6, false, 100, 300},
 		{"keys", "cues-clock-restarts.mkv", 30, false, 100, 150},
 		{"keys", "cues-clock-restarts-shifted.mkv", 30, false, 100, 150},
 		{"keys", "times-repeat.mkv", 4, false, 100, 300},
 		{"keys", "times-go-back.mkv", 6, false, 100, 300},
 		{"keys", "avi-index-last-too-early.avi", 31, false, 100, 150},
+		{"keys", "avi-index-last-too-late.avi", 10, false, 100, 150},
 		{"keys", "avi-index-last-off-by-one.avi", 31, false, 100, 150},
 		{"keys", "avi-index-off-by-pictures.avi", 31, false, 100, 150},
 		{"keys", "mp4-keys-not-listed.mp4", 10, false, 90, 150},
 		{"keys", "mp4-keys-listed-as-none.mp4", 10, false, 90, 150},
+		{"keys", "mp4-keys-not-listed-cut-off.mp4", 5, false, 90, 150},
+		{"keys", "mov-only-key-frames-listed-as-none.mov", 96, false, 90, 150},
 		{"keys", "mp4-samples-in-another-file.mp4", 0, false, 0, 150},
 		// These have one that is right.
 		{"keys", "fragments-unknown-box-in-front.mp4", 30, true, 80, 130},

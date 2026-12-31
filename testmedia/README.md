@@ -158,14 +158,17 @@ a wrong list. Their facts are not recorded.
 | --- | --- |
 | `cues-first-cluster.mkv`, `cues-one-cluster-early.mkv` | Every entry of the index has the place of the first cluster, or of the one before its own |
 | `cues-last-one-early.mkv` | An index of the first half, where only the last entry has a wrong place |
+| `cues-key-frame-not-marked.mkv` | The same, but the block of that key frame is also not marked as one, so only the picture shows it |
 | `cues-in-seconds.mkv` | The times in the index are in seconds, and those of the file in milliseconds |
 | `cues-clock-restarts.mkv`, `cues-clock-restarts-shifted.mkv` | The index is right, but the clock starts again after 30 s. In the second one, all times are 30 ms later then |
 | `times-repeat.mkv`, `times-go-back.mkv` | A few key frames without an index, whose times repeat or go back |
 | `avi-index-last-too-early.avi`, `avi-index-last-off-by-one.avi` | The last key frame has the place of the one before, or is off by a byte |
+| `avi-index-last-too-late.avi` | The last key frame has the place of a later picture. FFmpeg has no parser for this codec, so it believes the index |
 | `avi-index-off-by-pictures.avi` | From the middle on, each entry has the place of a later picture, and the last key frame has that of the one before |
 | `fragments-unknown-box-in-front.mp4` | A box that is seldom the first one comes before everything else |
 | `mp4-keys-not-listed.mp4`, `mp4-keys-listed-as-none.mp4` | The list of key frames is missing or empty, so only the pictures say which ones are |
-| `mov-only-key-frames.mov` | Motion JPEG, where every picture is a key frame and nothing lists them |
+| `mp4-keys-not-listed-cut-off.mp4` | The list is missing too, and the file ends inside of the 6th key frame, in bytes that only fill it up |
+| `mov-only-key-frames.mov`, `mov-only-key-frames-listed-as-none.mov` | Motion JPEG, where every picture is a key frame. The list of key frames is missing or empty |
 | `mp4-samples-in-another-file.mp4` | The header says that the pictures and the sound are in another file |
 | `mp4-cut-off-behind-the-keys.mp4` | The header describes 20 s, but the file ends in a picture behind the last key frame |
 
