@@ -145,6 +145,7 @@ END
 prepare() {
   check_tree
   if [[ $(ls -A "$folder") ]]; then fail "The folder is not empty."; fi
+  if ((! $#)); then set -- all; fi
   local seconds target program archive
   seconds=$(git log -1 --format=%ct)
   VERSION=$version scripts/build-program.sh "$work/programs" "$@"

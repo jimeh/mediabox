@@ -281,6 +281,45 @@ test_build_refuses_files_that_would_get_into_the_program() {
   done
 }
 
+# Only Go is faked, so this needs no built files. publish refuses a folder that does not
+# have the archives of all platforms.
+test_the_workflow_prepares_what_publish_needs() {
+  local call
+  mkdir "$work/bin"
+  cat >"$work/bin/go" <<'END'
+#!/usr/bin/env bash
+case "$*" in
+  "env GOHOSTOS") echo linux ;;
+  "env GOHOSTARCH") echo amd64 ;;
+  build\ *)
+    while [[ $1 != -o ]]; do shift; done
+    echo '#!/bin/sh' >"$2" # also for cmd/fetch, which then does nothing
+    chmod +x "$2"
+    ;;
+  *) exit 1 ;;
+esac
+END
+  chmod +x "$work/bin/go"
+  export PATH=$work/bin:$PATH
+  unset BUILT_FILES
+  (
+    cd "$root"
+    cp -R --parents LICENSE NOTICE LICENSES build/sources.txt internal/embedded/SHA256SUMS \
+      cmd/mediabox/files/README.txt scripts/{build-program.sh,pack-program.py} "$work/checkout"
+  )
+  commit_version 0.2.0
+
+  rm -r "$work/release"
+  call=$(sed -n 's/^ *- run: \(scripts\/release-program\.sh prepare .*\)/\1/p' "$root/.github/workflows/release-program.yml")
+  [[ $call ]] || not_ok "the workflow has no step that only runs prepare"
+  TAG=v0.2.0 RUNNER_TEMP=$work must bash -euo pipefail -c "$call"
+  must publish
+  expect_published true
+  # The same without platforms, as docs/build.md says.
+  must release_program prepare v0.2.0 "$work/default"
+  must diff -r "$work/release" "$work/default"
+}
+
 # Of this repository as it is, also if it is not committed.
 test_prepare_gives_the_same_bytes_twice_and_a_program_that_works() {
   if [[ ! ${BUILT_FILES:-} ]]; then
