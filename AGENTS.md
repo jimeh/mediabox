@@ -43,6 +43,7 @@ program that is made from that module, or in wazero.
 | Task             | What it does                                                           |
 | ---------------- | ---------------------------------------------------------------------- |
 | `setup`          | Installs the pinned tools and the pre-commit hook                      |
+| `setup:signing`  | Makes the environment with the certificate for macOS. For a person     |
 | `build`          | Builds the module and the programs, and writes their checksums. Docker |
 | `build:program`  | Builds the program `mediabox`, with built files that it downloads      |
 | `check`          | Runs every check that needs neither Docker nor the built files         |
@@ -51,7 +52,8 @@ program that is made from that module, or in wazero.
 | `test:built`     | Runs the Go tests, and fails if the built files are missing            |
 | `test:consumer`  | Uses the built files from another module, as a project does            |
 | `test:program`   | Packs the program as a release does, and runs it. Needs built files    |
-| `test:scripts`   | Tests the scripts for updates and releases, with a faked GitHub. Linux |
+| `test:signed`    | Signs the program for this Mac without a certificate, and runs it      |
+| `test:scripts`   | Tests the scripts for updates, signing and releases, with fakes. Linux |
 | `test:media`     | Tests with generated media files, and with changed ones. Docker        |
 | `test:public`    | Tests with files that others published. Docker, downloads 45 files     |
 | `fuzz`           | Runs each fuzz test for 30 seconds                                     |
@@ -83,7 +85,14 @@ program that is made from that module, or in wazero.
 - It only makes a tag and a draft. The workflow "Release the program" attaches the program
   `mediabox` to the draft and publishes it. Never run `scripts/release-program.sh publish`
   yourself. `commit`, `prepare` and `test` are safe. Its part `test` also runs with the
-  Bash 3.2 of macOS.
+  Bash 3.2 of macOS, which does not stop after a subshell `( )` that failed, not even
+  with `set -e`.
+- Its job `sign` is the only one with the certificate of Apple. Nothing that was built may
+  run in it, and `scripts/sign-program.sh` has to be valid for Bash 3.2. The jobs after it
+  only use the files that it made. Never run `scripts/set-up-signing.sh` yourself, and
+  never start a rehearsal unless you were asked to. `docs/build.md` describes both.
+- `scripts/entitlements.plist` has the only entitlement. A test on GitHub's Macs cannot
+  show that it is needed or enough, because their System Integrity Protection is off.
 - The workflow "Update sources" makes pull requests for FFmpeg and zlib with
   `scripts/update-sources.sh`. If a file names one of these versions, that script has to
   change it too. `docs/build.md` has the rules.

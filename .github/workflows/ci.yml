@@ -214,6 +214,11 @@ jobs:
           version: 2026.12.12
           install_args: go
       - run: mise run --skip-tools test:built
+      # Signs the program as a release does, but without a certificate.
+      - if: runner.os == 'macOS'
+        env:
+          BUILT_FILES: internal/embedded/files
+        run: mise run --skip-tools test:signed
 
   # The only check that the ruleset of main requires. It always runs, because
   # GitHub counts a skipped job as passed. A result stays with its commit, also when

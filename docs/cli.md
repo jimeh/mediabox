@@ -39,8 +39,16 @@ shows that the workflow of this repository has built the archive:
 gh attestation verify mediabox_<version>_linux_amd64.tar.gz --repo jimeh/mediabox
 ```
 
-The programs are not signed for macOS, which may refuse to start one that a browser
-has downloaded. `xattr -d com.apple.quarantine mediabox` allows it.
+The programs for macOS are signed with a Developer ID, and Apple has notarized them. macOS
+asks Apple about that when it starts the program for the first time, so the Mac should be
+online then. You can also check it yourself:
+
+```sh
+codesign --verify --check-notarization -R=notarized mediabox
+```
+
+Version 0.3.0 is not signed, and macOS may refuse to start it if a browser has downloaded
+it. `xattr -d com.apple.quarantine mediabox` allows it.
 
 **`go install` does not give you a program that works.** The WebAssembly module and
 the native program are built files that are not in Git, so Go cannot embed them.

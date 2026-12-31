@@ -69,3 +69,9 @@ jobs:
     uses: $/.github/workflows/release-program.yml
     with:
       tag: ${{ needs.release-please.outputs.tag_name }}
+    # They come from the environment macos-signing, and are empty here. Without these
+    # lines, they would also be empty in the job that has the environment.
+    secrets:
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      NOTARY_KEY: ${{ secrets.NOTARY_KEY }}

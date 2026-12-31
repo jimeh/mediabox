@@ -7,8 +7,9 @@
 #   scripts/release-program.sh prepare <tag> <folder> [platform...]
 #       builds and packs the program into a new or empty folder, for all platforms or only
 #       these. Needs no token. BUILT_FILES is as for build-program.sh
-#   scripts/release-program.sh test <tag> <folder>
-#       tries the program for this system that prepare packed
+#   scripts/release-program.sh test <tag> <folder> [checksum]
+#       tries the program for this system that prepare packed. With a checksum, SHA256SUMS
+#       has to have that one
 #   scripts/release-program.sh publish <tag> <commit> <folder>
 #       attaches the files to the draft and publishes it. Can be run again after a failure
 #
@@ -25,12 +26,13 @@ case $mode:$# in
   commit:2) ;;
   prepare:1 | prepare:2) mode=usage ;;
   prepare:* | test:3) folder=$3 ;;
+  test:4) folder=$3 sums=$4 ;;
   publish:4) commit=$3 folder=$4 ;;
   *) mode=usage ;;
 esac
 if [[ $mode == usage ]]; then
   echo "usage: scripts/release-program.sh commit <tag> | prepare <tag> <folder> [platform...] |" \
-    "test <tag> <folder> | publish <tag> <commit> <folder>" >&2
+    "test <tag> <folder> [checksum] | publish <tag> <commit> <folder>" >&2
   exit 2
 fi
 
@@ -206,6 +208,11 @@ test_archive() {
   local platform archive want got program
   platform=$(this_platform)
   archive=$(archive_for "$platform")
+  # Also refuses an empty one, which a mistake in a workflow could give.
+  if [[ ${sums+set} ]]; then
+    got=$(sum_of "$folder/SHA256SUMS")
+    if [[ $got != "$sums" ]]; then fail "The checksum of SHA256SUMS is $got and not \"$sums\"."; fi
+  fi
   if [[ ! -f $folder/$archive ]]; then fail "There is no $archive for this system."; fi
   want=$(awk -v name="$archive" '$2 == name { print $1 }' "$folder/SHA256SUMS")
   got=$(sum_of "$folder/$archive")
