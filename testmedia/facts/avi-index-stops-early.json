@@ -1,0 +1,39 @@
+{
+  "Format": "avi",
+  "Start": "0.000000",
+  "Duration": "60.064000",
+  "DurationFrom": "container",
+  "Streams": [
+    {
+      "Kind": "video",
+      "Codec": "mpeg4",
+      "Profile": "Advanced Simple Profile",
+      "Level": 1,
+      "TimeBase": "1001/24000",
+      "Start": "0.000000",
+      "Duration": "60.018292",
+      "Video": {
+        "Width": 320,
+        "Height": 180,
+        "SampleAspectRatio": "1/1",
+        "FrameRate": "24000/1001",
+        "PixelFormat": "yuv420p",
+        "Depth": 8,
+        "KeyFrame": true
+      }
+    },
+    {
+      "Kind": "audio",
+      "Codec": "ac3",
+      "TimeBase": "4/125",
+      "Start": "0.000000",
+      "Duration": "60.064000",
+      "BitRate": 192000,
+      "Audio": {
+        "SampleRate": 48000,
+        "Channels": 2,
+        "Layout": "stereo"
+      }
+    }
+  ]
+}

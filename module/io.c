@@ -69,7 +69,7 @@ static int request(int64_t offset, uint8_t *buffer, int length) {
     if (input.over || (input.extra && !input.complete))
         return AVERROR_EXIT;
     // The request can end the run, or take long.
-    if (packets_send() < 0) {
+    if (packets_send() < 0 || keys_send() < 0) {
         input.over = true;
         return AVERROR_EXIT;
     }
@@ -182,7 +182,13 @@ static int refuse_open(AVFormatContext *ic, AVIOContext **pb, const char *url, i
     return AVERROR(EPERM);
 }
 
-int input_open(AVFormatContext **result, uint64_t extension) {
+bool input_is(const AVFormatContext *ic, const char *name) {
+    const char *names = ic->iformat->name;
+    size_t length = strlen(name);
+    return !strncmp(names, name, length) && (!names[length] || names[length] == ',');
+}
+
+int input_open(AVFormatContext **result, uint64_t extension, bool whole_index) {
     // FFmpeg looks at the extension where the content does not say enough.
     char name[2 + sizeof extension + 1] = "f.";
     memcpy(name + 2, &extension, sizeof extension);
@@ -197,7 +203,7 @@ int input_open(AVFormatContext **result, uint64_t extension) {
     ic->io_open = refuse_open;
     // Otherwise FFmpeg reads the header of every fragment before it gives the first packet. With
     // the flag, it stops behind the first samples, and goes on there when it needs more packets.
-    if (fragments_detect())
+    if (fragments_detect() && !whole_index)
         ic->flags |= AVFMT_FLAG_IGNIDX;
 
     AVDictionary *options = NULL;
@@ -207,4 +213,16 @@ int input_open(AVFormatContext **result, uint64_t extension) {
     av_dict_free(&options);
     *result = ic;
     return err;
+}
+
+void input_close(AVFormatContext **ic) {
+    AVIOContext *pb = (*ic)->pb;
+    avformat_close_input(ic); // which leaves ours open
+    av_freep((void *)&pb->buffer);
+    avio_context_free(&pb);
+    input.position = 0;
+    input.normal = 0;
+    input.window.length = 0;
+    input.loaded.length = 0;
+    fragments_forget();
 }

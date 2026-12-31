@@ -267,6 +267,10 @@ bool fragments_detect(void) {
     return film.fragmented || film.not_read;
 }
 
+void fragments_forget(void) {
+    memset(&film, 0, sizeof film);
+}
+
 bool fragments_present(const AVFormatContext *ic) {
     if (film.fragmented || !film.not_read || strncmp(ic->iformat->name, "mov", 3) != 0)
         return film.fragmented;

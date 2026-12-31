@@ -31,7 +31,7 @@
 // Made by the build: MODULE_SHA256, MODULE_PAGES and FFMPEG_VERSION.
 #include "module_info.h"
 
-enum { PROTOCOL_VERSION = 1 };
+enum { PROTOCOL_VERSION = 2 };
 
 enum { EXIT_PARENT_GONE = 3, EXIT_BAD_FRAME = 4 };
 
@@ -56,7 +56,8 @@ enum TrapKind { TRAP_NONE = 0, TRAP_MEMORY = 1, TRAP_DEPTH = 2, TRAP_OTHER = 3 }
 
 enum {
     HEAD_LENGTH = 5,
-    START_LENGTH = 40,
+    START_LENGTH = 40, // without parameters
+    PARAMETERS_MAX = 32,
     START_LENGTH_MAX = 1024, // a parent of another version may send more
     READ_MAX = 256 << 10,
 };
@@ -72,6 +73,8 @@ typedef struct Start {
     uint8_t job, flags;
     uint32_t max_pages;
     uint64_t size, extension, read_bytes, requests;
+    uint32_t parameters_length;
+    uint8_t parameters[8 * PARAMETERS_MAX]; // as in the frame
 } Start;
 
 static Start start;
@@ -310,7 +313,7 @@ static void read_start(void) {
     start.version = (uint16_t)get_number(payload, 2);
     if (start.version != PROTOCOL_VERSION)
         return;
-    if (length != START_LENGTH)
+    if (length < START_LENGTH || length > START_LENGTH + 8 * PARAMETERS_MAX || length % 8)
         quit(EXIT_BAD_FRAME);
     start.job = payload[2];
     start.flags = payload[3];
@@ -319,6 +322,8 @@ static void read_start(void) {
     start.extension = get_number(payload + 16, 8);
     start.read_bytes = get_number(payload + 24, 8);
     start.requests = get_number(payload + 32, 8);
+    start.parameters_length = length - START_LENGTH;
+    memcpy(start.parameters, payload + START_LENGTH, start.parameters_length);
 }
 
 static void send_hello(enum HelloStatus status) {
@@ -478,6 +483,14 @@ static void run_module(void) {
         send_end(TRAP_NONE, 0);
     in_guest = true;
     w2c_guest_0x5Finitialize(&guest);
+    if (start.parameters_length) {
+        uint32_t pointer = w2c_guest_parameters(&guest);
+        in_guest = false;
+        // Both the frame and the memory of a module are little-endian.
+        memcpy(guest_bytes(pointer, start.parameters_length), start.parameters,
+               start.parameters_length);
+        in_guest = true;
+    }
     int32_t code = (int32_t)w2c_guest_run(&guest, start.job, start.flags, start.size,
                                           start.extension, start.read_bytes, start.requests);
     in_guest = false;

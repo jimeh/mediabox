@@ -144,8 +144,8 @@ commit, version and Go give the same program, byte for byte.
    needs. The build fails if the license of FFmpeg would be anything other than the
    LGPL 2.1 or later.
 3. They are linked with `module/` to `mediabox.wasm`. The build fails if the module
-   has other imports or exports than agreed. Each build also makes a small module
-   that asks for more, to test this check.
+   has other imports or exports than agreed, which `build/check-module.sh` lists. Each
+   build also makes a small module that asks for more, to test this check.
 4. `wasm2c` translates the module to C. Zig's compiler builds that together with
    `host/` for each platform.
 

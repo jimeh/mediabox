@@ -5,16 +5,19 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"reflect"
 	"testing"
 )
 
 // The other side of the pipe is written in C, so these bytes are fixed.
 func TestLayout(t *testing.T) {
 	start := Start{
-		Version: 1, Job: JobPackets, Flags: FlagTags, MaxPages: 0x1000, Size: 0x0102030405060708,
+		Version: 2, Job: JobPackets, Flags: FlagTags, MaxPages: 0x1000, Size: 0x0102030405060708,
 		Extension: 't' | 's'<<8, ReadBytes: 3, Requests: 4,
 	}
-	hello := Hello{Version: 1, Status: StatusLimitTooLow, InitialPages: 0x20, FFmpeg: "9.1"}
+	keys := start
+	keys.Job, keys.Parameters = JobKeyFrames, []int64{NotSet, 5}
+	hello := Hello{Version: 2, Status: StatusLimitTooLow, InitialPages: 0x20, FFmpeg: "9.1"}
 	hello.Module[0], hello.Module[31] = 0xaa, 0xbb
 	read := Read{Offset: -2, Length: 0x40000}
 	end := End{GrowthRefused: true, Code: -48, PeakPages: 0x1234}
@@ -24,8 +27,9 @@ func TestLayout(t *testing.T) {
 		got  []byte
 		want string
 	}{
-		{"start", start.Encode(), "01000201" + "00100000" + "0807060504030201" + "7473000000000000" + "0300000000000000" + "0400000000000000"},
-		{"hello", hello.Encode(), "01000200" + "20000000" + "aa" + string(bytes.Repeat([]byte("00"), 30)) + "bb" + "392e31"},
+		{"start", start.Encode(), "02000201" + "00100000" + "0807060504030201" + "7473000000000000" + "0300000000000000" + "0400000000000000"},
+		{"start with parameters", keys.Encode(), "02000301" + "00100000" + "0807060504030201" + "7473000000000000" + "0300000000000000" + "0400000000000000" + "0000000000000080" + "0500000000000000"},
+		{"hello", hello.Encode(), "02000200" + "20000000" + "aa" + string(bytes.Repeat([]byte("00"), 30)) + "bb" + "392e31"},
 		{"read", read.Encode(), "feffffffffffffff" + "00000400"},
 		{"end", end.Encode(), "00010000" + "d0ffffff" + "34120000"},
 	} {
@@ -34,8 +38,10 @@ func TestLayout(t *testing.T) {
 		}
 	}
 
-	if got, err := DecodeStart(start.Encode()); got != start || err != nil {
-		t.Errorf("start is %+v, %v", got, err)
+	for _, want := range []Start{start, keys} {
+		if got, err := DecodeStart(want.Encode()); !reflect.DeepEqual(got, want) || err != nil {
+			t.Errorf("start is %+v, %v, want %+v", got, err, want)
+		}
 	}
 	if got, err := DecodeHello(hello.Encode()); got != hello || err != nil {
 		t.Errorf("hello is %+v, %v", got, err)
@@ -68,6 +74,21 @@ func TestReadHeaderRefuses(t *testing.T) {
 				t.Errorf("got %v, want %v", err, test.want)
 			}
 		})
+	}
+}
+
+// A start has 40 bytes, and 8 for each of at most 32 parameters.
+func TestStartLengths(t *testing.T) {
+	for size := range 400 {
+		valid := size >= 40 && size <= 40+32*8 && size%8 == 0
+		_, err := ReadHeader(bytes.NewReader([]byte{'S', byte(size), byte(size >> 8), 0, 0}))
+		if (err == nil) != valid {
+			t.Errorf("the header of a start with %d bytes: %v", size, err)
+		}
+		start, err := DecodeStart(make([]byte, size))
+		if (err == nil) != valid || valid && len(start.Parameters) != (size-40)/8 {
+			t.Errorf("a start with %d bytes: %d parameters, %v", size, len(start.Parameters), err)
+		}
 	}
 }
 

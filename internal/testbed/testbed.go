@@ -44,6 +44,12 @@ func (s Script) Record(kind wire.RecordKind, data string) Script {
 	return s.text('o', byte(kind), data)
 }
 
+// Parameters writes a record with the first bytes of the parameters of the job.
+// Those that the job does not have are 0.
+func (s Script) Parameters(kind wire.RecordKind, length uint32) Script {
+	return binary.LittleEndian.AppendUint32(s.add('p', byte(kind)), length)
+}
+
 // Warn writes a warning.
 func (s Script) Warn(level uint8, component, template string) Script {
 	return s.text('w', level, component+"\x00"+template)
@@ -334,6 +340,17 @@ func (s *served) run() error {
 			if err := wire.WriteFrame(s.out, kind, text); err != nil {
 				return err
 			}
+		case 'p':
+			parameters := []byte{rest[0]}
+			for _, p := range s.start.Parameters {
+				parameters = binary.LittleEndian.AppendUint64(parameters, uint64(p))
+			}
+			parameters = append(parameters, make([]byte, 8*wire.MaxParameters)...)
+			record := parameters[:1+binary.LittleEndian.Uint32(rest[1:])]
+			if err := wire.WriteFrame(s.out, wire.KindRecord, record); err != nil {
+				return err
+			}
+			at += 5
 		case 'r':
 			read, err := wire.DecodeRead(rest[:12])
 			if err != nil {

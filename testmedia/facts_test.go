@@ -33,6 +33,11 @@ func needs(name string) (requests, bytes int64) {
 		// fragments behind that are read to find it.
 		return 20, 4 << 20
 	}
+	if name == "long-mp4.mp4" || name == "long-avi.avi" {
+		// The index has every picture and every bit of sound, which are 6 MB, and
+		// FFmpeg reads all of it.
+		return 36, 7 << 20
+	}
 	return 12, 2 << 20
 }
 

@@ -109,7 +109,9 @@ class Matroska:
     def of(self, n):
         return [b for b in self.blocks if b.track == n]
 
-    def write(self, path, seconds_per_cluster=2):
+    def write(self, path, seconds_per_cluster=2, cues=lambda rows: rows, cues_first=False):
+        """The index has the time and the cluster of each key frame of track 1, or what cues() makes of that list. An
+        empty one is left out. It comes after the clusters unless cues_first is set."""
         clusters, rows = [], []
         for b in self.blocks:
             c = clusters[-1] if clusters else None
@@ -130,19 +132,29 @@ class Matroska:
         seek = lambda places: element(
             SEEKHEAD, [(SEEK, [(0x53AB, k.to_bytes(4, "big")), (0x53AC, _uint(at))]) for k, at in places]
         )
-        at, places = len(seek([(k, 0) for k, _ in parts] + [(CUES, 0)])), []
+        rows = cues(rows)
+        index = lambda starts: (
+            element(
+                CUES, [(0xBB, [(0xB3, _uint(t)), (0xB7, [(0xF7, b"\1"), (0xF1, _uint(starts[i]))])]) for t, i in rows]
+            )
+            if rows
+            else b""
+        )
+        at, places = len(seek([(k, 0) for k, _ in parts] + [(CUES, 0)] * bool(rows))), []
         for k, x in parts:
             places.append((k, at))
             at += len(x)
+        first = at
+        if cues_first:
+            at += len(index([0] * len(body)))
         starts = []
         for x in body:
             starts.append(at)
             at += len(x)
-        places.append((CUES, at))
-        cues = element(
-            CUES, [(0xBB, [(0xB3, _uint(t)), (0xB7, [(0xF7, b"\1"), (0xF1, _uint(starts[i]))])]) for t, i in rows]
-        )
-        everything = seek(places) + b"".join(x for _, x in parts) + b"".join(body) + cues
+        if rows:
+            places.append((CUES, first if cues_first else at))
+        content = [index(starts), *body] if cues_first else [*body, index(starts)]
+        everything = seek(places) + b"".join(x for _, x in parts) + b"".join(content)
         Path(path).write_bytes(element(EBML, self.head) + element(SEGMENT, everything))
 
     @staticmethod
@@ -282,11 +294,13 @@ class Avi:
                 self.lists.append(d[o : o + 8 + size + (size & 1)])
             o += 8 + size + (size & 1)
 
-    def write(self, path):
+    def write(self, path, listed=None):
+        """With listed, only so many of the first chunks are in the index."""
         movi, index = b"movi", b""
         for (kind, data), key in zip(self.chunks, self.keys, strict=True):
             index += kind + struct.pack("<III", key, len(movi), len(data))
             movi += kind + struct.pack("<I", len(data)) + data + b"\0" * (len(data) & 1)
+        index = index[: None if listed is None else 16 * listed]
         body = (
             b"AVI "
             + b"".join(self.lists)

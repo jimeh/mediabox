@@ -31,7 +31,7 @@ fi
 
 clang-format --dry-run --Werror /src/fuzz/*.c
 
-fuzzers=(host host-thread fragments)
+fuzzers=(host host-thread fragments keys)
 declare -A running
 for fuzzer in "${fuzzers[@]}"; do
   inputs=$(inputs_of "$fuzzer")

@@ -25,6 +25,15 @@ fragments-without-times.mp4 | bit rate | | 770936 | follows from the duration
 fragments-without-times.mp4 | stream 0 bit rate | | 768000 | as for every file with fragments
 fragments-without-times.mp4 | stream 0 end | | 4.000000 | no time is in the file
 
+# FFmpeg takes the time at which the last fragment of the index ends for the duration (mov_read_sidx in mov.c). It does not subtract the 0.083417 s before the first picture.
+fragments-index-in-front.mp4 | duration | 60.101708 | 60.185125 | the last picture ends at 60.102, also in ffprobe
+fragments-index-in-front.mp4 | bit rate | 377791 | 377267 | follows from the duration
+fragments-index-in-front.mp4 | stream 0 duration | 60.018292 | 60.101708 | 1439 pictures of 1001/24000 s
+
+# The header describes 60 s, and the file has only half of them. As for every MP4 file, the end is that of the header.
+mp4-cut-off.mp4 | stream 0 end | 60.018000 | 30.071708 | ffprobe has the end of the last packet in the file
+mp4-cut-off.mp4 | stream 1 end | 59.994000 | 29.946667 | ffprobe has the end of the last packet in the file
+
 light-level-too-high.mkv | stream 0 light | 0 400 | 1000 400 | the header has a light level of more than 2^31, which is left out. ffprobe takes both from the first picture
 
 mp4-hidden-start.mp4 | stream 0 end | 26.488000 | 26.484792 | the edit list ends 3 ms after the last picture

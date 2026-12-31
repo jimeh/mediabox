@@ -8,7 +8,7 @@ The files themselves are not in Git. `make.sh` generates them, and `public.sh`
 downloads files that others published:
 
 ```sh
-testmedia/make.sh /some/folder              # the ordinary ones, 400 MB in all
+testmedia/make.sh /some/folder              # the ordinary ones, 470 MB in all
 testmedia/make.sh /some/folder long         # long files and files with fragments
 testmedia/make.sh /some/folder hostile      # files that ask for much work or memory
 testmedia/make.sh /some/folder ts-encrypted # one of them
@@ -98,6 +98,19 @@ them.**
 | `avi-xvid.avi`, `avi-xvid-packed.avi` | B-frames in AVI. The second one has two pictures in one chunk and then an empty one |
 | `ogm-ac3.ogm`, `ogm-vorbis.ogm` | OGM numbers its pictures in the order of decoding, and only the last one of a page |
 
+### Indexes and key frames
+
+| File | What is special |
+| --- | --- |
+| `index-stops-early.mkv`, `avi-index-stops-early.avi` | The index only has the first half of the film |
+| `index-missing.mkv` | Matroska without an index |
+| `index-wrong.mkv` | Each entry of the index has the place of the next key frame |
+| `fragments-index-in-front.mp4` | An index of all fragments comes before them, so FFmpeg does not read their heads when it opens the file |
+| `fragments-after-samples.mp4` | The header has the pictures of the first 2 s, and fragments have the others |
+| `mp4-cut-off.mp4` | The header describes 60 s, but the file ends 343 bytes into the 16th of 30 key frames |
+| `many-key-frames.mkv` | 50,000 key frames. FFmpeg drops every second entry of an index with more than about 43,000, unless a program allows more |
+| `sound-with-cover.m4a` | The only picture is a cover, so there is no film |
+
 ### Sound
 
 | File | What is special |
@@ -124,6 +137,7 @@ them.**
 | `fragments-last-without-time.mp4` | The last fragment does not say its time. It follows the one before |
 | `fragments-without-times.mp4` | No fragment says its time |
 | `fragments-after-many-boxes.mp4` | 100 empty boxes come before the header |
+| `long-mp4.mp4`, `long-matroska.mkv`, `long-avi.avi` | Two hours with a complete index, to see how little of the file is needed to list the key frames |
 | `sound-goes-on-long.mkv` | 12 s of picture and 8 minutes of sound with 640 kbit/s |
 
 ### Hostile files

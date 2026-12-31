@@ -80,7 +80,7 @@ ffmpeg/%.o: $(FFMPEG)/libavutil/%.c ffmpeg/configured
 	clang $(WASM32) -g -O1 -w -fsanitize=address -DHAVE_AV_CONFIG_H -Iffmpeg -I$(FFMPEG) -c $< -o $@
 
 # A new fuzzer for a part of the module only needs its name here.
-PARTS := fragments
+PARTS := fragments keys
 all: $(PARTS) $(PARTS:%=%-coverage)
 
 MODULE_FLAGS := $(FLAGS) $(WASM32) -std=gnu17 -Wno-ignored-attributes -Wno-unknown-attributes \

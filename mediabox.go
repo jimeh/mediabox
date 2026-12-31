@@ -268,7 +268,7 @@ func (e *Engine) Probe(ctx context.Context, source Source, options ProbeOptions)
 		flags |= wire.FlagCodecHeaders
 	}
 	records := newRecords(wire.JobProbe, flags)
-	report, err := e.do(ctx, source, options.Limits, records)
+	report, err := e.do(ctx, source, options.Limits, DefaultLimits(), records)
 	if err != nil {
 		return nil, report, err
 	}
@@ -299,35 +299,47 @@ type PacketOptions struct {
 // at most 128.
 func (e *Engine) Packets(ctx context.Context, source Source, options PacketOptions) (*Packets, Report, error) {
 	records := newRecords(wire.JobPackets, 0)
-	report, err := e.do(ctx, source, options.Limits, records)
-	switch report.Reason {
-	case ReasonTime, ReasonWork, ReasonMemory, ReasonBytes, ReasonRequests, ReasonOutput, ReasonInvalid:
-		return &records.packets, report, err
-	case ReasonCanceled, ReasonStorage, ReasonOutside, ReasonUnsupported, ReasonFailed,
-		ReasonTrap, ReasonCrash, ReasonProtocol, ReasonStart, ReasonClosed:
-	}
-	if err != nil {
+	report, err := e.do(ctx, source, options.Limits, DefaultLimits(), records)
+	if err != nil && !keepsList(report.Reason) {
 		return nil, report, err
 	}
-	return &records.packets, report, nil
+	return &records.packets, report, err
 }
 
-// do runs the job of records.
-func (e *Engine) do(ctx context.Context, source Source, limits Limits, records *records) (Report, error) {
-	report := Report{Version: e.version, Backend: e.backend, Limits: limits, PeakMemory: -1}
+// keepsList says if a list so far is returned after a run that ended for this
+// reason, because a limit ended it or the file is damaged.
+func keepsList(reason Reason) bool {
+	switch reason {
+	case ReasonTime, ReasonWork, ReasonMemory, ReasonBytes, ReasonRequests, ReasonOutput, ReasonInvalid:
+		return true
+	case ReasonCanceled, ReasonStorage, ReasonOutside, ReasonNoStream, ReasonUnsupported, ReasonFailed,
+		ReasonTrap, ReasonCrash, ReasonProtocol, ReasonStart, ReasonClosed:
+	}
+	return false
+}
+
+// report returns the Report of a run that did not start.
+func (e *Engine) report(limits Limits) Report {
+	return Report{Version: e.version, Backend: e.backend, Limits: limits, PeakMemory: -1}
+}
+
+// do runs the job of records. The limits are those of defaults where they are zero.
+func (e *Engine) do(ctx context.Context, source Source, limits, defaults Limits, records *records) (Report, error) {
+	report := e.report(limits)
 	if source.ReadAt == nil {
 		return report, errors.New("mediabox: Source.ReadAt is nil")
 	}
 	if source.Size < 0 {
 		return report, errors.New("mediabox: Source.Size is negative")
 	}
-	limits, err := limits.complete(e.pages)
+	limits, err := limits.complete(e.pages, defaults)
 	if err != nil {
 		return report, err
 	}
 	start := wire.Start{
 		Version: wire.Version, Job: records.job, Flags: records.flags, MaxPages: uint32(limits.Memory / wire.PageSize),
 		Size: source.Size, Extension: source.extension(), ReadBytes: limits.ReadBytes, Requests: limits.Requests,
+		Parameters: records.parameters,
 	}
 
 	r := newRun(ctx, source, limits, records, e.known)

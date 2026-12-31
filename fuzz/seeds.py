@@ -13,7 +13,7 @@ def frame(kind, payload, size=None):
     return kind + struct.pack("<I", len(payload) if size is None else size) + payload
 
 
-def start(size, version=1, job=1, pages=64, more=b""):
+def start(size, version=2, job=1, pages=64, more=b""):
     return frame(b"S", struct.pack("<HBBIQQQQ", version, job, 0, pages, size, 0, 1 << 30, 1000) + more)
 
 
@@ -58,19 +58,23 @@ HOST = {
     "read-outside": run(b"R"),
     "record-outside": run(b"O"),
     "warning-outside": run(b"W"),
+    "parameters": bytes(1) + start(6, job=3, more=struct.pack("<2q", 5, -1)) + frame(b"D", text(b"p", 10, b"", 256)),
+    "all-parameters": bytes(1) + start(6, more=bytes(range(256))) + frame(b"D", text(b"p", 10, b"", 256)),
+    "too-many-parameters": bytes(1) + start(1, more=bytes(264)),
+    "half-a-parameter": bytes(1) + start(1, more=bytes(12)),
     "too-little-memory": bytes(1) + start(1, pages=1),
-    "other-version": bytes(1) + start(1, version=2, more=bytes(100)),
+    "other-version": bytes(1) + start(1, version=1, more=bytes(100)),
     "start-too-long": bytes(1) + start(1, more=b"0"),
-    "start-far-too-long": bytes([FILL_LAST]) + frame(b"S", b"\1\0", 1025),
-    "start-filled-from-the-version-on": bytes([FILL_LAST]) + frame(b"S", b"\1", 256),
-    "start-too-short": bytes(1) + frame(b"S", b"\1"),
+    "start-far-too-long": bytes([FILL_LAST]) + frame(b"S", b"\2\0", 1025),
+    "start-filled-from-the-version-on": bytes([FILL_LAST]) + frame(b"S", b"\2", 256),
+    "start-too-short": bytes(1) + frame(b"S", b"\2"),
     "start-cut-off": bytes(1) + start(1)[:20],
     "no-start": bytes(1),
 }
 
 # --- fragments.c: an MP4 file, and its Options ---
 
-NOT_MOV, HAS_DEFAULTS, NO_TIMES, LAST_TIMES = 1, 2, 4, 8
+NOT_MOV, HAS_DEFAULTS, NO_TIMES, LAST_TIMES, KEYS_FAIL, WHOLE_INDEX, OPEN_AGAIN = 1, 2, 4, 8, 32, 64, 128
 
 
 def options(
@@ -292,10 +296,128 @@ FRAGMENTS = {
     + options(answer_max=16, jump=0, flags=HAS_DEFAULTS),
     "too-many-streams": THREE + options(streams=255),
     "run-ends": THREE + options(last_answer=1),
+    "whole-index": THREE + options(flags=WHOLE_INDEX),
+    "opened-again": THREE + options(flags=OPEN_AGAIN | WHOLE_INDEX),
+    "opened-again-far-end": FAR + b"".join(fragments(2)) + options(hole_bits=HOLE, hole_at=len(FAR), flags=OPEN_AGAIN),
+    "key-frames-not-sent": THREE + options(flags=KEYS_FAIL),
     "nothing": options(streams=0),
 }
 
-for fuzzer, seeds in {"host": HOST, "fragments": FRAGMENTS}.items():
+# --- keys.c: its Options, and then the packets of the film and other entries of its index ---
+
+MATROSKA, MP4, AVI, OTHER = range(4)
+START_UNKNOWN, SPLIT, ANY_TIMES, WRONG_LAST, SEEK_FAILS, SEEK_REFUSED = 1, 2, 4, 8, 16, 32
+NO_MEMORY, TYPES_CHANGE, NO_FACTS, NO_OPEN, ODD_CLOCK, CUT_OFF = 64, 128, 256, 512, 1024, 2048
+KEY, OTHER_STREAM, NO_PTS, NO_DTS, ONLY_INDEX = 1, 2, 4, 8, 16
+NOT_SET = 255
+
+
+def film(
+    format,
+    items=None,
+    streams=2,
+    films=1,
+    wanted=NOT_SET,
+    best=0,
+    probed=2,
+    listed=0,
+    in_front=0,
+    back=0,
+    records=0,
+    fails_at=0,
+    error=0,
+    flags=0,
+    start=0,
+    size=1 << 20,
+):
+    head = (format, streams, films, wanted, best, probed, listed, in_front, back, records, fails_at, error, flags)
+    return struct.pack("<12BHiI", *head, start, size) + (PICTURES if items is None else items)
+
+
+def item(flags, time=40, position=100, length=50):
+    return struct.pack("<BqqI", flags, time, position, length)
+
+
+# 8 key frames, each with 2 other pictures and some sound behind it.
+PICTURES = b"".join(item(f) for f in (KEY, 0, OTHER_STREAM | KEY, 0) * 8)
+LARGE = (1 << 63) - 1
+
+KEYS = {
+    "cues-in-front": film(MATROSKA, listed=8, in_front=8),
+    "cues-behind": film(MATROSKA, listed=8),
+    "cues-stop-early": film(MATROSKA, listed=4),
+    "cues-missing": film(MATROSKA),
+    "cues-missing-nothing-seen": film(MATROSKA, probed=0),
+    "cues-wrong": film(MATROSKA, listed=5, flags=WRONG_LAST),
+    "seek-too-early": film(MATROSKA, listed=5, back=9),
+    "samples": film(MP4, listed=8, in_front=8),
+    "samples-missing": film(MP4),
+    "samples-cut-off": film(MP4, listed=8, in_front=8, flags=CUT_OFF, size=2700),
+    "samples-cut-off-in-a-picture": film(MP4, listed=8, in_front=8, flags=CUT_OFF, size=12 * 159 + 101 + 49),
+    "samples-cut-off-behind-a-picture": film(MP4, listed=8, in_front=8, flags=CUT_OFF, size=12 * 159 + 101 + 50),
+    "fragments": film(MP4, listed=8, in_front=8, flags=SPLIT),
+    "fragments-index-stops-early": film(MP4, listed=2, in_front=2, flags=SPLIT),
+    "fragments-wrong": film(MP4, listed=3, in_front=3, flags=SPLIT | WRONG_LAST),
+    "chunks": film(AVI, listed=8, in_front=8),
+    "chunks-index-stops-early": film(AVI, listed=3, in_front=3, back=4),
+    "chunks-index-missing": film(AVI),
+    "chunks-cut-off-in-a-picture": film(AVI, listed=8, in_front=8, flags=CUT_OFF, size=12 * 159 + 101 + 57),
+    "chunks-cut-off-behind-a-picture": film(AVI, listed=8, in_front=8, flags=CUT_OFF, size=12 * 159 + 101 + 58),
+    "clusters-cut-off": film(MATROSKA, listed=8, in_front=8, flags=CUT_OFF, size=12 * 159 + 120),
+    "chunks-index-wrong": film(AVI, listed=3, in_front=3, flags=WRONG_LAST),
+    "no-index": film(OTHER, start=-40, flags=START_UNKNOWN),
+    "many": film(OTHER, item(KEY) * 300),
+    "many-listed": film(AVI, item(KEY) * 300, listed=200, in_front=200),
+    "chosen": film(OTHER, streams=4, films=6, wanted=2, best=1),
+    "chosen-sound": film(OTHER, wanted=1),
+    "chosen-too-high": film(OTHER, wanted=9),
+    "best-is-a-cover": film(OTHER, streams=3, films=4, best=1),
+    "no-film": film(OTHER, films=0),
+    "nothing": film(OTHER, b"", streams=0),
+    "too-many-streams": film(OTHER, streams=255),
+    "seek-fails": film(MATROSKA, listed=4, flags=SEEK_FAILS),
+    "seek-refused": film(MATROSKA, listed=4, flags=SEEK_REFUSED),
+    "anchor-not-read": film(AVI, listed=8, in_front=8, back=3, fails_at=30),
+    "anchor-not-read-storage": film(AVI, listed=8, in_front=8, back=3, fails_at=30, error=6),
+    "anchor-damaged": film(AVI, listed=8, in_front=8, back=3, fails_at=30, error=2),
+    "end-not-read": film(AVI, listed=3, in_front=3, fails_at=20, error=1),
+    "run-ends-at-once": film(OTHER, item(KEY) * 300, records=1),
+    "run-ends-in-the-index": film(AVI, item(KEY) * 300, listed=250, in_front=250, records=1),
+    "no-memory": film(AVI, listed=3, in_front=3, flags=NO_MEMORY),
+    "other-streams-afterwards": film(MATROSKA, films=1, flags=TYPES_CHANGE),
+    "no-facts": film(OTHER, flags=NO_FACTS),
+    "no-file": film(OTHER, flags=NO_OPEN),
+    "large-times": film(OTHER, item(KEY, LARGE) + item(KEY, -LARGE) + item(KEY, 5), flags=ANY_TIMES, start=-1 << 31),
+    "large-units": film(OTHER, item(KEY, 1 << 40) + item(KEY, 5), flags=ANY_TIMES | ODD_CLOCK, start=99),
+    "late-entry": film(
+        MATROSKA, item(KEY) + item(ONLY_INDEX, LARGE // 2) + item(ONLY_INDEX, 9), listed=9, flags=ANY_TIMES
+    ),
+    "positions-outside": film(
+        MP4,
+        item(KEY, 1, -5) + item(KEY, 2, 50) + item(KEY, 3, LARGE),
+        listed=9,
+        in_front=9,
+        flags=ANY_TIMES,
+        size=100,
+    ),
+    "positions-outside-in-chunks": film(
+        AVI, item(KEY, 1, -LARGE) + item(KEY, 3, LARGE), listed=9, in_front=9, flags=ANY_TIMES, size=100
+    ),
+    "lengths-outside": film(
+        MP4,
+        item(KEY, 1, 50, 50) + item(KEY, 2, 50, 51) + item(KEY, 3, 0, 1 << 29) + item(KEY, 4, LARGE, 9),
+        listed=9,
+        in_front=9,
+        flags=ANY_TIMES,
+        size=100,
+    ),
+    "empty-picture-at-the-end": film(MATROSKA, item(KEY, length=0), flags=CUT_OFF, size=101),
+    "times-unknown": film(
+        OTHER, item(KEY | NO_PTS) + item(KEY | NO_DTS) + item(KEY | NO_PTS | NO_DTS), flags=ANY_TIMES
+    ),
+}
+
+for fuzzer, seeds in {"host": HOST, "fragments": FRAGMENTS, "keys": KEYS}.items():
     folder = Path(sys.argv[1], fuzzer)
     folder.mkdir(parents=True, exist_ok=True)
     for name, seed in seeds.items():

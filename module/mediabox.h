@@ -23,11 +23,15 @@ enum {
     RECORD_MAX = 64 << 10,
     PEEK_MAX = 4096,
     MAX_STREAMS = 256,
+    MAX_PARAMETERS = 32,
     MAX_CHAPTERS = 4096,
     MAX_TAGS = 4096,
     MAX_CODEC_HEADER = 256 << 10,
     MAX_CODEC_HEADERS = 2 << 20, // all together
 };
+
+// The value of a parameter that the caller did not set.
+#define NOT_SET INT64_MIN
 
 // What a job is asked for beside the facts.
 enum Flag {
@@ -45,6 +49,8 @@ enum RecordKind {
     RECORD_TIME_BASE = 7,
     RECORD_PACKETS = 8,
     RECORD_CODEC_HEADER = 9,
+    RECORD_KEY_FRAMES_FROM = 10,
+    RECORD_KEY_FRAMES = 11,
 };
 
 // What is known about a stream beside FFmpeg's AVStream. The times are in ticks of the stream,
@@ -66,11 +72,18 @@ typedef struct StreamFacts {
 
 int probe_run(uint64_t extension, int flags);
 int packets_run(uint64_t extension);
+// The film that is wanted is the number of a stream, or NOT_SET for the best one.
+int keys_run(uint64_t extension, int64_t wanted);
 
 // --- packets.c ---
 
 // Hands over the packets that were read and are not with the host yet, if there are any.
 int packets_send(void);
+
+// --- keys.c ---
+
+// Does the same for key frames.
+int keys_send(void);
 
 // --- log.c ---
 
@@ -84,8 +97,14 @@ void log_read_error(int err);
 // --- io.c ---
 
 void input_start(int64_t size, int64_t read_bytes, int64_t requests);
-// Opens the file. Packets were not read yet. The extension is the one that run() gets.
-int input_open(AVFormatContext **result, uint64_t extension);
+// Opens the file. Packets were not read yet. The extension is the one that run() gets. With
+// whole_index, FFmpeg reads the head of every fragment of an MP4 file for its index, unless the
+// file has an index of its fragments.
+int input_open(AVFormatContext **result, uint64_t extension, bool whole_index);
+// Closes it, so that it can be opened again. What was read still counts for the limits.
+void input_close(AVFormatContext **ic);
+// Whether FFmpeg reads the file as this format.
+bool input_is(const AVFormatContext *ic, const char *name);
 // From here on, reads are large, and they fail before one of them would end the run.
 void input_start_extra(void);
 // Makes FFmpeg read on after a read has failed or the end was reached.
@@ -120,6 +139,8 @@ int ending_read(AVFormatContext *ic, StreamFacts *facts);
 // Looks for the boxes of an MP4 file. True if the file has fragments, or if it can have some
 // because its header takes too many requests to find or could not be read to its end.
 bool fragments_detect(void);
+// Forgets what was found, for a file that is opened again.
+void fragments_forget(void);
 // True if the file has fragments, after FFmpeg has opened it.
 bool fragments_present(const AVFormatContext *ic);
 

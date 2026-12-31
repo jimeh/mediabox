@@ -1,0 +1,269 @@
+package testmedia
+
+import (
+	"bytes"
+	"math/big"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jimeh/mediabox"
+)
+
+// cutOff is a file whose sample table has pictures that are missing. FFmpeg gives its
+// packets up to the end without an error, and the last one is only a part.
+const cutOff = "mp4-cut-off.mp4"
+
+// keyFrames returns the list of a healthy file with the default limits, or what there
+// is of cutOff.
+func keyFrames(t testing.TB, m medium, backend mediabox.Backend, stream *int) (*mediabox.KeyFrames, mediabox.Report) {
+	t.Helper()
+	list, report, err := engine(t, backend).KeyFrames(t.Context(), m.open(t), mediabox.KeyFrameOptions{Stream: stream})
+	want := mediabox.Reason("")
+	if m.name == cutOff {
+		want = mediabox.ReasonInvalid
+	}
+	if report.Reason != want || list == nil {
+		t.Fatalf("%v: %v, %+v", backend, err, report)
+	}
+	return list, report
+}
+
+// films returns the numbers of the streams that are neither sound nor a cover.
+func films(facts *mediabox.Facts) []int {
+	var found []int
+	for _, s := range facts.Streams {
+		if s.Kind == mediabox.KindVideo &&
+			!slices.Contains(s.Dispositions, "attached_pic") && !slices.Contains(s.Dispositions, "timed_thumbnails") {
+			found = append(found, s.Index)
+		}
+	}
+	return found
+}
+
+// Both runners list the key frames that Packets has, for each film of every file, and
+// the default limits are enough.
+func TestKeyFrames(t *testing.T) {
+	each(t, media(t, "small", "files", "long", "public"), func(t *testing.T, m medium) {
+		facts, _ := probe(t, m, mediabox.Native)
+		there := films(&facts.Facts)
+		if len(there) == 0 {
+			for _, backend := range backends {
+				list, report, _ := engine(t, backend).KeyFrames(t.Context(), m.open(t), mediabox.KeyFrameOptions{})
+				if list != nil || report.Reason != mediabox.ReasonNoStream {
+					t.Errorf("%v: got %+v, %+v", backend, list, report)
+				}
+			}
+			return
+		}
+		all, _ := packets(t, m, mediabox.Native)
+		best, report := keyFrames(t, m, mediabox.Native, nil)
+		again, reportAgain := keyFrames(t, m, mediabox.Wazero, nil)
+		if !reflect.DeepEqual(best, again) {
+			t.Error("the runners list different key frames")
+		}
+		if a, b := comparable(report), comparable(reportAgain); !reflect.DeepEqual(a, b) {
+			t.Errorf("the reports differ:\nnative %+v\nwazero %+v", a, b)
+		}
+		t.Logf("%d key frames, from the index: %v, %d of %d bytes in %d requests, %d and %d KiB of memory, %v",
+			len(best.Frames), best.FromIndex, report.ReadBytes, m.size, report.Requests,
+			report.PeakMemory>>10, reportAgain.PeakMemory>>10, report.Warnings)
+		if !slices.Contains(there, best.Stream) {
+			t.Errorf("stream %d is no film", best.Stream)
+		}
+		for _, stream := range there {
+			list := best
+			if len(there) > 1 {
+				list, _ = keyFrames(t, m, mediabox.Native, &stream)
+			}
+			if stream == list.Stream {
+				wantKeyFrames(t, m, &facts.Facts, all, list)
+			} else if len(there) > 1 {
+				t.Errorf("got stream %d and not %d", list.Stream, stream)
+			}
+		}
+	})
+}
+
+// wantKeyFrames compares a list with the packets of its film.
+func wantKeyFrames(t *testing.T, m medium, facts *mediabox.Facts, all *mediabox.Packets, list *mediabox.KeyFrames) {
+	t.Helper()
+	matroska := strings.HasPrefix(facts.Format, "matroska")
+	avi, mp4 := facts.Format == "avi", strings.HasPrefix(facts.Format, "mov")
+	var want []mediabox.KeyFrame
+	for _, p := range all.Packets {
+		if p.Stream != list.Stream || p.Flags&mediabox.PacketKey == 0 {
+			continue
+		}
+		if m.name == cutOff && p.Flags&mediabox.PacketCorrupt != 0 {
+			continue
+		}
+		k := mediabox.KeyFrame{Time: p.PTS, Position: p.Position}
+		if k.Time == mediabox.UnknownTicks || avi || mp4 {
+			k.Time = p.DTS
+		}
+		if avi {
+			k.Position -= 8 // the head of the chunk
+		}
+		if k.Time != mediabox.UnknownTicks {
+			want = append(want, k)
+		}
+	}
+	if len(list.Frames) != len(want) {
+		t.Errorf("there are %d key frames, and %d packets are", len(list.Frames), len(want))
+	}
+	origin := time.Duration(0)
+	if facts.Start != nil {
+		origin = *facts.Start
+	}
+	wrong := 0
+	for i := range min(len(list.Frames), len(want)) {
+		got, want := list.Frames[i], want[i]
+		want.Start = duration(want.Time, all.TimeBases[list.Stream]) - origin
+		if matroska && got.Position >= 0 && got.Position < want.Position {
+			want.Position = got.Position // the cluster comes before its picture
+		}
+		if off := got.Start - want.Start; off.Abs() <= time.Microsecond {
+			want.Start = got.Start // it was rounded
+		}
+		if got == want {
+			continue
+		}
+		if wrong++; wrong <= 5 {
+			t.Errorf("key frame %d is %+v, and the packet is %+v", i, got, want)
+		}
+	}
+	if wrong > 0 {
+		t.Errorf("%d of %d key frames are different", wrong, len(want))
+	}
+}
+
+func duration(at int64, base mediabox.Rational) time.Duration {
+	n := new(big.Int).Mul(big.NewInt(at), big.NewInt(int64(base.Num)*int64(time.Second)))
+	return time.Duration(n.Quo(n, big.NewInt(int64(base.Den))).Int64())
+}
+
+// Whether the index is used and how much has to be read depends on the index. The
+// numbers of key frames are those that the recipes make, so the end is really there.
+func TestKeyFramesFromIndex(t *testing.T) {
+	for _, test := range []struct {
+		group, name string
+		count       int
+		index       bool
+		// The parts of the file that are read, at least and at most, in percent.
+		least, most int64
+	}{
+		{"long", "long-mp4.mp4", 1440, true, 0, 5},
+		{"long", "long-matroska.mkv", 1440, true, 0, 5},
+		{"long", "long-avi.avi", 1560, true, 0, 10},
+		{"long", "fragments.mp4", 1440, true, 0, 95},
+		{"files", "index-stops-early.mkv", 30, true, 40, 80},
+		{"files", "index-missing.mkv", 30, false, 100, 130},
+		{"files", "index-wrong.mkv", 30, false, 100, 150},
+		{"files", "avi-index-stops-early.avi", 31, true, 40, 80},
+		{"files", "fragments-index-in-front.mp4", 30, true, 80, 130},
+		// These fragments are so small that FFmpeg rarely jumps from one head to the
+		// next. Only going through all packets needs the whole file.
+		{"files", "fragments-after-samples.mp4", 30, true, 0, 99},
+		// The file ends inside of the 16th.
+		{"files", cutOff, 15, true, 0, 10},
+		{"files", "many-key-frames.mkv", 50_000, true, 0, 60},
+		{"files", "vob-few-times.vob", 61, false, 100, 150},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := find(t, test.group, test.name)
+			list, report := keyFrames(t, m, mediabox.Native, nil)
+			t.Logf("%d of %d bytes in %d requests, %d KiB of memory", report.ReadBytes, m.size, report.Requests, report.PeakMemory>>10)
+			if len(list.Frames) != test.count || list.FromIndex != test.index {
+				t.Errorf("%d key frames, from the index: %v", len(list.Frames), list.FromIndex)
+			}
+			if part := 100 * report.ReadBytes / m.size; part < test.least || part > test.most {
+				t.Errorf("%d%% of the file were read", part)
+			}
+		})
+	}
+}
+
+// A caller can choose the film, and gets an error if the stream is none.
+func TestKeyFramesOfAStream(t *testing.T) {
+	two := find(t, "files", "ts-two-programmes.ts")
+	for stream, want := range map[int]mediabox.Reason{
+		0: "", 1: mediabox.ReasonNoStream, 2: "", 4: mediabox.ReasonNoStream, 255: mediabox.ReasonNoStream,
+	} {
+		for _, backend := range backends {
+			list, report, err := engine(t, backend).KeyFrames(t.Context(), two.open(t), mediabox.KeyFrameOptions{Stream: &stream})
+			if report.Reason != want || (list != nil) != (want == "") || list != nil && list.Stream != stream {
+				t.Errorf("%v: stream %d: got %+v, %v", backend, stream, list, err)
+			}
+		}
+	}
+	sound := wave(1)
+	list, report, err := engine(t, mediabox.Native).KeyFrames(t.Context(),
+		mediabox.FromReaderAt(bytes.NewReader(sound), int64(len(sound))), mediabox.KeyFrameOptions{})
+	if list != nil || report.Reason != mediabox.ReasonNoStream {
+		t.Errorf("only sound: got %+v, %v", list, err)
+	}
+	cover := find(t, "files", "sound-with-cover.m4a")
+	for _, stream := range []*int{nil, new(1)} {
+		list, report, err := engine(t, mediabox.Native).KeyFrames(t.Context(), cover.open(t), mediabox.KeyFrameOptions{Stream: stream})
+		if list != nil || report.Reason != mediabox.ReasonNoStream {
+			t.Errorf("a cover: got %+v, %v", list, err)
+		}
+	}
+}
+
+// A run that a limit ends returns nothing until the index was compared with the file,
+// and then always the first key frames of the whole list. Without an index, the first
+// request can be enough for a list.
+func TestKeyFramesOfPart(t *testing.T) {
+	for name, indexed := range map[string]int{
+		"index-stops-early.mkv": 15, "avi-index-stops-early.avi": 15, "fragments-index-in-front.mp4": 1, "index-missing.mkv": 0,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := find(t, "files", name)
+			all, report := keyFrames(t, m, mediabox.Native, nil)
+			nothing, before := 0, 0
+			for requests := int64(1); requests < report.Requests; requests++ {
+				list, report, err := engine(t, mediabox.Native).KeyFrames(t.Context(), m.open(t),
+					mediabox.KeyFrameOptions{Limits: mediabox.Limits{Requests: requests}})
+				if report.Reason != mediabox.ReasonRequests {
+					t.Fatalf("%d requests: %v", requests, err)
+				}
+				if list == nil {
+					nothing++
+					if before > 0 {
+						t.Errorf("%d requests give no list, and fewer do", requests)
+					}
+					continue
+				}
+				got := len(list.Frames)
+				if got < max(before, indexed) || got > len(all.Frames) || !slices.Equal(list.Frames, all.Frames[:got]) ||
+					list.Stream != all.Stream || list.FromIndex != all.FromIndex {
+					t.Errorf("%d requests: %d key frames that are not the first ones, after %d", requests, got, before)
+				}
+				before = got
+			}
+			t.Logf("%d of %d limits give no list, and the last one gives %d of %d key frames", nothing, report.Requests-1, before, len(all.Frames))
+			if indexed > 0 && nothing == 0 || before <= indexed {
+				t.Errorf("the run did not end in both parts")
+			}
+		})
+	}
+	t.Run("output", func(t *testing.T) {
+		t.Parallel()
+		m := find(t, "files", "many-key-frames.mkv")
+		all, _ := keyFrames(t, m, mediabox.Native, nil)
+		const output = 100_000
+		list, report, err := engine(t, mediabox.Native).KeyFrames(t.Context(), m.open(t),
+			mediabox.KeyFrameOptions{Limits: mediabox.Limits{Output: output}})
+		if report.Reason != mediabox.ReasonOutput || list == nil {
+			t.Fatalf("got %v", err)
+		}
+		if got := len(list.Frames); got > output/24 || got < output/24-2*128 || !slices.Equal(list.Frames, all.Frames[:got]) {
+			t.Errorf("got %d key frames", got)
+		}
+	})
+}

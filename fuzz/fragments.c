@@ -35,6 +35,9 @@ enum {
     NO_TIMES = 4,     // no start and duration of the streams
     LAST_TIMES = 8,   // the largest ones
     PACKETS_FAIL = 16,
+    KEYS_FAIL = 32,
+    WHOLE_INDEX = 64, // FFmpeg shall read the head of every fragment
+    OPEN_AGAIN = 128,
 };
 
 enum {
@@ -126,6 +129,10 @@ int packets_send(void) {
     return options.flags & PACKETS_FAIL ? -1 : 0;
 }
 
+int keys_send(void) {
+    return options.flags & KEYS_FAIL ? -1 : 0;
+}
+
 void log_warning(const char *text) {
     (void)text;
 }
@@ -172,10 +179,28 @@ AVIOContext *avio_alloc_context(unsigned char *buffer, int size, int write_flag,
                                 int (*read_)(void *, uint8_t *, int),
                                 int (*write_)(void *, const uint8_t *, int),
                                 int64_t (*seek_)(void *, int64_t, int)) {
-    (void)buffer, (void)size, (void)write_flag, (void)opaque, (void)write_;
+    fake.io.buffer = buffer;
+    (void)size, (void)write_flag, (void)opaque, (void)write_;
     fake.io.read_packet = read_;
     fake.io.seek = seek_;
     return &fake.io;
+}
+
+void avformat_close_input(AVFormatContext **context) {
+    check(*context == &fake.context, "it closes another file");
+    memset(*context, 0, sizeof **context);
+    *context = NULL;
+}
+
+void av_freep(void *pointer) {
+    check(*(void **)pointer == fake.buffer, "it frees another buffer");
+    *(void **)pointer = NULL;
+}
+
+void avio_context_free(AVIOContext **io) {
+    check(*io == &fake.io && !fake.io.buffer, "it frees something else, or before the buffer");
+    memset(&fake.io, 0, sizeof fake.io);
+    *io = NULL;
 }
 
 static void read_at(int64_t offset, int whence, int length) {
@@ -254,8 +279,20 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     file.requests = options.requests ? options.requests : REQUESTS_MAX;
     input_start(file_size(), file.bytes, file.requests);
     AVFormatContext *ic = NULL;
-    if (input_open(&ic, 0x34706d) < 0)
+    bool whole_index = options.flags & WHOLE_INDEX;
+    if (input_open(&ic, 0x34706d, whole_index) < 0)
         return 0;
+    if (options.flags & OPEN_AGAIN) {
+        int64_t made = input_requests();
+        input_close(&ic);
+        check(!ic && !film.track_count && !film.fragmented, "something of the file is still there");
+        if (input_open(&ic, 0x34706d, whole_index) < 0)
+            return 0;
+        check(input_requests() >= made, "it forgot some requests");
+    }
+    check(!whole_index || !(ic->flags & AVFMT_FLAG_IGNIDX), "FFmpeg does not read the whole index");
+    check(input_is(ic, options.flags & NOT_MOV ? "matroska" : "mov") && !input_is(ic, "mo"),
+          "this is another format");
     StreamFacts facts[MAX_STREAMS];
     for (int i = 0; i < MAX_STREAMS; i++)
         facts[i] = (StreamFacts){

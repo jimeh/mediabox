@@ -43,6 +43,10 @@ type records struct {
 	codecHeaders []CodecHeader // nil if nobody asked for them
 	headerBytes  int           // of all codec headers that are not left out
 	missing      int           // of the last codec header
+
+	parameters []int64    // of the job, for the module
+	size       int64      // of the file
+	keyFrames  *KeyFrames // nil until the module said where they come from
 }
 
 // newRecords takes the flags that the module gets for the job.
@@ -57,12 +61,34 @@ func newRecords(job wire.Job, flags uint8) *records {
 	return r
 }
 
+// newKeyFrameRecords takes the film to look at, or nil for any, and the size of the
+// file.
+func newKeyFrameRecords(stream *int, size int64) *records {
+	r := newRecords(wire.JobKeyFrames, 0)
+	r.size = size
+	r.parameters = []int64{wire.NotSet}
+	if stream != nil {
+		r.parameters[0] = int64(*stream)
+	}
+	return r
+}
+
+// jobOf returns the job that has records of a kind.
+func jobOf(kind wire.RecordKind) wire.Job {
+	switch kind {
+	case wire.RecordTimeBase, wire.RecordPackets:
+		return wire.JobPackets
+	case wire.RecordKeyFramesFrom, wire.RecordKeyFrames:
+		return wire.JobKeyFrames
+	case wire.RecordFile, wire.RecordStream, wire.RecordChapter, wire.RecordFileTags,
+		wire.RecordStreamTags, wire.RecordChapterTags, wire.RecordCodecHeader:
+	}
+	return wire.JobProbe
+}
+
 // add takes the next record.
 func (r *records) add(kind wire.RecordKind, data []byte) error {
-	job := wire.JobProbe
-	if kind == wire.RecordTimeBase || kind == wire.RecordPackets {
-		job = wire.JobPackets
-	}
+	job := jobOf(kind)
 	if r.job != job {
 		return errKind
 	}
@@ -85,12 +111,19 @@ func (r *records) add(kind wire.RecordKind, data []byte) error {
 		return r.addPackets(data)
 	case wire.RecordCodecHeader:
 		return r.addCodecHeader(data)
+	case wire.RecordKeyFramesFrom:
+		return r.addKeyFramesFrom(data)
+	case wire.RecordKeyFrames:
+		return r.addKeyFrames(data)
 	}
 	return errKind
 }
 
 // complete says if the module may end here.
 func (r *records) complete() error {
+	if r.job == wire.JobKeyFrames && r.keyFrames == nil {
+		return errOrder
+	}
 	if r.job != wire.JobProbe {
 		return nil
 	}
@@ -575,6 +608,47 @@ func (r *records) addPackets(data []byte) error {
 			return errContent
 		}
 		r.packets.Packets = append(r.packets.Packets, p)
+	}
+	return nil
+}
+
+func (r *records) addKeyFramesFrom(data []byte) error {
+	if r.keyFrames != nil {
+		return errOrder
+	}
+	if len(data) != wire.KeyFramesFromSize {
+		return errContent
+	}
+	stream, indexed := binary.LittleEndian.Uint32(data), binary.LittleEndian.Uint32(data[4:])
+	if stream >= wire.MaxStreams || indexed > 1 {
+		return errContent
+	}
+	if chosen := r.parameters[0]; chosen != wire.NotSet && chosen != int64(stream) {
+		return errContent
+	}
+	r.keyFrames = &KeyFrames{Stream: int(stream), FromIndex: indexed == 1}
+	return nil
+}
+
+func (r *records) addKeyFrames(data []byte) error {
+	if r.keyFrames == nil {
+		return errOrder
+	}
+	if len(data) == 0 || len(data)%wire.KeyFrameSize != 0 {
+		return errContent
+	}
+	for b := range slices.Chunk(data, wire.KeyFrameSize) {
+		us := int64(binary.LittleEndian.Uint64(b))
+		start := moment(&us, 0)
+		frame := KeyFrame{
+			Time:     int64(binary.LittleEndian.Uint64(b[8:])),
+			Position: int64(binary.LittleEndian.Uint64(b[16:])),
+		}
+		if start == nil || frame.Time == UnknownTicks || frame.Position < -1 || frame.Position >= r.size {
+			return errContent
+		}
+		frame.Start = *start
+		r.keyFrames.Frames = append(r.keyFrames.Frames, frame)
 	}
 	return nil
 }

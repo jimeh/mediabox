@@ -5,7 +5,10 @@
 
 #include "mediabox.h"
 
-enum { JOB_PROBE = 1, JOB_PACKETS = 2 };
+enum { JOB_PROBE = 1, JOB_PACKETS = 2, JOB_KEY_FRAMES = 3 };
+
+// What the job is about. The host writes them before run(), and those that it leaves out are 0.
+static int64_t job_parameters[MAX_PARAMETERS];
 
 // The numbers of errno here are those of WASI. The host gets the ones that are usual elsewhere.
 static int error_code(int err) {
@@ -39,6 +42,10 @@ static int error_code(int err) {
     }
 }
 
+__attribute__((export_name("parameters"))) void *parameters(void) {
+    return job_parameters;
+}
+
 __attribute__((export_name("run"))) int32_t run(int32_t job, int32_t flags, int64_t size,
                                                 int64_t extension, int64_t read_bytes,
                                                 int64_t requests) {
@@ -49,5 +56,7 @@ __attribute__((export_name("run"))) int32_t run(int32_t job, int32_t flags, int6
         err = probe_run((uint64_t)extension, flags);
     else if (job == JOB_PACKETS)
         err = packets_run((uint64_t)extension);
+    else if (job == JOB_KEY_FRAMES)
+        err = keys_run((uint64_t)extension, job_parameters[0]);
     return err < 0 ? error_code(err) : 0;
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/jimeh/mediabox/internal/wire"
 )
@@ -87,6 +88,7 @@ func FuzzRecords(f *testing.F) {
 	for _, e := range []entry{
 		headerPart(1, 0, ""), headerPart(1, 1<<20, ""), headerPart(1, 2, "ab"), headerPart(1, 1<<18, "a"),
 		headerPart(0, 5, "cde"), headerPart(0, 5, "c"),
+		keyFramesFrom(1, 1), keyFrames(keyFrame(5, 1, 99)), keyFrames(keyFrame(-5, 1, -1), keyFrame(0, 0, 100)),
 	} {
 		f.Add(uint8(e.kind), []byte(e.data))
 	}
@@ -122,6 +124,18 @@ func FuzzRecords(f *testing.F) {
 			for _, p := range packets.packets.Packets {
 				if p.Stream != 0 {
 					t.Errorf("accepted %+v", p)
+				}
+			}
+		}
+		keys := newKeyFrameRecords(nil, 100)
+		from := keyFramesFrom(1, 0)
+		if err := keys.add(from.kind, []byte(from.data)); err != nil {
+			t.Fatal(err)
+		}
+		if keys.add(wire.RecordKind(kind), data) == nil {
+			for _, k := range keys.keyFrames.Frames {
+				if k.Position < -1 || k.Position >= 100 || k.Time == UnknownTicks || k.Start%time.Microsecond != 0 {
+					t.Errorf("accepted %+v", k)
 				}
 			}
 		}

@@ -229,6 +229,7 @@ such as JavaScript, lose digits above 2^53.
 | `open` | The file could not be opened, or is not a regular file |
 | `storage` | The file could not be read, or became shorter |
 | `invalid` | The file is damaged or not a media file |
+| `no-stream` | The file has no film. Not used by this program |
 | `unsupported` | FFmpeg, or this build of it, cannot read this kind of file |
 | `failed` | FFmpeg returned any other error |
 | `memory`, `bytes`, `requests`, `output`, `work`, `time` | The run reached this [limit](#limits) |
