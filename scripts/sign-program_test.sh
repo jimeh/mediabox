@@ -272,6 +272,12 @@ test_the_new_folder_is_a_release_with_two_signed_programs() {
 
 files_of() { tar -tvzf "$1" | awk '{ if ($6 == "mediabox") $3 = ""; print }'; }
 
+# The script compares the programs with this file, so only this notices a change of it.
+test_there_is_only_one_entitlement() {
+  expect "the entitlements" "$(plutil -convert json -o - "$root/scripts/entitlements.plist")" \
+    '{"com.apple.security.cs.allow-unsigned-executable-memory": true}'
+}
+
 test_an_empty_folder_and_a_relative_name_are_fine() {
   cd "$work"
   mkdir signed

@@ -467,7 +467,8 @@ gh workflow run release-program.yml -f tag=v<version>
 | "Release the program" finds no tag | Perhaps a draft without a tag, because GitHub refused the tag, for example by a rule | Repair that. Delete the draft, change the label back to `autorelease: pending`, and run the workflow "release-please" |
 | "Release the program" finds two drafts | Two drafts of the same tag | Check that the label is `autorelease: tagged`. Delete one of the drafts, then run the workflow with the tag |
 | "Release the program" finds no draft | Only the tag | Run the workflow "release-please" if the label is still `autorelease: pending`. Otherwise the draft was deleted, and the next version replaces this one |
-| The build, a test or the upload | The tag and a draft, perhaps with some of the files | Run the failed jobs again within seven days, which uses the same signed files. Or run the workflow with the tag, which signs again and replaces the files in the draft |
+| The build | The tag and a draft | Run the failed jobs again, or run the workflow with the tag |
+| A test or the upload | The tag and a draft, perhaps with some of the files | Run the failed jobs again within seven days, which uses the same signed files. Or run the workflow with the tag, which signs again and replaces the files in the draft |
 | The job `sign` | The tag and a draft | See [the messages of the job](#when-the-job-sign-fails) |
 | GitHub refuses to publish the draft, after all files were attached | A draft with all files, which were compared a moment before | Run the failed job again. If GitHub still refuses, publish the draft by hand, but only if no other run for the tag has started since the files were compared |
 | The script or the workflow has a mistake | The same | Repair it on `main`, then run the workflow with the tag. Only the build uses the scripts of the tag |
@@ -489,12 +490,13 @@ Nothing was attached or published. The log of the job has one of these messages:
 
 | Message | What to do |
 | --- | --- |
-| `These values are empty` | Set them in the environment `macos-signing`, and check that it allows the branch |
+| None, because GitHub did not start the job | The environment `macos-signing` does not allow the branch. [Allow it](#rehearse-a-release) for a rehearsal |
+| `These values are empty` | Set them in the environment `macos-signing`. If they are there, check that both workflows pass each secret by its name |
 | `MACOS_CERTIFICATE is not valid Base64` or `cannot be opened` | Set the certificate and its password again, for example with `mise run setup:signing` |
 | `MACOS_CERTIFICATE does not have exactly one valid certificate` | It has expired, or has another type or team. [Replace it](#sign-the-macos-programs) |
 | `codesign did not sign the program` | The text above it has the reason. If it is about a timestamp, the service of Apple did not answer. Run the failed jobs again |
 | `Apple did not notarize the programs. The status is "Invalid"` | The log of Apple is above it, and names each problem. Repair that |
-| The same with another status | `In Progress` means that 45 minutes were not enough. For `unknown`, the output of `notarytool` is above it. Run the failed jobs again, or check the key and its two IDs. A new agreement that Apple wants somebody to accept can also be the reason |
+| The same with another status | `In Progress` means that 45 minutes were not enough. The first programs of a team can take longer. Another run sends new files and waits from the start, so look at [the status of Apple](https://developer.apple.com/system-status/) before. For `unknown`, the output of `notarytool` is above it. Run the failed jobs again, or check the key and its two IDs. A new agreement that Apple wants somebody to accept can also be the reason |
 | `macOS does not find the notarization of the program` | Apple accepted it a moment before. Run the failed jobs again |
 | Another one about the program or its signature | The script has a mistake, or a tool of Apple has changed. Repair the script |
 

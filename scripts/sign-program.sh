@@ -260,7 +260,7 @@ staging=$(mktemp -d "$new.XXXXXX")
 cat "$work/signed/SHA256SUMS" >"$staging/SHA256SUMS"
 for name in "${names[@]}"; do cat "$work/signed/$name" >"$staging/$name"; done
 chmod 755 "$staging"
+echo "The files with the signed programs:"
+cat "$staging/SHA256SUMS"
 if [[ -d $new ]]; then rmdir "$new"; fi
 mv "$staging" "$new"
-echo "The files with the signed programs:"
-cat "$new/SHA256SUMS"
