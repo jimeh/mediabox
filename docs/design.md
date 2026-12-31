@@ -90,6 +90,9 @@ that go over them.
   such as under `ulimit -v`, `Auto` uses wazero.
 - One thread always reads the input. When the caller's process ends for any
   reason, the pipe closes and the program ends, even in the middle of its work.
+- On Linux and macOS it is in a process group of its own. Ctrl-C in a terminal sends a
+  signal to the whole group of the caller, so it does not reach the program, and the
+  caller decides whether the run ends.
 - It starts with an empty environment, no arguments and no open files except its
   pipes. On Linux and macOS it then gives up the ability to open files. On Windows
   it still gets `SYSTEMROOT`, which Go copies from the caller's environment, and on

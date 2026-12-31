@@ -4,7 +4,8 @@
   "always-update": true,
   "bump-minor-pre-major": true,
   "include-component-in-tag": false,
-  "make-latest": true,
+  "draft": true,
+  "force-tag-creation": true,
   "packages": {
     ".": {
       "initial-version": "0.1.0",

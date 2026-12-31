@@ -121,6 +121,20 @@ usually creates one and keeps it.
 [Use mediabox in another project](docs/build.md#use-mediabox-in-another-project)
 covers pinning, vendoring, libraries and programs for `go install`.
 
+## Command line program
+
+`mediabox probe` prints the facts of a local file, as a summary or as JSON, and
+`mediabox packets` lists its packets. The programs for Linux, macOS and Windows
+are in the [releases](https://github.com/jimeh/mediabox/releases/latest), and
+[mise](https://mise.jdx.dev) can install them:
+
+```sh
+mise use github:jimeh/mediabox
+mediabox probe film.mkv
+```
+
+[The command line program](docs/cli.md) describes its flags and the JSON.
+
 ## Limits
 
 Each run ends when it reaches one of its limits, and `Report.Reason` says which.

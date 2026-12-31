@@ -1,0 +1,278 @@
+{
+  "schema_version": 1,
+  "error": null,
+  "facts": {
+    "format": "matroska,webm",
+    "start_seconds": 1.5,
+    "duration_seconds": 20.021001,
+    "duration_from": "estimate",
+    "bit_rate": 4322500,
+    "read_to_end": true,
+    "streams": [
+      {
+        "index": 0,
+        "kind": "video",
+        "codec": "hevc",
+        "profile": "Main 10",
+        "level": 150,
+        "language": "eng",
+        "dispositions": [
+          "default",
+          "forced"
+        ],
+        "start_seconds": 0,
+        "end_seconds": 20.021001,
+        "duration_seconds": 20,
+        "bit_rate": 4000000,
+        "time_base": {
+          "num": 1,
+          "den": 90000
+        },
+        "video": {
+          "width": 3840,
+          "height": 2160,
+          "sample_aspect_ratio": {
+            "num": 1,
+            "den": 1
+          },
+          "frame_rate": {
+            "num": 24000,
+            "den": 1001
+          },
+          "pixel_format": "yuv420p10le",
+          "bit_depth": 10,
+          "field_order": "tb",
+          "rotation": 90,
+          "color_range": "tv",
+          "color_primaries": "bt2020",
+          "color_transfer": "smpte2084",
+          "color_matrix": "bt2020nc",
+          "mastering_display": {
+            "red": {
+              "x": {
+                "num": 34000,
+                "den": 50000
+              },
+              "y": {
+                "num": 16000,
+                "den": 50000
+              }
+            },
+            "green": {
+              "x": {
+                "num": 13250,
+                "den": 50000
+              },
+              "y": {
+                "num": 34500,
+                "den": 50000
+              }
+            },
+            "blue": {
+              "x": {
+                "num": 7500,
+                "den": 50000
+              },
+              "y": {
+                "num": 3000,
+                "den": 50000
+              }
+            },
+            "white": {
+              "x": {
+                "num": 15635,
+                "den": 50000
+              },
+              "y": {
+                "num": 16450,
+                "den": 50000
+              }
+            },
+            "min_luminance": {
+              "num": 50,
+              "den": 10000
+            },
+            "max_luminance": {
+              "num": 10000000,
+              "den": 10000
+            }
+          },
+          "content_light": {
+            "max_cll": 1000,
+            "max_fall": 400
+          },
+          "hdr10_plus": true,
+          "dolby_vision": {
+            "profile": 8,
+            "level": 6,
+            "compatibility": 1,
+            "rpu": true,
+            "enhancement_layer": false,
+            "base_layer": true
+          },
+          "key_frame_found": true
+        },
+        "audio": null
+      },
+      {
+        "index": 1,
+        "kind": "audio",
+        "codec": "flac",
+        "profile": null,
+        "level": null,
+        "language": "deu",
+        "dispositions": [],
+        "start_seconds": -0.021,
+        "end_seconds": null,
+        "duration_seconds": null,
+        "bit_rate": 900,
+        "time_base": {
+          "num": 1,
+          "den": 48000
+        },
+        "video": null,
+        "audio": {
+          "sample_rate": 44100,
+          "channels": 6,
+          "channel_layout": "5.1(side)",
+          "bit_depth": 24
+        }
+      },
+      {
+        "index": 2,
+        "kind": "video",
+        "codec": "mjpeg",
+        "profile": null,
+        "level": null,
+        "language": null,
+        "dispositions": [
+          "attached_pic"
+        ],
+        "start_seconds": null,
+        "end_seconds": null,
+        "duration_seconds": null,
+        "bit_rate": null,
+        "time_base": null,
+        "video": {
+          "width": 600,
+          "height": 600,
+          "sample_aspect_ratio": null,
+          "frame_rate": {
+            "num": 90000,
+            "den": 1
+          },
+          "pixel_format": null,
+          "bit_depth": null,
+          "field_order": null,
+          "rotation": 0,
+          "color_range": null,
+          "color_primaries": null,
+          "color_transfer": null,
+          "color_matrix": null,
+          "mastering_display": null,
+          "content_light": null,
+          "hdr10_plus": false,
+          "dolby_vision": null,
+          "key_frame_found": false
+        },
+        "audio": null
+      },
+      {
+        "index": 3,
+        "kind": "subtitle",
+        "codec": "subrip",
+        "profile": null,
+        "level": null,
+        "language": null,
+        "dispositions": [],
+        "start_seconds": null,
+        "end_seconds": null,
+        "duration_seconds": null,
+        "bit_rate": null,
+        "time_base": null,
+        "video": null,
+        "audio": null
+      }
+    ],
+    "chapters": [
+      {
+        "start_seconds": 0,
+        "end_seconds": 8
+      },
+      {
+        "start_seconds": 8,
+        "end_seconds": null
+      }
+    ]
+  },
+  "tags": {
+    "file": [
+      {
+        "key": "title",
+        "value": "Low Tide"
+      },
+      {
+        "key": "artist",
+        "value": "one"
+      },
+      {
+        "key": "artist",
+        "value": "two"
+      }
+    ],
+    "streams": [
+      [],
+      [
+        {
+          "key": "a\u001b[2J\u0007\r\n\t\u007f\u009b31m\u202egpj.\u2066\u200b\u2028\udb40\udc41 é日😀\"\\",
+          "value": "a\u001b[2J\u0007\r\n\t\u007f\u009b31m\u202egpj.\u2066\u200b\u2028\udb40\udc41 é日😀\"\\"
+        },
+        {
+          "key": "long",
+          "value": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        }
+      ],
+      [],
+      []
+    ],
+    "chapters": [
+      [
+        {
+          "key": "TITLE",
+          "value": "a\u001b[2J\u0007\r\n\t\u007f\u009b31m\u202egpj.\u2066\u200b\u2028\udb40\udc41 é日😀\"\\"
+        }
+      ],
+      []
+    ]
+  },
+  "report": {
+    "versions": {
+      "mediabox": "1.2.3",
+      "ffmpeg": "1.2.3",
+      "module_sha256": "checksum",
+      "facts": 1
+    },
+    "backend": "native",
+    "read_bytes": 2285,
+    "requests": 1,
+    "output_bytes": 2285,
+    "peak_memory_bytes": 524288,
+    "work_seconds": 0,
+    "total_seconds": 0,
+    "warnings": [
+      {
+        "level": "warning",
+        "component": "matroska,webm",
+        "message": "Unknown entry 0x%X",
+        "count": 2
+      },
+      {
+        "level": "error",
+        "component": null,
+        "message": "Something else",
+        "count": 1
+      }
+    ],
+    "dropped_warnings": 0
+  }
+}

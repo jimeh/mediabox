@@ -1,0 +1,7 @@
+{
+"schema_version": 1,
+"error": {"reason":"failed","message":"FFmpeg failed","ffmpeg_code":-5},
+"streams": null,
+"packets": null,
+"report": {"versions":{"mediabox":"1.2.3","ffmpeg":"1.2.3","module_sha256":"checksum","facts":1},"backend":"native","read_bytes":125,"requests":1,"output_bytes":120,"peak_memory_bytes":524288,"work_seconds":0,"total_seconds":0,"warnings":[],"dropped_warnings":0}
+}

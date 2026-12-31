@@ -1,0 +1,23 @@
+Format    matroska,webm
+Duration  0:00:20.021 (estimate)
+Bit rate  4.3 Mb/s
+Tag       title: Low Tide
+Tag       artist: one
+Tag       artist: two
+
+Streams
+  0  video     eng  hevc (Main 10), 3840x2160, 23.976 fps, 10 bit, interlaced, rotated 90 degrees, 4.0 Mb/s, default, forced
+                    HDR with PQ, HDR10+, Dolby Vision profile 8.1, mastered for 0.005 to 1000 cd/m2, MaxCLL 1000, MaxFALL 400
+  1  audio     deu  flac, 5.1(side), 44.1 kHz, 24 bit, 900 b/s
+                    "a\x1b[2J\a\r\n\t\x7f\u009b31m\u202egpj.\u2066\u200b\u2028\U000e0041 é日😀\"\\": "a\x1b[2J\a\r\n\t\x7f\u009b31m\u202egpj.\u2066\u200b\u2028\U000e0041 é日😀\"\\"
+                    long: éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé...
+  2  video     -    mjpeg, 600x600, attached_pic
+  3  subtitle  -    subrip
+
+Chapters
+  0  0:00:00.000  0:00:08.000  "a\x1b[2J\a\r\n\t\x7f\u009b31m\u202egpj.\u2066\u200b\u2028\U000e0041 é日😀\"\\"
+  1  0:00:08.000  ?
+
+Warnings of FFmpeg
+  2x  matroska,webm  Unknown entry 0x%X
+  1x                 Something else

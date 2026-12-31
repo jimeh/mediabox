@@ -171,7 +171,9 @@ END
   if [[ ! $found ]]; then
     gh api --silent "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$commit"
   fi
-  gh release create "$tag" --verify-tag --latest=false --title "Built files ${tag#built-}" --notes "$notes" \
+  # A prerelease, because tools such as mise would otherwise list it as a version, and
+  # could install it as the newest one.
+  gh release create "$tag" --verify-tag --prerelease --latest=false --title "Built files ${tag#built-}" --notes "$notes" \
     "$folder"/*
 }
 

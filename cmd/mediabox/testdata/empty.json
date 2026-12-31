@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "error": null,
+  "facts": {
+    "format": "avi",
+    "start_seconds": null,
+    "duration_seconds": null,
+    "duration_from": null,
+    "bit_rate": null,
+    "read_to_end": false,
+    "streams": [
+      {
+        "index": 0,
+        "kind": "video",
+        "codec": null,
+        "profile": null,
+        "level": null,
+        "language": null,
+        "dispositions": [],
+        "start_seconds": null,
+        "end_seconds": null,
+        "duration_seconds": null,
+        "bit_rate": null,
+        "time_base": null,
+        "video": {
+          "width": null,
+          "height": null,
+          "sample_aspect_ratio": null,
+          "frame_rate": null,
+          "pixel_format": null,
+          "bit_depth": null,
+          "field_order": null,
+          "rotation": 0,
+          "color_range": null,
+          "color_primaries": null,
+          "color_transfer": null,
+          "color_matrix": null,
+          "mastering_display": {
+            "red": {
+              "x": null,
+              "y": null
+            },
+            "green": {
+              "x": null,
+              "y": null
+            },
+            "blue": {
+              "x": null,
+              "y": null
+            },
+            "white": {
+              "x": null,
+              "y": null
+            },
+            "min_luminance": null,
+            "max_luminance": null
+          },
+          "content_light": {
+            "max_cll": null,
+            "max_fall": null
+          },
+          "hdr10_plus": false,
+          "dolby_vision": null,
+          "key_frame_found": false
+        },
+        "audio": null
+      },
+      {
+        "index": 1,
+        "kind": "audio",
+        "codec": null,
+        "profile": null,
+        "level": null,
+        "language": null,
+        "dispositions": [],
+        "start_seconds": null,
+        "end_seconds": null,
+        "duration_seconds": null,
+        "bit_rate": null,
+        "time_base": null,
+        "video": null,
+        "audio": {
+          "sample_rate": null,
+          "channels": null,
+          "channel_layout": null,
+          "bit_depth": null
+        }
+      },
+      {
+        "index": 2,
+        "kind": "unknown",
+        "codec": null,
+        "profile": null,
+        "level": null,
+        "language": null,
+        "dispositions": [],
+        "start_seconds": null,
+        "end_seconds": null,
+        "duration_seconds": null,
+        "bit_rate": null,
+        "time_base": null,
+        "video": null,
+        "audio": null
+      }
+    ],
+    "chapters": [
+      {
+        "start_seconds": null,
+        "end_seconds": null
+      }
+    ]
+  },
+  "tags": null,
+  "report": {
+    "versions": {
+      "mediabox": "1.2.3",
+      "ffmpeg": "1.2.3",
+      "module_sha256": "checksum",
+      "facts": 1
+    },
+    "backend": "native",
+    "read_bytes": 198,
+    "requests": 1,
+    "output_bytes": 198,
+    "peak_memory_bytes": 524288,
+    "work_seconds": 0,
+    "total_seconds": 0,
+    "warnings": [],
+    "dropped_warnings": 0
+  }
+}

@@ -1,0 +1,10 @@
+Format    avi
+Duration  unknown
+
+Streams
+  0  video    -  unknown codec
+  1  audio    -  unknown codec
+  2  unknown  -  unknown codec
+
+Chapters
+  0  ?  ?
