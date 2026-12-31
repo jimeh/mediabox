@@ -115,6 +115,10 @@ func wantKeyFrames(t *testing.T, m medium, facts *mediabox.Facts, all *mediabox.
 	if matroska {
 		clusters = findClusters(t, m)
 	}
+	origin := time.Duration(0)
+	if facts.Start != nil {
+		origin = *facts.Start
+	}
 	var keys []mediabox.KeyFrame
 	for _, p := range all.Packets {
 		if p.Stream != list.Stream || p.Flags&mediabox.PacketKey == 0 {
@@ -134,16 +138,12 @@ func wantKeyFrames(t *testing.T, m medium, facts *mediabox.Facts, all *mediabox.
 		if at, _ := slices.BinarySearch(clusters, k.Position); at > 0 {
 			k.Position = clusters[at-1]
 		}
-		if k.Time != mediabox.UnknownTicks && usable(k.Time, all.TimeBases[list.Stream]) {
+		if k.Time != mediabox.UnknownTicks && usable(k.Time, all.TimeBases[list.Stream], origin) {
 			keys = append(keys, k)
 		}
 	}
 	if len(list.Frames) != len(keys) {
 		t.Errorf("there are %d key frames, and %d packets are", len(list.Frames), len(keys))
-	}
-	origin := time.Duration(0)
-	if facts.Start != nil {
-		origin = *facts.Start
 	}
 	wrong := 0
 	for i := range min(len(list.Frames), len(keys)) {
@@ -219,11 +219,12 @@ func duration(at int64, base mediabox.Rational) time.Duration {
 	return time.Duration(n.Quo(n, big.NewInt(int64(base.Den))).Int64())
 }
 
-// usable says if the time is less than about 146 years, which is the most that KeyFrames
-// takes.
-func usable(at int64, base mediabox.Rational) bool {
-	seconds := float64(at) * float64(base.Num) / float64(base.Den)
-	return math.Abs(seconds) < math.MaxInt64/2/float64(time.Second)
+// usable says if the time is at most about 146 years from the start of the file, which is
+// all that KeyFrames takes.
+func usable(at int64, base mediabox.Rational, origin time.Duration) bool {
+	us := new(big.Int).Mul(big.NewInt(at), big.NewInt(int64(base.Num)*1_000_000))
+	us.Quo(us, big.NewInt(int64(base.Den))).Sub(us, big.NewInt(origin.Microseconds()))
+	return us.CmpAbs(big.NewInt(math.MaxInt64/1000/2)) <= 0
 }
 
 // Whether the index is used and how much has to be read depends on the index. The
