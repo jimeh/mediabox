@@ -1,13 +1,8 @@
 name: CI
 
 on:
-  # Drafts get the same run, and nothing starts when one becomes ready.
-  #
-  # A pull request for another branch gets no run. A result stays with its commit, and
-  # would still count after the pull request was changed to main, although the comparison
-  # with the other branch could have skipped jobs that main needs.
+  # Every push to every pull request gets the same run, whatever changed in it.
   pull_request:
-    branches: [main]
   push:
     # Caches that are made here can be used by every pull request.
     branches: [main]
@@ -31,38 +26,10 @@ jobs:
   go:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    outputs:
-      # Whether the other jobs have to run, and in them the tests with public files.
-      tests: ${{ steps.changes.outputs.tests }}
-      public: ${{ steps.changes.outputs.public }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # A pull request is checked out as a merge, whose first parent is the
-          # base branch. On main, that is the commit before.
-          fetch-depth: 2
-      - name: Decide what needs to run
-        id: changes
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          # An error counts as a change.
-          changed() {
-            if git diff --quiet HEAD^1 HEAD -- "$@"; then echo false; else echo true; fi
-          }
-          # The weekly run and a run by hand test everything.
-          tests=true
-          public=true
-          if [[ $EVENT = pull_request || $EVENT = push ]]; then
-            # Something that the tests with real files depend on changed.
-            tests=$(changed ':!docs' ':(exclude,glob)*.md' ':!LICENSE' ':!LICENSES' ':!NOTICE')
-          fi
-          if [[ $EVENT = pull_request ]]; then
-            # Something that is in the built files changed.
-            public=$(changed module host build internal/hostile internal/embedded)
-          fi
-          printf '%s\n' "tests=$tests" "public=$public" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -83,8 +50,6 @@ jobs:
   # checksums in the repository, and tests them with media files. The files are
   # only built again if something changed that is in them.
   module:
-    needs: go
-    if: needs.go.outputs.tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -153,19 +118,16 @@ jobs:
       # Only files whose license is known. A file that is not in the list any more
       # stays in the cache until the list changes again, and is not used.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: needs.go.outputs.public == 'true'
         with:
           path: .build/media/public
           key: public-${{ hashFiles('testmedia/public.txt') }}
           restore-keys: public-
-      - if: needs.go.outputs.public == 'true'
-        run: mise run --skip-tools test:public
+      - run: mise run --skip-tools test:public
       - run: mise run --skip-tools fuzz
 
   # Every platform of release-files.yml, except the one that the job above tests.
   platforms:
-    needs: [go, module]
-    if: needs.go.outputs.tests == 'true'
+    needs: module
     strategy:
       fail-fast: false
       matrix:
@@ -209,23 +171,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check the results of the other jobs
+      - name: Check that every other job succeeded
         env:
-          GO: ${{ needs.go.result }}
-          MODULE: ${{ needs.module.result }}
-          PLATFORMS: ${{ needs.platforms.result }}
-          TESTS: ${{ needs.go.outputs.tests }}
-        run: |
-          failed=0
-          check() {
-            echo "$1: $2, needed: $3"
-            # Only an explicit "false" lets a job be skipped.
-            case $2:$3 in
-              success:* | skipped:false) ;;
-              *) failed=1 ;;
-            esac
-          }
-          check go "$GO" true
-          check module "$MODULE" "$TESTS"
-          check platforms "$PLATFORMS" "$TESTS"
-          exit "$failed"
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'all(.result == "success")' <<<"$NEEDS"
