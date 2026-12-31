@@ -146,14 +146,15 @@ func decode(data []byte, to any) error {
 }
 
 type fileRecord struct {
-	Format       string         `json:"format"`
-	Start        *int64         `json:"start_us"`
-	Duration     *int64         `json:"duration_us"`
-	DurationFrom DurationSource `json:"duration_from"`
-	BitRate      int64          `json:"bit_rate"`
-	ReadToEnd    bool           `json:"read_to_end"`
-	Streams      int            `json:"streams"`
-	Chapters     int            `json:"chapters"`
+	Format         string         `json:"format"`
+	Start          *int64         `json:"start_us"`
+	Duration       *int64         `json:"duration_us"`
+	DurationFrom   DurationSource `json:"duration_from"`
+	BitRate        int64          `json:"bit_rate"`
+	ReadToEnd      bool           `json:"read_to_end"`
+	Streams        int            `json:"streams"`
+	StreamsLeftOut int32          `json:"streams_left_out"`
+	Chapters       int            `json:"chapters"`
 }
 
 func (r *records) addFile(data []byte) error {
@@ -166,10 +167,14 @@ func (r *records) addFile(data []byte) error {
 	default:
 		return errContent
 	}
-	if !technical.MatchString(f.Format) || min(f.BitRate, int64(f.Streams), int64(f.Chapters)) < 0 {
+	if !technical.MatchString(f.Format) || min(f.BitRate, int64(f.Streams), int64(f.StreamsLeftOut), int64(f.Chapters)) < 0 {
 		return errContent
 	}
 	if f.Streams > wire.MaxStreams || f.Chapters > wire.MaxChapters {
+		return errCount
+	}
+	// The module only leaves out streams that are too many.
+	if f.StreamsLeftOut > 0 && f.Streams != wire.MaxStreams {
 		return errCount
 	}
 	if r.codecHeaders != nil && (len(r.codecHeaders) != f.Streams || r.missing > 0) {
@@ -177,12 +182,13 @@ func (r *records) addFile(data []byte) error {
 	}
 	r.started, r.streams, r.chapters = true, f.Streams, f.Chapters
 	r.facts = Facts{
-		Format:       f.Format,
-		Start:        moment(f.Start, 0),
-		Duration:     length(f.Duration),
-		DurationFrom: f.DurationFrom,
-		BitRate:      f.BitRate,
-		ReadToEnd:    f.ReadToEnd,
+		Format:         f.Format,
+		Start:          moment(f.Start, 0),
+		Duration:       length(f.Duration),
+		DurationFrom:   f.DurationFrom,
+		BitRate:        f.BitRate,
+		ReadToEnd:      f.ReadToEnd,
+		StreamsLeftOut: int(f.StreamsLeftOut),
 	}
 	if r.facts.Start != nil {
 		r.origin = *f.Start

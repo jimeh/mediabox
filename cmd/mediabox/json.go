@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"fmt"
 	"io"
 	"time"
 
@@ -36,14 +35,15 @@ type failure struct {
 }
 
 type facts struct {
-	Format       string    `json:"format"`
-	Start        *float64  `json:"start_seconds"`
-	Duration     *float64  `json:"duration_seconds"`
-	DurationFrom *string   `json:"duration_from"`
-	BitRate      *int64    `json:"bit_rate"`
-	ReadToEnd    bool      `json:"read_to_end"`
-	Streams      []stream  `json:"streams"`
-	Chapters     []chapter `json:"chapters"`
+	Format         string    `json:"format"`
+	Start          *float64  `json:"start_seconds"`
+	Duration       *float64  `json:"duration_seconds"`
+	DurationFrom   *string   `json:"duration_from"`
+	BitRate        *int64    `json:"bit_rate"`
+	ReadToEnd      bool      `json:"read_to_end"`
+	Streams        []stream  `json:"streams"`
+	StreamsLeftOut int       `json:"streams_left_out"`
+	Chapters       []chapter `json:"chapters"`
 }
 
 type fraction struct {
@@ -197,6 +197,7 @@ func factsOf(f mediabox.Facts) *facts {
 	out := &facts{
 		Format: f.Format, Start: optionalSeconds(f.Start), Duration: optionalSeconds(f.Duration),
 		DurationFrom: optional(string(f.DurationFrom)), BitRate: optional(f.BitRate), ReadToEnd: f.ReadToEnd,
+		StreamsLeftOut: f.StreamsLeftOut,
 	}
 	for _, s := range f.Streams {
 		out.Streams = append(out.Streams, stream{
@@ -249,17 +250,8 @@ func audioOf(a *mediabox.Audio) *audio {
 	}
 	return &audio{
 		SampleRate: optional(a.SampleRate), Channels: optional(a.Channels),
-		ChannelLayout: optional(layoutOf(a)), BitDepth: optional(a.Depth),
+		ChannelLayout: optional(a.Layout), BitDepth: optional(a.Depth),
 	}
-}
-
-// layoutOf returns the layout, or nothing if FFmpeg only knows the number of channels.
-// Its text for that is such as "2 channels".
-func layoutOf(a *mediabox.Audio) string {
-	if a.Layout == fmt.Sprintf("%d channels", a.Channels) {
-		return ""
-	}
-	return a.Layout
 }
 
 func tagsOf(t *mediabox.Tags) *tags {

@@ -15,6 +15,7 @@ typedef struct Probe {
     AVFormatContext *ic;
     StreamFacts streams[MAX_STREAMS];
     int stream_count, chapter_count;
+    int streams_left_out;
     int64_t base_us; // the start of the file, to which the ends and the chapters are relative
     int64_t duration_us, bit_rate;
     const char *duration_from;
@@ -266,6 +267,19 @@ static void add_video(const Probe *probe, AVStream *st, const StreamFacts *facts
     json_close('}');
 }
 
+// FFmpeg describes a layout without any known channel too, such as "2 channels" or
+// "2 channels (UNK+UNK)".
+static bool has_known_channel(const AVChannelLayout *layout) {
+    if (layout->order == AV_CHANNEL_ORDER_UNSPEC)
+        return false;
+    for (int i = 0; i < layout->nb_channels; i++) {
+        enum AVChannel channel = av_channel_layout_channel_from_index(layout, i);
+        if (channel != AV_CHAN_NONE && channel != AV_CHAN_UNKNOWN)
+            return true;
+    }
+    return false;
+}
+
 static void add_audio(const AVCodecParameters *par) {
     json_open("audio", '{');
     if (par->sample_rate > 0)
@@ -273,7 +287,8 @@ static void add_audio(const AVCodecParameters *par) {
     if (par->ch_layout.nb_channels > 0) {
         char layout[128] = "";
         json_int("channels", par->ch_layout.nb_channels);
-        if (av_channel_layout_describe(&par->ch_layout, layout, sizeof layout) > 0)
+        if (has_known_channel(&par->ch_layout) &&
+            av_channel_layout_describe(&par->ch_layout, layout, sizeof layout) > 0)
             json_name("layout", layout);
     }
     int depth = par->bits_per_raw_sample;
@@ -312,6 +327,7 @@ static int send_file(const Probe *probe) {
         json_int("bit_rate", probe->bit_rate);
     json_bool("read_to_end", probe->read_to_end);
     json_int("streams", probe->stream_count);
+    json_int("streams_left_out", probe->streams_left_out);
     json_int("chapters", probe->chapter_count);
     return json_send(RECORD_FILE);
 }
@@ -485,6 +501,7 @@ static int send_no_codec_headers(int from, int count) {
 
 static void count_records(Probe *probe) {
     probe->stream_count = (int)FFMIN(probe->ic->nb_streams, MAX_STREAMS);
+    probe->streams_left_out = (int)probe->ic->nb_streams - probe->stream_count;
     probe->chapter_count = (int)FFMIN(probe->ic->nb_chapters, MAX_CHAPTERS);
 }
 
@@ -522,7 +539,7 @@ int probe_run(uint64_t extension, int flags) {
     if (err < 0)
         return err;
 
-    if (probe.stream_count < (int)probe.ic->nb_streams)
+    if (probe.streams_left_out)
         log_warning("The file has too many streams, so some are left out");
     if (probe.chapter_count < (int)probe.ic->nb_chapters)
         log_warning("The file has too many chapters, so some are left out");

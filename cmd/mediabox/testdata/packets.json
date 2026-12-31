@@ -8,5 +8,5 @@
 {"stream":1,"pts":4611686018427387905,"dts":-1,"duration":3003,"position":4096,"size_bytes":777,"flags":["key","corrupt","discard","disposable"]},
 {"stream":1,"pts":null,"dts":null,"duration":null,"position":null,"size_bytes":0,"flags":[]}
 ],
-"report": {"versions":{"mediabox":"1.2.3","ffmpeg":"1.2.3","module_sha256":"checksum","facts":1},"backend":"native","read_bytes":120,"requests":1,"output_bytes":120,"peak_memory_bytes":524288,"work_seconds":0,"total_seconds":0,"warnings":[],"dropped_warnings":0}
+"report": {"versions":{"mediabox":"1.2.3","ffmpeg":"1.2.3","module_sha256":"checksum","facts":2},"backend":"native","read_bytes":120,"requests":1,"output_bytes":120,"peak_memory_bytes":524288,"work_seconds":0,"total_seconds":0,"warnings":[],"dropped_warnings":0}
 }

@@ -204,8 +204,8 @@ func hdrWords(v *mediabox.Video) []string {
 
 func audioWords(a *mediabox.Audio) []string {
 	var words []string
-	if layout := layoutOf(a); layout != "" {
-		words = append(words, layout)
+	if a.Layout != "" {
+		words = append(words, a.Layout)
 	} else if a.Channels == 1 {
 		words = append(words, "1 channel")
 	} else if a.Channels > 0 {

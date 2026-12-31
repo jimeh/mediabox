@@ -39,8 +39,13 @@ type Facts struct {
 	// to the end. Then a video without a size or without a key frame really has
 	// none. Otherwise, one may come later in the file.
 	ReadToEnd bool
-	// Streams are in the order of FFmpeg, so that Streams[i].Index is i.
+	// Streams are in the order of FFmpeg, so that Streams[i].Index is i. There are
+	// at most 256.
 	Streams []Stream
+	// StreamsLeftOut is how many streams FFmpeg found beyond those in Streams, so it
+	// is 0 unless there are more than 256. FFmpeg stops at 1000, so 744 can mean that
+	// the file has even more.
+	StreamsLeftOut int
 	// Chapters are in the order of the file.
 	Chapters []Chapter
 }
@@ -195,7 +200,11 @@ type Audio struct {
 	SampleRate int
 	// Channels is 0 if it is not known.
 	Channels int
-	// Layout is FFmpeg's name, such as "5.1(side)", or empty if it is not known.
+	// Layout says which channels these are. It is FFmpeg's name, such as
+	// "5.1(side)", or its list of the channels if the layout has no name, such as
+	// "4 channels (FL+FR+LFE+BC)". For ambisonic sound it is such as "ambisonic 1" or
+	// "ambisonic 1+stereo". It is empty if it is not known, also if only the number
+	// of channels is, and if the text would have more than 96 characters.
 	Layout string
 	// Depth is the number of bits of a sample before it was compressed, or 0 if it
 	// is not known, as for codecs that do not keep it.

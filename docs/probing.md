@@ -40,6 +40,26 @@ missing then, the file really has none, as in an encrypted broadcast.
 is less than 3% away from it, `FrameRate` is the even rate. Otherwise, a file whose
 container does not state the rate could give 293/12 instead of 24000/1001.
 
+## Channel layouts
+
+`Audio.Layout` says which channels a stream has. It is one of these:
+
+| `Layout` | When |
+| --- | --- |
+| A name such as `stereo`, `5.1` or `5.1(side)` | FFmpeg has a name for these channels in their usual order |
+| A list such as `4 channels (FL+FR+LFE+BC)` | It has none, or the channels are in another order. `UNK` is a channel that is not known, and `UNSD` one that is not used |
+| `ambisonic 1`, or `ambisonic 1+stereo` | Ambisonic sound with its order, and the channels that it has beside that |
+| Empty | The file only says how many channels there are, or knows none of them. Use `Audio.Channels` then |
+
+It is also empty if the text would have more than 96 characters, as a list of very many
+channels can. `ffmpeg -layouts` prints all names, and those of the channels.
+
+## Streams that are left out
+
+`Facts.Streams` has at most 256 streams. `Facts.StreamsLeftOut` is how many more FFmpeg
+found, and 0 for nearly every file. FFmpeg itself stops at 1000, so 744 can mean that the
+file has even more.
+
 ## Where things end
 
 `Facts.Duration` is the duration of the whole file, and `DurationFrom` says where it

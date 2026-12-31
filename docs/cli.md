@@ -254,10 +254,12 @@ except for `facts.start_seconds`.
 | `bit_rate` | Bits per second | Not known |
 | `read_to_end` | `true` if every packet was looked at. `false` means that there can be more in the file than was seen | never |
 | `streams` | The streams, so that the first has the `index` 0. At most 256 | never |
+| `streams_left_out` | How many more streams were found than `streams` has, or 0. FFmpeg stops at 1000 in all, so 744 can mean that the file has even more | never |
 | `chapters` | The chapters in the order of the file. At most 4096 | never |
 
-If a file has more streams or chapters, `report.warnings` says that some were left out,
-unless that is one of the `dropped_warnings`.
+If a file has more streams or chapters, `report.warnings` also says that some were left
+out, unless that is one of the `dropped_warnings`. How many chapters are missing is not
+known.
 
 #### A stream
 
@@ -326,7 +328,7 @@ unless that is one of the `dropped_warnings`.
 | --- | --- | --- |
 | `sample_rate` | Samples per second | Not known |
 | `channels` | The number of channels | Not known |
-| `channel_layout` | Which channels these are, such as `stereo` or `5.1(side)` | Not known, as for many WAV files |
+| `channel_layout` | Which channels these are, such as `stereo` or `5.1(side)`. [Some have no name](probing.md#channel-layouts) | Not known, as for many WAV files |
 | `bit_depth` | Bits of a sample before it was compressed | Not known, as for codecs that do not keep it |
 
 #### A chapter
