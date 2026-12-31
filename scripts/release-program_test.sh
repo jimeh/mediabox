@@ -6,8 +6,7 @@
 #   scripts/release-program_test.sh test_...    only these
 #
 # The test that builds the program needs BUILT_FILES, a folder with the built files, and
-# is skipped without it. TARGETS are its platforms, by default all. That of this system has
-# to be one of them.
+# is skipped without it.
 # shellcheck disable=SC2329 # The tests are found by their names.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -326,8 +325,7 @@ test_prepare_gives_the_same_bytes_twice_and_a_program_that_works() {
     echo "skipped, because BUILT_FILES is not set"
     return
   fi
-  local version targets release copy
-  read -ra targets <<<"${TARGETS:-all}"
+  local version release copy
   # The tools can come from mise, which would refuse the mise.toml of the copies.
   export MISE_TRUSTED_CONFIG_PATHS=$work BUILT_FILES
   rm -rf "$work/checkout"
@@ -341,12 +339,12 @@ test_prepare_gives_the_same_bytes_twice_and_a_program_that_works() {
   git add --force .
   git commit --quiet --message start
   version=$(jq -r '."."' "$manifest")
-  must scripts/release-program.sh prepare "v$version" "$work/one" "${targets[@]}"
+  must scripts/release-program.sh prepare "v$version" "$work/one"
   cat "$work/out"
   # In another folder, at another time, and by a user with other settings.
   copy=$work/another/checkout
   git clone --quiet "$work/checkout" "$copy"
-  must bash -c 'umask 077 && "$@"' - "$copy/scripts/release-program.sh" prepare "v$version" "$work/two" "${targets[@]}"
+  must bash -c 'umask 077 && "$@"' - "$copy/scripts/release-program.sh" prepare "v$version" "$work/two"
   must diff -r "$work/one" "$work/two"
   must scripts/release-program.sh test "v$version" "$work/one"
   tail -n 1 "$work/out"

@@ -97,7 +97,7 @@ run = [
   "bash scripts/set-up-signing_test.sh",
 ]
 
-# Builds twice and compares. TARGETS has the platforms if not all are built.
+# Builds twice and compares.
 [tasks."test:program"]
 description = "Pack the program as a release does, and run it. Needs the built files. Linux"
 env = { BUILT_FILES = "internal/embedded/files" }

@@ -1,23 +1,11 @@
 #!/usr/bin/env bash
-# test-consumer.sh [target...]: uses this checkout from another module, as a
-# project would. That gets the built files with go generate, but from this
-# checkout and not from the release. Then it is built for each target and for a
-# system without a native program, and runs here with both backends.
-#
-# The targets are those of build/build.sh, and all six by default. The one of this
-# system has to be among them.
+# Uses this checkout from another module, as a project would. That gets the built files
+# with go generate, but from this checkout and not from the release. Then it is built for
+# each platform and for a system without a native program, and runs here with both
+# backends.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/platforms.sh
-
-if (($#)); then
-  platforms=("${@/_//}")
-fi
-here=$(go env GOOS)/$(go env GOARCH)
-if [[ " ${platforms[*]} " != *" $here "* ]]; then
-  echo "The program has to run here, so ${here/\//_} has to be one of the targets." >&2
-  exit 2
-fi
 
 root=$PWD
 work=$(mktemp -d)

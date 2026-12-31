@@ -70,10 +70,11 @@ program that is made from that module, or in wazero.
 
 - The pre-commit hook in `lefthook.yml` checks the staged files, and lints Go only
   for your own platform. `check` does the rest.
-- The CI job `required` is the only check that a merge needs, and is called `summary`
-  for drafts and for other base branches. A new job that has to pass must be in its
-  `needs` and its script. The job `go` asks GitHub once whether the pull request is a
-  draft. Use its output `draft`, never the event, which can be older.
+- The CI job `required` is the only check that a merge needs. Every run of CI has the same
+  jobs, also for a draft, and only skips those that a change of documents does not need. A
+  new job that has to pass must be in the `needs` of `required` and in its script.
+- CI does not run for a pull request with another base than `main`. After its base was
+  changed to `main`, it needs a push, or to be closed and opened again.
 - The built files are not in Git, but assets of a release. Tests get them from
   `testbed.BuiltFiles`, and callers of `New` from `cmd/fetch`.
 - The workflow "Release built files" makes the release after `SHA256SUMS` changed.
