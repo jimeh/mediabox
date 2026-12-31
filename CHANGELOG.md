@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/jimeh/mediabox/compare/v0.2.0...v0.3.0) (2026-12-31)
+
+
+### Features
+
+* add the command line program mediabox, with downloads for Linux, macOS and Windows ([#10](https://github.com/jimeh/mediabox/issues/10)) ([36d5f8c](https://github.com/jimeh/mediabox/commit/36d5f8c370a847575cabc94aede5109e3775cb88))
+
 ## [0.2.0](https://github.com/jimeh/mediabox/compare/v0.1.0...v0.2.0) (2026-12-30)
 
 
