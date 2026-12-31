@@ -219,16 +219,14 @@ test_archive() {
     tar -xzf "$folder/$archive" -C "$work"
   fi
   wav >"$work/silence.wav"
-  # In a subshell, because Windows cannot remove the current folder.
-  (
-    cd "$work"
-    got=$("$program" --version)
-    if [[ ${got%%$'\n'*} != "mediabox $version" ]]; then fail "--version says: $got"; fi
-    # With the length of the sound, so that the program has read it.
-    expect_result '"duration_seconds": ?1,.*"backend": ?"native"' probe --json --backend native silence.wav
-    expect_result '"duration_seconds": ?1,.*"backend": ?"wazero"' probe --json --backend wazero silence.wav
-    expect_result '"packets": ?\[[[:space:]]*\{"stream": ?0,' packets --json silence.wav
-  )
+  # Not in a subshell, because Bash 3.2 goes on after one that failed.
+  cd "$work"
+  got=$("$program" --version)
+  if [[ ${got%%$'\n'*} != "mediabox $version" ]]; then fail "--version says: $got"; fi
+  # With the length of the sound, so that the program has read it.
+  expect_result '"duration_seconds": ?1,.*"backend": ?"native"' probe --json --backend native silence.wav
+  expect_result '"duration_seconds": ?1,.*"backend": ?"wazero"' probe --json --backend wazero silence.wav
+  expect_result '"packets": ?\[[[:space:]]*\{"stream": ?0,' packets --json silence.wav
   echo "$archive works."
 }
 
@@ -335,8 +333,9 @@ publish() {
 }
 
 work=$(mktemp -d)
-# Windows can still hold a program that ran a moment ago, which is no reason to fail.
-trap 'rm -rf "$work" || true' EXIT
+# Windows cannot remove the current folder. It can also still hold a program that ran a
+# moment ago, which is no reason to fail.
+trap 'cd / && rm -rf "$work" || true' EXIT
 case $mode in
   commit) find_commit ;;
   prepare)
