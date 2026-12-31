@@ -125,7 +125,25 @@ jobs:
       - run: mise run --skip-tools test:public
       - run: mise run --skip-tools fuzz
 
-  # Every platform of release-files.yml, except the one that the job above tests.
+  # Tests the C code itself, without the built files.
+  c:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/image
+        with:
+          name: mediabox-fuzz
+          key: ${{ hashFiles('build/fuzz.Dockerfile', 'build/sources.txt') }}
+          build: scripts/image.sh mediabox-fuzz build/fuzz.Dockerfile build/sources.txt
+      # The weekly run looks longer.
+      - run: scripts/test-c.sh
+        env:
+          MEDIABOX_FUZZ_TIME: ${{ github.event_name == 'schedule' && '600' || '60' }}
+
+  # Every platform of release-files.yml, except the one that the job "module" tests.
   platforms:
     needs: module
     strategy:
@@ -166,7 +184,7 @@ jobs:
   # The only check that the ruleset of main requires. It always runs, because GitHub
   # counts a skipped job as passed.
   required:
-    needs: [go, module, platforms]
+    needs: [go, module, c, platforms]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

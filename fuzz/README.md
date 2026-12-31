@@ -1,0 +1,94 @@
+# Tests of the C code
+
+These tests run our own C code natively, with inputs that a fuzzer changes. Sanitizers check
+each access to memory, and that numbers do not overflow or lose a part without a cast.
+Nothing of the tests gets into the built files.
+
+```sh
+mise run test:c                                         # everything, one minute of fuzzing
+MEDIABOX_FUZZ_TIME=600 mise run test:c                  # longer
+scripts/test-c.sh host -max_total_time=600 seeds/host   # one fuzzer, with flags of libFuzzer
+```
+
+| Fuzzer | What it tests | With |
+| --- | --- | --- |
+| `host` | `host/main.c`, in a process of its own for each input, over real pipes. The module in it is the small one of the Go tests | AddressSanitizer and UndefinedBehaviorSanitizer |
+| `host-thread` | The same, for the answers that its two threads share | ThreadSanitizer |
+| `fragments` | `module/fragments.c` and `module/io.c`, with a file from memory in place of the host | AddressSanitizer and UndefinedBehaviorSanitizer, as 32-bit code |
+
+They run at the same time in the image `mediabox-fuzz`, without a network. `seeds.py` makes
+the inputs that they start with. After that, the test runs all inputs in a build that
+measures the coverage, prints how many lines ran, and fails if a function of the tested files
+never ran.
+
+The harnesses also check what a sanitizer cannot see:
+
+- `host.c` checks that the program refuses each frame that is wrong and no other one, that it
+  ends as it should, that its output has the right frames, and that no thread waits for an
+  answer that is there.
+- `fragments.c` checks each request against the file, the limits and the buffer that it is
+  for, and compares what FFmpeg would get with the file.
+
+`fragments` tries thousands of inputs in a second. `host` starts a process for each, and only
+tries about 50. In a minute it does little more than the inputs of `seeds.py` and their
+closest changes, so run it for longer after a change of `host/main.c`.
+
+The compiler is clang from Debian, because none of the toolchain can do all of this. The
+clang of wasi-sdk only makes WebAssembly, Zig has no runtime for AddressSanitizer, and gcc
+has no fuzzer. `clang-format` of the same image checks the form of the C files in this folder.
+
+## When a test finds something
+
+The log names the fault, and `.build/fuzz/found` has the input. To repeat it:
+
+```sh
+scripts/test-c.sh fragments found/fragments-crash-<checksum>
+```
+
+It can be a fault in programs that are in use. **Report it in private first**, and do not
+put the input or the details into a commit, an issue or a pull request. For the same reason,
+the log of CI only says which fuzzer has found something. Run the test on your own computer
+to see what. When the fix is released, add the input to `seeds.py`.
+
+## What it can miss or make up
+
+The module is really compiled to WebAssembly. `fragments` is built as 32-bit code for x86,
+where `long`, `size_t` and pointers have 4 bytes and `int64_t` is aligned to 8, as in wasm32.
+So a calculation that overflows only with these sizes does so here too. 64-bit code would miss
+it.
+
+These differences remain:
+
+- **It finds more than can happen in the module.** Address 0 can be read there, and a read
+  outside of a variable only gets other bytes of the module's own memory. Here, both are
+  faults. They are still mistakes, and can lead to wrong facts.
+- **It misses faults of the real compiler and libraries.** Those are the clang of wasi-sdk
+  with `-O3`, wasm2c, Zig's compiler and wasi-libc. `mise run test:media` tests the real
+  files with changed media.
+- **The stack and the memory are larger** than the 4 MiB and the limit that the module has.
+  So it does not find too deep calls, or what happens when memory runs out.
+- **FFmpeg is a stand-in** that only reads and jumps, and says which streams there are. Real
+  FFmpeg could call our functions in another order.
+- **A wrong result is no fault.** A box that is read past its end, but within the bytes that
+  were received, is not found. `testmedia/fragments_test.go` checks the results.
+- **A cast hides a lost part of a number**, because it says that this is wanted.
+- **Variables that were never set** are not found, because that needs MemorySanitizer, which
+  has no 32-bit version.
+
+`host` is built for 64-bit Linux with glibc, and not with musl. The code for macOS and
+Windows, and for kernels without `close_range`, does not run. The limit for open files is not
+set, because a sanitizer could not write its report then. ThreadSanitizer only sees the order
+that the threads had in a run, so it can miss a mistake that needs rare timing.
+
+## Add a fuzzer for a file of `module/`
+
+1. Write `fuzz/<name>.c` with `LLVMFuzzerTestOneInput`. `fragments.c` is an example. It
+   includes the sources of the module, so that it can clear their variables between inputs.
+   What the host did not write into a buffer is poisoned, so a read of it is a fault, and so
+   are old bytes behind a new answer.
+2. Add the name to `PARTS` in `Makefile` and to `fuzzers` in `run.sh`.
+3. Add its inputs to `seeds.py`, one for each kind of file that the code knows. An input
+   should be small, because the fuzzer then needs less time for it.
+4. If it needs more of FFmpeg, add the files to `FFMPEG_OBJECTS`. Prefer a stand-in where
+   the code of FFmpeg is not what you want to test.
+5. Put a fault into the new code, and check that the test finds it. Do not commit that.
