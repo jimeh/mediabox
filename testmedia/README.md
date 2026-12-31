@@ -11,6 +11,7 @@ downloads files that others published:
 testmedia/make.sh /some/folder              # the ordinary ones, 470 MB in all
 testmedia/make.sh /some/folder long         # long files and files with fragments
 testmedia/make.sh /some/folder hostile      # files that ask for much work or memory
+testmedia/make.sh /some/folder keys         # files only for the tests of key frames
 testmedia/make.sh /some/folder ts-encrypted # one of them
 testmedia/public.sh /some/other/folder      # files that others published
 ```
@@ -40,7 +41,8 @@ with those that others published and that state a license. Both run
 `scripts/test-media.sh`, which makes or downloads missing files, and only opens
 them in containers without a network.
 
-- `facts/` has the facts of each generated file. They were checked by hand.
+- `facts/` has the facts of each generated file that is ordinary or long. They were checked by
+  hand.
 - `faults.txt` lists the recorded facts that are wrong, with the right ones.
 - `differences.txt` lists where mediabox says something else than `ffprobe`, and
   why.
@@ -146,6 +148,26 @@ These files claim more than they have, such as a header of 1 GB, four billion
 samples, or a block that unpacks to 512 MB. A program must end within its limits,
 with an error or a result. Some are sparse files with a hole of up to 1.2 GB, which
 takes no space on the disk.
+
+### Files for the key frames
+
+Most of these have an index that is wrong or cannot say what the film has, so using it would give
+a wrong list. Their facts are not recorded.
+
+| File | What is special |
+| --- | --- |
+| `cues-first-cluster.mkv`, `cues-one-cluster-early.mkv` | Every entry of the index has the place of the first cluster, or of the one before its own |
+| `cues-last-one-early.mkv` | An index of the first half, where only the last entry has a wrong place |
+| `cues-in-seconds.mkv` | The times in the index are in seconds, and those of the file in milliseconds |
+| `cues-clock-restarts.mkv`, `cues-clock-restarts-shifted.mkv` | The index is right, but the clock starts again after 30 s. In the second one, all times are 30 ms later then |
+| `times-repeat.mkv`, `times-go-back.mkv` | A few key frames without an index, whose times repeat or go back |
+| `avi-index-last-too-early.avi`, `avi-index-last-off-by-one.avi` | The last key frame has the place of the one before, or is off by a byte |
+| `avi-index-off-by-pictures.avi` | From the middle on, each entry has the place of a later picture, and the last key frame has that of the one before |
+| `fragments-unknown-box-in-front.mp4` | A box that is seldom the first one comes before everything else |
+| `mp4-keys-not-listed.mp4`, `mp4-keys-listed-as-none.mp4` | The list of key frames is missing or empty, so only the pictures say which ones are |
+| `mov-only-key-frames.mov` | Motion JPEG, where every picture is a key frame and nothing lists them |
+| `mp4-samples-in-another-file.mp4` | The header says that the pictures and the sound are in another file |
+| `mp4-cut-off-behind-the-keys.mp4` | The header describes 20 s, but the file ends in a picture behind the last key frame |
 
 ### Public files
 

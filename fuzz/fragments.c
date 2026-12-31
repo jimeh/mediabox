@@ -155,7 +155,17 @@ static struct {
     uint8_t buffer[READ_NORMAL];
     AVStream streams[STREAMS_MAX], *list[STREAMS_MAX];
     AVCodecParameters parameters[STREAMS_MAX];
+    MOVStreamContext samples; // of all streams
 } fake;
+
+// What the header says about the samples is in the lowest bits of the jump.
+enum { SAMPLES_HERE = 1, HAS_SAMPLES = 2, HAS_KEYS = 4, ONLY_KEYS = 8 };
+
+const AVCodecDescriptor *avcodec_descriptor_get(enum AVCodecID id) {
+    static const AVCodecDescriptor only_keys = {.props = AV_CODEC_PROP_INTRA_ONLY};
+    (void)id;
+    return options.jump & ONLY_KEYS ? &only_keys : NULL;
+}
 
 AVFormatContext *avformat_alloc_context(void) {
     return &fake.context;
@@ -234,6 +244,9 @@ int avformat_open_input(AVFormatContext **context, const char *name, const AVInp
     AVFormatContext *ic = *context;
     fake.format.name = options.flags & NOT_MOV ? "matroska,webm" : "mov,mp4,m4a,3gp,3g2,mj2";
     fake.mov.trex_count = options.flags & HAS_DEFAULTS ? 1 : 0;
+    fake.samples.pb = options.jump & SAMPLES_HERE ? ic->pb : NULL;
+    fake.samples.sample_count = options.jump & HAS_SAMPLES ? 9 : 0;
+    fake.samples.keyframe_count = options.jump & HAS_KEYS ? 1 : 0;
     ic->iformat = &fake.format;
     ic->priv_data = &fake.mov;
     ic->streams = fake.list;
@@ -241,6 +254,7 @@ int avformat_open_input(AVFormatContext **context, const char *name, const AVInp
     for (unsigned i = 0; i < ic->nb_streams; i++) {
         AVStream *st = fake.list[i] = &fake.streams[i];
         st->id = (int)i + 1;
+        st->priv_data = &fake.samples;
         st->time_base = (AVRational){1, 48000};
         st->codecpar = &fake.parameters[i];
         st->codecpar->codec_type =
@@ -284,15 +298,28 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         return 0;
     if (options.flags & OPEN_AGAIN) {
         int64_t made = input_requests();
+        // Finding the header must not depend on how much was read before.
+        for (int i = 0; i < HEAD_REQUESTS_MAX; i++)
+            input_load(0, 1);
+        typeof(film) before = film;
         input_close(&ic);
         check(!ic && !film.track_count && !film.fragmented, "something of the file is still there");
         if (input_open(&ic, 0x34706d, whole_index) < 0)
             return 0;
         check(input_requests() >= made, "it forgot some requests");
+        check(input.over || !memcmp(&before, &film, sizeof film), "it found another header");
     }
     check(!whole_index || !(ic->flags & AVFMT_FLAG_IGNIDX), "FFmpeg does not read the whole index");
     check(input_is(ic, options.flags & NOT_MOV ? "matroska" : "mov") && !input_is(ic, "mo"),
           "this is another format");
+    if (!(options.flags & NOT_MOV) && ic->nb_streams) {
+        check(fragments_possible(ic) || !fragments_present(ic), "it forgot the fragments");
+        SampleTable table = fragments_sample_table(ic, &fake.streams[0]);
+        bool here = options.jump & SAMPLES_HERE;
+        bool marked = !(options.jump & HAS_SAMPLES) || options.jump & (HAS_KEYS | ONLY_KEYS);
+        check(table == (here ? marked ? SAMPLES_MARKED : SAMPLES_UNMARKED : SAMPLES_ELSEWHERE),
+              "it says something else about the samples");
+    }
     StreamFacts facts[MAX_STREAMS];
     for (int i = 0; i < MAX_STREAMS; i++)
         facts[i] = (StreamFacts){

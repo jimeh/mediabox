@@ -14,9 +14,11 @@ for _, frame := range list.Frames {
 }
 ```
 
-These are the packets of the film that have `PacketKey` in the list of `Packets`, in the same
-order. That includes those with `PacketDiscard`, which are decoded but not shown. `KeyFrames`
-often needs only a small part of the file to find them.
+If no key frame came from an index, these are the packets of the film that have `PacketKey` in the
+list of `Packets`, in the same order. That includes those with `PacketDiscard`, which are decoded
+but not shown. With an index that is right, the list is the same, but `KeyFrames` often needs only
+a small part of the file. [What an index can hide](#what-an-index-can-hide) has the cases in which
+the two differ.
 
 `KeyFrameOptions.Stream` chooses the film. Without it, FFmpeg decides which one is the best,
 and a cover never counts as a film. If the file has no film, or the chosen stream is none, the
@@ -26,19 +28,45 @@ run ends with the reason `no-stream`.
 
 | Container | Without an index that can be used | With an index |
 | --- | --- | --- |
-| MP4 | Cannot be read | The header describes every picture, so nothing else is read |
+| MP4 | The whole film, if the header does not say which pictures are key frames | The header describes every picture, so nothing else is read |
 | MP4 in fragments | The whole file | The heads of the fragments, and from the last known key frame to the end |
 | Matroska and WebM | The whole file | The index, and from its last key frame to the end |
 | AVI | The whole file | The index, and from its last key frame to the end |
 | All others, such as MPEG-TS, MPEG-PS and Ogg | The whole file | FFmpeg has no index of the file for them, so the whole file is read |
 
 An index can stop early, for example if a recording was interrupted. So the module looks up
-the last key frame of the index in the file, and reads everything behind it. If that key frame
-is not there, the index is wrong. The module then ignores it and reads the whole file.
+the last key frame of the index in the file, and reads everything behind it. The module ignores
+the index and reads the whole film if:
+
+- the last key frame of the index is not there, or has another time or place,
+- the index of a Matroska file has another place for a key frame that the module read while it
+  opened the file, or
+- the places in the index of a Matroska or AVI file do not grow with the times. Then the clock of
+  the film went back, or the index is wrong.
+
+The header of an MP4 file can lack the list of key frames. If the codec has nothing but key frames,
+such as ProRes, that is right, and all pictures are listed. For any other codec, the module reads
+the whole film. The pictures of an MP4 file can also be in another file. mediabox never opens that,
+so the list is empty.
+
+### What an index can hide
 
 `FromIndex` is `true` if some key frames came from the index. **Only the last one of them was
-compared with the pictures.** If an index lacks key frames in the middle, the list lacks them
-too. If the time or the place of one in the middle is wrong, it is also wrong in the list.
+looked up in the file.** So the list can be wrong without an error:
+
+- If an index lacks key frames in the middle, the list lacks them too. If the time or the place of
+  one in the middle is wrong, it is also wrong in the list.
+- The clock of a Matroska file can go back, so that later key frames have exactly the times of
+  earlier ones. FFmpeg keeps only the later ones of an index, so the list can lack the earlier
+  ones. The module notices that if it has read one of the earlier ones and not the later one with
+  the same time when the file is open. In a film of a few seconds, it can have read both.
+- An AVI file has no times, so FFmpeg counts the entries of its index. If an index lacks a picture
+  in the middle, or all its places are off by the same number of pictures from there on, the
+  later key frames have wrong times. The module cannot see that, because the last one is where the
+  index says.
+- In an MP4 file, the list is what its headers say. For codecs such as H.264, FFmpeg finds some
+  more key frames in the pictures themselves, so `Packets` can have more. If the headers are wrong,
+  it can also have fewer.
 
 An AVI file can have all its pictures first and then all its sound. FFmpeg reads such a file
 only through its index, so neither `KeyFrames` nor `Packets` finds what is behind the end of the
@@ -68,9 +96,10 @@ when it opens the file. The module then goes through the whole file.
 ## Files that are cut off
 
 A picture whose data is not completely in the file cannot be decoded. In an MP4 file without
-fragments, the header still describes it. It is then not in the list, and the run ends with the
-reason `invalid` together with the key frames before it. `Packets` can end without an error for
-the same file.
+fragments, the header still describes it. It is then not in the list. The run ends with the reason
+`invalid` together with the other key frames, also if only pictures are missing that are no key
+frames. `Packets` can end without an error for the same file. If the header does not list the key
+frames, the picture that is cut off can be in the list, as in `Packets`.
 
 **A run without an error does not mean that the file is whole.** If the last fragment of an MP4
 file is cut off, for example, `KeyFrames` can succeed where `Packets` ends with `invalid`. The key
@@ -100,7 +129,7 @@ the clock of a recording can start again. Two key frames can have the same time.
 | AVI | The head of the chunk with the picture |
 | All others | The packet, as in `Packets` |
 
-It is -1 if it is not known.
+It is -1 if it is not known. In Matroska, that also happens if two key frames have the same time.
 
 ## Limits
 

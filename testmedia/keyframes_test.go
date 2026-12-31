@@ -3,6 +3,7 @@ package testmedia
 import (
 	"bytes"
 	"math/big"
+	"math/bits"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,9 +13,9 @@ import (
 	"github.com/jimeh/mediabox"
 )
 
-// cutOff is a file whose sample table has pictures that are missing. FFmpeg gives its
-// packets up to the end without an error, and the last one is only a part.
-const cutOff = "mp4-cut-off.mp4"
+// cutOff has the files whose sample table has pictures that are missing. FFmpeg gives
+// their packets up to the end without an error, and the last one is only a part.
+var cutOff = []string{"mp4-cut-off.mp4", "mp4-cut-off-behind-the-keys.mp4"}
 
 // keyFrames returns the list of a healthy file with the default limits, or what there
 // is of cutOff.
@@ -22,7 +23,7 @@ func keyFrames(t testing.TB, m medium, backend mediabox.Backend, stream *int) (*
 	t.Helper()
 	list, report, err := engine(t, backend).KeyFrames(t.Context(), m.open(t), mediabox.KeyFrameOptions{Stream: stream})
 	want := mediabox.Reason("")
-	if m.name == cutOff {
+	if slices.Contains(cutOff, m.name) {
 		want = mediabox.ReasonInvalid
 	}
 	if report.Reason != want || list == nil {
@@ -46,7 +47,7 @@ func films(facts *mediabox.Facts) []int {
 // Both runners list the key frames that Packets has, for each film of every file, and
 // the default limits are enough.
 func TestKeyFrames(t *testing.T) {
-	each(t, media(t, "small", "files", "long", "public"), func(t *testing.T, m medium) {
+	each(t, media(t, "small", "files", "long", "keys", "public"), func(t *testing.T, m medium) {
 		facts, _ := probe(t, m, mediabox.Native)
 		there := films(&facts.Facts)
 		if len(there) == 0 {
@@ -77,6 +78,9 @@ func TestKeyFrames(t *testing.T) {
 			list := best
 			if len(there) > 1 {
 				list, _ = keyFrames(t, m, mediabox.Native, &stream)
+				if again, _ := keyFrames(t, m, mediabox.Wazero, &stream); !reflect.DeepEqual(list, again) {
+					t.Errorf("the runners list different key frames of stream %d", stream)
+				}
 			}
 			if stream == list.Stream {
 				wantKeyFrames(t, m, &facts.Facts, all, list)
@@ -92,12 +96,16 @@ func wantKeyFrames(t *testing.T, m medium, facts *mediabox.Facts, all *mediabox.
 	t.Helper()
 	matroska := strings.HasPrefix(facts.Format, "matroska")
 	avi, mp4 := facts.Format == "avi", strings.HasPrefix(facts.Format, "mov")
-	var want []mediabox.KeyFrame
+	var clusters []int64
+	if matroska {
+		clusters = findClusters(t, m)
+	}
+	var keys []mediabox.KeyFrame
 	for _, p := range all.Packets {
 		if p.Stream != list.Stream || p.Flags&mediabox.PacketKey == 0 {
 			continue
 		}
-		if m.name == cutOff && p.Flags&mediabox.PacketCorrupt != 0 {
+		if slices.Contains(cutOff, m.name) && p.Flags&mediabox.PacketCorrupt != 0 {
 			continue
 		}
 		k := mediabox.KeyFrame{Time: p.PTS, Position: p.Position}
@@ -107,23 +115,29 @@ func wantKeyFrames(t *testing.T, m medium, facts *mediabox.Facts, all *mediabox.
 		if avi {
 			k.Position -= 8 // the head of the chunk
 		}
+		if at, _ := slices.BinarySearch(clusters, k.Position); at > 0 {
+			k.Position = clusters[at-1]
+		}
 		if k.Time != mediabox.UnknownTicks {
-			want = append(want, k)
+			keys = append(keys, k)
 		}
 	}
-	if len(list.Frames) != len(want) {
-		t.Errorf("there are %d key frames, and %d packets are", len(list.Frames), len(want))
+	if len(list.Frames) != len(keys) {
+		t.Errorf("there are %d key frames, and %d packets are", len(list.Frames), len(keys))
 	}
 	origin := time.Duration(0)
 	if facts.Start != nil {
 		origin = *facts.Start
 	}
 	wrong := 0
-	for i := range min(len(list.Frames), len(want)) {
-		got, want := list.Frames[i], want[i]
+	for i := range min(len(list.Frames), len(keys)) {
+		got, want := list.Frames[i], keys[i]
 		want.Start = duration(want.Time, all.TimeBases[list.Stream]) - origin
-		if matroska && got.Position >= 0 && got.Position < want.Position {
-			want.Position = got.Position // the cluster comes before its picture
+		// FFmpeg only knows the last place of a time when it has read on before it gives
+		// the packet.
+		if matroska && got.Position == -1 &&
+			slices.ContainsFunc(keys[i+1:], func(k mediabox.KeyFrame) bool { return k.Time == got.Time }) {
+			want.Position = -1
 		}
 		if off := got.Start - want.Start; off.Abs() <= time.Microsecond {
 			want.Start = got.Start // it was rounded
@@ -136,8 +150,49 @@ func wantKeyFrames(t *testing.T, m medium, facts *mediabox.Facts, all *mediabox.
 		}
 	}
 	if wrong > 0 {
-		t.Errorf("%d of %d key frames are different", wrong, len(want))
+		t.Errorf("%d of %d key frames are different", wrong, len(keys))
 	}
+}
+
+// findClusters returns where the clusters of a Matroska file start, from its elements
+// alone. A cluster can lack its size, and then goes on to the next element that cannot
+// be in one.
+func findClusters(t testing.TB, m medium) []int64 {
+	t.Helper()
+	const segment, cluster, unknown = 0x18538067, 0x1F43B675, -1
+	source := m.open(t)
+	// number reads one whose first byte says how long it is. A size is without that mark.
+	number := func(at int64, size bool) (int64, int64) {
+		b := make([]byte, 8)
+		n, err := source.ReadAt(t.Context(), b, at)
+		length := bits.LeadingZeros8(b[0]) + 1
+		if length > n {
+			t.Fatalf("no element at %d of %s: %v", at, m.name, err)
+		}
+		value := int64(0)
+		for _, x := range b[:length] {
+			value = value<<8 | int64(x)
+		}
+		if limit := int64(1) << (7 * length); size {
+			if value &= limit - 1; value == limit-1 {
+				value = unknown
+			}
+		}
+		return value, at + int64(length)
+	}
+	var found []int64
+	for at := int64(0); at < m.size-1; {
+		kind, body := number(at, false)
+		size, body := number(body, true)
+		if kind == cluster {
+			found = append(found, at)
+		}
+		at = body
+		if kind != segment && size != unknown {
+			at += size
+		}
+	}
+	return found
 }
 
 func duration(at int64, base mediabox.Rational) time.Duration {
@@ -168,9 +223,29 @@ func TestKeyFramesFromIndex(t *testing.T) {
 		// next. Only going through all packets needs the whole file.
 		{"files", "fragments-after-samples.mp4", 30, true, 0, 99},
 		// The file ends inside of the 16th.
-		{"files", cutOff, 15, true, 0, 10},
+		{"files", "mp4-cut-off.mp4", 15, true, 0, 10},
 		{"files", "many-key-frames.mkv", 50_000, true, 0, 60},
 		{"files", "vob-few-times.vob", 61, false, 100, 150},
+		// Each of these has an index that is wrong, or that cannot say what the film has.
+		// The key frame is looked for up to the end of the file, before that is read again.
+		{"keys", "cues-first-cluster.mkv", 30, false, 100, 250},
+		{"keys", "cues-one-cluster-early.mkv", 30, false, 100, 150},
+		{"keys", "cues-last-one-early.mkv", 30, false, 100, 150},
+		{"keys", "cues-in-seconds.mkv", 6, false, 100, 300},
+		{"keys", "cues-clock-restarts.mkv", 30, false, 100, 150},
+		{"keys", "cues-clock-restarts-shifted.mkv", 30, false, 100, 150},
+		{"keys", "times-repeat.mkv", 4, false, 100, 300},
+		{"keys", "times-go-back.mkv", 6, false, 100, 300},
+		{"keys", "avi-index-last-too-early.avi", 31, false, 100, 150},
+		{"keys", "avi-index-last-off-by-one.avi", 31, false, 100, 150},
+		{"keys", "avi-index-off-by-pictures.avi", 31, false, 100, 150},
+		{"keys", "mp4-keys-not-listed.mp4", 10, false, 90, 150},
+		{"keys", "mp4-keys-listed-as-none.mp4", 10, false, 90, 150},
+		{"keys", "mp4-samples-in-another-file.mp4", 0, false, 0, 150},
+		// These have one that is right.
+		{"keys", "fragments-unknown-box-in-front.mp4", 30, true, 80, 130},
+		{"keys", "mov-only-key-frames.mov", 96, true, 0, 100},
+		{"keys", "mp4-cut-off-behind-the-keys.mp4", 10, true, 0, 50},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			m := find(t, test.group, test.name)

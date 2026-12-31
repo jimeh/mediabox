@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import zlib
+from functools import partial
 from itertools import pairwise
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from containers import *
 
 OUT, DOWNLOADS = sys.argv[1], sys.argv[2]
 RATE = "24000/1001"
-GROUPS = {"files": {}, "long": {}, "hostile": {}}
+GROUPS = {"files": {}, "long": {}, "hostile": {}, "keys": {}}
 RECIPES = GROUPS["files"]
 
 
@@ -985,6 +986,153 @@ def fragments_after_many_boxes():
     d = fragmented()
     end = next(x[3] for x in boxes(d) if x[0] == b"ftyp")
     store("fragments-after-many-boxes.mp4", d[:end] + box(b"free", bytes(8)) * 100 + d[end:])
+
+
+# --- For the key frames alone ---
+
+
+def last_early(rows):
+    """Only the first half, and its last entry has the cluster before its own."""
+    return [*rows[:14], (rows[14][0], rows[14][1] - 1)]
+
+
+for name, cues, in_front in [
+    ("cues-first-cluster", lambda rows: [(t, 0) for t, _ in rows], False),
+    ("cues-one-cluster-early", lambda rows: [(t, max(i - 1, 0)) for t, i in rows], True),
+    ("cues-last-one-early", last_early, False),
+]:
+    GROUPS["keys"][name] = partial(matroska_with_cues, name + ".mkv", cues, cues_first=in_front)
+
+
+def clock_restarts(name, first):
+    """The clock starts again at the 16th key frame, with this time. The index is right."""
+    m = Matroska(key_every_2s("t.mkv"))
+    at = [i for i, b in enumerate(m.blocks) if b.track == 1 and b.key][15]
+    before = m.blocks[at].time
+    for b in m.blocks[at:]:
+        b.time = max(b.time - before + first, 0)
+    m.write(out(name))
+
+
+@group("keys")
+def cues_clock_restarts():
+    clock_restarts("cues-clock-restarts.mkv", 0)
+
+
+@group("keys")
+def cues_clock_restarts_shifted():
+    """No key frame has the time of another one."""
+    clock_restarts("cues-clock-restarts-shifted.mkv", 30)
+
+
+def only_key_frames(name, times, **more):
+    """A few key frames with these times, so that FFmpeg reads all of them when it opens the file."""
+    ff(*picture(1, "32x32", 25), *X264[:4], "-g", 1, tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    m.blocks = [Block(1, t, True, b.frames) for t, b in zip(times, m.blocks)]
+    m.write(out(name), **more)
+
+
+@group("keys")
+def times_repeat():
+    only_key_frames("times-repeat.mkv", [0, 40, 40, 120], cues=lambda rows: [])
+
+
+@group("keys")
+def times_go_back():
+    only_key_frames("times-go-back.mkv", [0, 40, 80, 5, 45, 85], cues=lambda rows: [])
+
+
+@group("keys")
+def cues_in_seconds():
+    only_key_frames("cues-in-seconds.mkv", range(0, 12000, 2000), cues=lambda rows: [(t // 1000, i) for t, i in rows])
+
+
+def avi_with_index(name, change):
+    """change() gets the entries of the index, and the numbers of those that are key frames of the film."""
+    ff(*picture(60, "320x180"), *sound(60), *OLD_VIDEO, "-sc_threshold", 1000000000, "-c:a", "ac3", tmp("t.avi"))
+    Avi(tmp("t.avi")).write(out(name), change=change)
+
+
+@group("keys")
+def avi_index_last_too_early():
+    def change(entries, keys):
+        entries[keys[-1]][2] = entries[keys[-2]][2]
+
+    avi_with_index("avi-index-last-too-early.avi", change)
+
+
+@group("keys")
+def avi_index_last_off_by_one():
+    def change(entries, keys):
+        entries[keys[-1]][2] += 1
+
+    avi_with_index("avi-index-last-off-by-one.avi", change)
+
+
+@group("keys")
+def avi_index_off_by_pictures():
+    """From the middle on, each picture has the place of the one that is 3 later."""
+
+    def change(entries, keys):
+        film = [i for i, e in enumerate(entries) if e[0] == b"00dc"]
+        places = [entries[i][2] for i in film]
+        half = len(film) // 2
+        for i, place in zip(film[half:], places[half + 3 :]):
+            entries[i][2] = place
+        entries[keys[-1]][2] = entries[keys[-2]][2]
+
+    avi_with_index("avi-index-off-by-pictures.avi", change)
+
+
+@group("keys")
+def fragments_unknown_box_in_front():
+    d = fragmented(flags="+global_sidx+skip_trailer")
+    store("fragments-unknown-box-in-front.mp4", box(b"pdin", bytes(4)) + d)
+
+
+def mp4_samples(*more):
+    d = Path(key_every_2s("t.mp4", 20, *more)).read_bytes()
+    assert d.count(b"stss") == 1
+    return d
+
+
+@group("keys")
+def mp4_keys_not_listed():
+    store("mp4-keys-not-listed.mp4", mp4_samples().replace(b"stss", b"free"))
+
+
+@group("keys")
+def mp4_keys_listed_as_none():
+    empty = lambda content: bytes(8)
+    store("mp4-keys-listed-as-none.mp4", replaced_boxes(mp4_samples(), b"stss", empty))
+
+
+@group("keys")
+def mov_only_key_frames():
+    """Every picture of this codec is a key frame, so nothing lists them."""
+    ff(*picture(4, "320x180"), *sound(4), "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-c:a", "aac", tmp("t.mov"))
+    d = Path(tmp("t.mov")).read_bytes()
+    assert b"stss" not in d
+    store("mov-only-key-frames.mov", d)
+
+
+@group("keys")
+def mp4_samples_in_another_file():
+    fixed = bytes(4 + 10 + 1 + 27 + 12 + 1 + 63 + 16 + 2 + 2 + 16)
+    alias = box(b"alis", fixed, struct.pack(">HH4s", 2, 4, b"/f.m"), struct.pack(">hH", -1, 0))
+    reference = box(b"dref", struct.pack(">II", 0, 1), alias)
+    store("mp4-samples-in-another-file.mp4", replaced_boxes(mp4_samples(), b"dinf", lambda content: reference))
+
+
+@group("keys")
+def mp4_cut_off_behind_the_keys():
+    """The header comes first and has all samples, but the file ends inside of a picture behind the last key frame."""
+    d = mp4_samples("-movflags", "faststart")
+    packets = [p[:3] for p in probe(tmp("t.mp4"), "packet=size,pos,flags", "-select_streams", "v")]
+    last = max(i for i, (_, _, flags) in enumerate(packets) if "K" in flags)
+    size, at, _ = packets[last + 5]
+    store("mp4-cut-off-behind-the-keys.mp4", d[: int(at) + int(size) // 2])
 
 
 import hostile  # here, because its recipes need the helpers above

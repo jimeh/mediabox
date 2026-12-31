@@ -22,8 +22,9 @@ type KeyFrameOptions struct {
 type KeyFrames struct {
 	// Stream is the number of the film.
 	Stream int
-	// FromIndex means that some of them came from the index of the file, and were not
-	// compared with the pictures. Then only the last one of the index was.
+	// FromIndex means that some of them came from the index of the file. Only the last
+	// one of these was looked up in the file, or none if the header of an MP4 file has
+	// all of them. Without it, the list has the key frames of Packets.
 	FromIndex bool
 	// Frames are in the order in which the film is decoded. Their times can go back,
 	// because the clock of a recording can start again.
@@ -45,8 +46,8 @@ type KeyFrame struct {
 
 // KeyFrames lists the key frames of a film. If the file has an index, that needs a few
 // requests, and the module reads the end of the film to find those that the index lacks.
-// If it has none, or a wrong one, or one that stops early, the module reads up to the
-// whole file. docs/key-frames.md has more about that.
+// If it has none, or one that stops early or is found to be wrong, the module reads up
+// to the whole file. docs/key-frames.md says what an index can hide.
 //
 // The error is an *Error, unless an argument is wrong. If a limit or a deadline ended
 // the run, or the file is damaged or cut off, the key frames so far are returned
@@ -55,7 +56,7 @@ type KeyFrame struct {
 // the list as they can with Packets. The Report is always set.
 //
 // No error does not mean that the file is whole, because the end of the film can be
-// missing without a trace in its index.
+// missing without a trace in its index, and an index can be wrong without a sign of it.
 func (e *Engine) KeyFrames(ctx context.Context, source Source, options KeyFrameOptions) (*KeyFrames, Report, error) {
 	if s := options.Stream; s != nil && (*s < 0 || *s >= wire.MaxStreams) {
 		return nil, e.report(options.Limits), errors.New("mediabox: KeyFrameOptions.Stream is not the number of a stream")

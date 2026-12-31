@@ -143,6 +143,17 @@ bool fragments_detect(void);
 void fragments_forget(void);
 // True if the file has fragments, after FFmpeg has opened it.
 bool fragments_present(const AVFormatContext *ic);
+// False only if nothing that FFmpeg or fragments_detect() has read of an MP4 file is about
+// fragments. Then its header has all samples.
+bool fragments_possible(const AVFormatContext *ic);
+
+typedef enum SampleTable {
+    SAMPLES_ELSEWHERE, // in another file, which FFmpeg does not open
+    SAMPLES_UNMARKED,  // the header does not say which of its samples are key frames
+    SAMPLES_MARKED,    // it does, or it has none and only the fragments have some
+} SampleTable;
+// Says what the header of an MP4 file knows about the samples of a track.
+SampleTable fragments_sample_table(const AVFormatContext *ic, const AVStream *st);
 
 typedef enum FragmentSource {
     FRAGMENTS_UNKNOWN, // the limits ended the search, or a fragment does not say its time

@@ -29,9 +29,11 @@ The harnesses also check what a sanitizer cannot see:
   answer that is there.
 - `fragments.c` checks each request against the file, the limits and the buffer that it is
   for, and compares what FFmpeg would get with the file.
-- `keys.c` checks that the list of a healthy file has exactly the key frames of the packets,
-  also if the index stops early, is wrong or names pictures behind the end of the file. The
-  index moves in the memory with every call, so a pointer that is used too long is a fault.
+- `keys.c` checks that the list has exactly the key frames of the packets if it does not use the
+  index, or if the index is right. The index can stop early, have wrong places and times, or name
+  pictures behind the end of the file, and times can go back and repeat. If the module uses an index
+  that is wrong, then nothing that was read may contradict it, and its last entry has to be right.
+  The index moves in the memory with every call, so a pointer that is used too long is a fault.
 
 `fragments` and `keys` try thousands of inputs in a second. `host` starts a process for each,
 and only tries about 50. In a minute it does little more than the inputs of `seeds.py` and
@@ -72,9 +74,9 @@ These differences remain:
 - **The stack and the memory are larger** than the 4 MiB and the limit that the module has.
   So it does not find too deep calls, or what happens when memory runs out.
 - **FFmpeg is a stand-in.** For `fragments` it only reads and jumps, and says which streams
-  there are. For `keys` it has packets and an index that behave as the code expects from
-  FFmpeg. Real FFmpeg could call our functions in another order, or change its index in
-  another way. `testmedia/keyframes_test.go` compares real files with their packets.
+  there are. For `keys` it has packets, and an index that it sorts, changes while it reads, and
+  follows to wrong places as FFmpeg does for each format. Real FFmpeg could still do some of this
+  in another way. `testmedia/keyframes_test.go` compares real files with their packets.
 - **A wrong result of `fragments` is no fault.** A box that is read past its end, but within
   the bytes that were received, is not found. `testmedia/fragments_test.go` checks the results.
 - **A cast hides a lost part of a number**, because it says that this is wanted.

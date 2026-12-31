@@ -24,7 +24,7 @@ if [[ ${1:-} == public ]]; then
   groups=(public)
   testmedia/public.sh "$media/public"
 else
-  groups=(files long hostile)
+  groups=(files long hostile keys)
   for group in "${groups[@]}"; do
     testmedia/make.sh --missing "$media/$group" "$group"
   done

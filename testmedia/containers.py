@@ -294,13 +294,16 @@ class Avi:
                 self.lists.append(d[o : o + 8 + size + (size & 1)])
             o += 8 + size + (size & 1)
 
-    def write(self, path, listed=None):
-        """With listed, only so many of the first chunks are in the index."""
-        movi, index = b"movi", b""
+    def write(self, path, listed=None, change=None):
+        """With listed, only so many of the first chunks are in the index. change(entries, keys) can change the entries,
+        which are lists of the kind, the flags, the place and the length. keys has the numbers of the film's key frames."""
+        movi, entries = b"movi", []
         for (kind, data), key in zip(self.chunks, self.keys, strict=True):
-            index += kind + struct.pack("<III", key, len(movi), len(data))
+            entries.append([kind, key, len(movi), len(data)])
             movi += kind + struct.pack("<I", len(data)) + data + b"\0" * (len(data) & 1)
-        index = index[: None if listed is None else 16 * listed]
+        if change:
+            change(entries, [i for i, (kind, key, *_) in enumerate(entries) if kind == b"00dc" and key == 0x10])
+        index = b"".join(struct.pack("<4sIII", *e) for e in entries[:listed])
         body = (
             b"AVI "
             + b"".join(self.lists)

@@ -1,10 +1,11 @@
-// Fuzzes module/keys.c. An input has Options and a list of Items: the packets of the film, and
-// other entries of its index. FFmpeg is a stand-in that gives them back. Its index moves in the
-// memory with every call, so that a pointer into it that is used too long is a fault.
+// Fuzzes module/keys.c. An input has Options and a list of Items, which are the packets of the
+// film with what the index of the file says about them. FFmpeg is a stand-in that gives them back,
+// and that treats its index as the real one does. The index moves in the memory with every call, so
+// that a pointer into it that is used too long is a fault.
 //
-// If the index is right, the module must give exactly the key frames of the packets. That of an
-// MP4 file without fragments is all that there is, so there it must give those whose pictures lie
-// in the file.
+// The right list is made by reading the same file from start to end. A list that does not use the
+// index has to be equal. One that uses it has to be equal if the index is right. If it is wrong,
+// its last entry at least has to be right, with all that comes behind it.
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,14 +21,13 @@ typedef struct __attribute__((packed)) Options {
     uint8_t films;    // a bit for each of the first 8 streams, the others have sound
     uint8_t wanted;   // the stream that the caller chose, UINT8_MAX is none
     uint8_t best;     // the stream that FFmpeg finds best, and from the number of streams on none
-    uint8_t probed;   // how many packets FFmpeg has read to find the facts
-    uint8_t listed;   // how many key frames the index has
-    uint8_t in_front; // how many of these it has after opening
+    uint8_t probed;   // how many packets FFmpeg reads to find the facts, and gives again
+    uint8_t listed;   // how many key frames the index of the file has
     uint8_t back;     // how many packets a seek ends too early
     uint8_t records;  // the record after this one ends the run, 0 is none
     uint8_t fails_at; // the packet that cannot be read, 0 is none
     uint8_t error;    // what is said then
-    uint16_t flags;
+    uint32_t flags;
     uint32_t start; // of the file, in microseconds
     uint32_t size;  // of the file
 } Options;
@@ -36,7 +36,7 @@ enum {
     START_UNKNOWN = 1,
     SPLIT = 2,         // an MP4 file has fragments
     ANY_TIMES = 4,     // times and positions can be anything
-    WRONG_LAST = 8,    // the last entry of the index has a time that no packet has
+    BEHIND = 8,        // a Matroska file has its index behind the clusters
     SEEK_FAILS = 16,   // because of the storage
     SEEK_REFUSED = 32, // because of the index
     NO_MEMORY = 64,
@@ -45,6 +45,8 @@ enum {
     NO_OPEN = 512,
     ODD_CLOCK = 1024, // a time base that makes large numbers
     CUT_OFF = 2048,   // the size is where the file ends, and not all items are in it
+    ELSEWHERE = 4096, // the samples of an MP4 file are in another one
+    UNMARKED = 8192,  // its header does not say which are key frames
 };
 
 typedef struct __attribute__((packed)) Item {
@@ -52,29 +54,62 @@ typedef struct __attribute__((packed)) Item {
     int64_t time;
     int64_t position;
     uint32_t length; // of the picture
+    uint8_t fault;   // what is wrong with its entry in the index
+    int8_t by;
 } Item;
 
-enum { KEY = 1, OTHER_STREAM = 2, NO_PTS = 4, NO_DTS = 8, ONLY_INDEX = 16, HIGH_TIME = 32 };
+enum {
+    KEY = 1,
+    OTHER_STREAM = 2,
+    NO_PTS = 4,
+    NO_DTS = 8,
+    ONLY_INDEX = 16,
+    SET_TIME = 32,     // the clock is set, and does not go on
+    SAME_CLUSTER = 64, // of Matroska
+};
+
+enum {
+    FAULT_NONE,
+    FAULT_ITEM,    // the entry has the place of another item
+    FAULT_BYTES,   // it has a place that is some bytes off
+    FAULT_TIME,    // it has another time
+    FAULT_MISSING, // it is not there
+    FAULTS,
+};
 
 enum { STREAMS_MAX = MAX_STREAMS + 4, ITEMS_MAX = 512 };
 
 static Options options;
 static Item items[ITEMS_MAX];
+static int64_t places[ITEMS_MAX]; // where FFmpeg reads to find an item again
 static int item_count;
 
 static struct {
     AVFormatContext context;
     AVInputFormat format;
     AVIOContext io;
-    AVStream streams[STREAMS_MAX], *list[STREAMS_MAX];
-    AVCodecParameters parameters[STREAMS_MAX];
-    AVIndexEntry *index; // of the film
-    int index_count;
-    int next; // packet
+    AVStream *list[STREAMS_MAX];
+    int next, read;     // the packet to give and the one to read, which FFmpeg can have done before
+    int64_t skip_until; // after a seek in Matroska, no packet before this time is given
+    int64_t shift;      // after a seek in AVI, how far its count of the pictures is off
+    bool skips;
+    struct {
+        int64_t time;
+        bool key, given;
+    } packets[ITEMS_MAX]; // that were read
     int opened, seeks;
     bool closed;
     AVPacket packet;
 } fake;
+static FFStream streams[STREAMS_MAX];
+static AVCodecParameters parameters[STREAMS_MAX];
+
+typedef struct List {
+    KeyFrame list[2 * ITEMS_MAX];
+    int length;
+} List;
+
+static List expected, described; // the right list, and what the index of the file has
 
 static struct {
     int count;
@@ -135,9 +170,23 @@ bool stream_is_moving(const AVStream *st) {
     return st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO;
 }
 
-bool fragments_present(const AVFormatContext *ic) {
+static bool is_format(Format format) {
+    static const Format formats[] = {FORMAT_MATROSKA, FORMAT_MP4, FORMAT_AVI, FORMAT_OTHER};
+    return formats[options.format % 4] == format;
+}
+
+bool fragments_possible(const AVFormatContext *ic) {
     (void)ic;
+    check(is_format(FORMAT_MP4), "this is no MP4 file");
     return options.flags & SPLIT;
+}
+
+SampleTable fragments_sample_table(const AVFormatContext *ic, const AVStream *st) {
+    (void)ic, (void)st;
+    check(is_format(FORMAT_MP4), "this is no MP4 file");
+    if (options.flags & ELSEWHERE)
+        return SAMPLES_ELSEWHERE;
+    return options.flags & UNMARKED ? SAMPLES_UNMARKED : SAMPLES_MARKED;
 }
 
 int64_t input_size(void) {
@@ -152,34 +201,47 @@ bool input_is(const AVFormatContext *ic, const char *name) {
     return !strncmp(ic->iformat->name, name, strlen(name));
 }
 
+// --- the index ---
+
 // Moves the index, and gives place for one more entry.
-static void move_index(void) {
-    size_t size = fake.index_count * sizeof *fake.index;
+static void move_index(FFStream *sti) {
+    size_t size = sti->nb_index_entries * sizeof *sti->index_entries;
     AVIndexEntry *moved = malloc(size + sizeof *moved);
     if (size)
-        memcpy(moved, fake.index, size);
-    free(fake.index);
-    fake.index = moved;
+        memcpy(moved, sti->index_entries, size);
+    free(sti->index_entries);
+    sti->index_entries = moved;
 }
 
-static void add_to_index(int64_t time, int64_t position, uint32_t length, bool key) {
-    move_index();
-    int at = fake.index_count;
-    // That of an MP4 file keeps the order of its samples.
-    while (options.format % 4 != 1 && at && fake.index[at - 1].timestamp >= time)
-        at--;
-    bool same = at < fake.index_count && fake.index[at].timestamp == time;
-    if (!same || options.format % 4 == 1) {
-        memmove(fake.index + at + 1, fake.index + at, (fake.index_count - at) * sizeof *fake.index);
-        fake.index_count++;
+static AVIndexEntry *find_entry(const FFStream *sti, int64_t time) {
+    for (int i = 0; i < sti->nb_index_entries; i++)
+        if (sti->index_entries[i].timestamp == time)
+            return &sti->index_entries[i];
+    return NULL;
+}
+
+// Like ff_add_index_entry(), it sorts by time and replaces an entry that has the same one. The
+// index of an MP4 file is made in another way, and keeps the order of its samples.
+static void add_to_index(FFStream *sti, int64_t time, int64_t position, uint32_t length, bool key) {
+    if (time == AV_NOPTS_VALUE)
+        return;
+    move_index(sti);
+    AVIndexEntry *entry = is_format(FORMAT_MP4) ? NULL : find_entry(sti, time);
+    if (!entry) {
+        int at = sti->nb_index_entries++;
+        while (!is_format(FORMAT_MP4) && at && sti->index_entries[at - 1].timestamp > time) {
+            sti->index_entries[at] = sti->index_entries[at - 1];
+            at--;
+        }
+        entry = &sti->index_entries[at];
     }
-    memset(&fake.index[at], 0, sizeof *fake.index);
-    fake.index[at].pos = position;
-    fake.index[at].timestamp = time;
+    memset(entry, 0, sizeof *entry);
+    entry->pos = position;
+    entry->timestamp = time;
     // FFmpeg takes sizes of up to 30 bits, and half of them become negative.
     uint32_t bits = length & 0x3FFFFFFF;
-    fake.index[at].size = (int)bits - (bits >> 29 ? 1 << 30 : 0);
-    fake.index[at].flags = key ? AVINDEX_KEYFRAME : 0;
+    entry->size = (int)bits - (bits >> 29 ? 1 << 30 : 0);
+    entry->flags = key ? AVINDEX_KEYFRAME : 0;
 }
 
 static int film_of_fake(void) {
@@ -193,30 +255,51 @@ static int film_of_fake(void) {
     return -1;
 }
 
+static FFStream *film_stream(void) {
+    int film = film_of_fake();
+    return film < 0 ? NULL : &streams[film];
+}
+
+static int64_t head_of_format(void) {
+    // Something of the cluster comes before its first block.
+    return is_format(FORMAT_AVI) ? CHUNK_HEAD : is_format(FORMAT_MATROSKA);
+}
+
 // Whether all of a picture is in the file. FFmpeg gives a part of one too, but here it is as if the
 // file ended before it.
 static bool is_there(const Item *item) {
-    int64_t head = options.format % 4 == 2 ? 8 : 0;
-    return options.flags & ANY_TIMES || item->position + head + item->length <= options.size;
+    return options.flags & ANY_TIMES ||
+           item->position + head_of_format() + item->length <= options.size;
 }
 
-// Puts some of the key frames into the index, from the first one on.
-static void list_keys(int from, int until) {
-    int seen = 0, last = -1;
-    for (int i = 0; i < item_count; i++) {
-        bool listed = items[i].flags & ONLY_INDEX ||
-                      (items[i].flags & KEY && !(items[i].flags & OTHER_STREAM));
-        if (!listed)
+// Adds what the index of the file has. That of Matroska only has key frames. That of AVI has no
+// times, so they are counted, and one that is missing makes all later ones wrong.
+static void read_index_of_file(FFStream *sti) {
+    bool samples = is_format(FORMAT_MP4) && !(options.flags & SPLIT);
+    int64_t counted = 0;
+    for (int i = 0, keys = 0; sti && i < item_count; i++) {
+        const Item *item = &items[i];
+        if (item->flags & OTHER_STREAM)
             continue;
-        if (seen >= from && seen < until) {
-            add_to_index(items[i].time, items[i].position, items[i].length, true);
-            last = i;
-        }
-        seen++;
+        bool key = item->flags & KEY;
+        if (key && ++keys > options.listed && !samples)
+            break;
+        if (!keys && !samples)
+            continue;
+        uint8_t fault = is_format(FORMAT_MP4) ? FAULT_NONE : item->fault % FAULTS;
+        if (fault == FAULT_MISSING || (!key && is_format(FORMAT_MATROSKA)))
+            continue;
+        int64_t time = item->time, place = places[i];
+        if (is_format(FORMAT_AVI) && !(options.flags & ANY_TIMES))
+            time = counted++;
+        else if (fault == FAULT_TIME)
+            time = av_sat_add64(time, item->by);
+        if (fault == FAULT_ITEM)
+            place = places[av_clip(i + item->by, 0, item_count - 1)];
+        else if (fault == FAULT_BYTES)
+            place = av_sat_add64(place, item->by);
+        add_to_index(sti, time, place, item->length, key || options.flags & UNMARKED);
     }
-    if (last >= 0 && options.flags & WRONG_LAST)
-        add_to_index(av_sat_add64(items[last].time, 1), items[last].position, items[last].length,
-                     true);
 }
 
 int input_open(AVFormatContext **result, uint64_t extension, bool whole_index) {
@@ -228,8 +311,9 @@ int input_open(AVFormatContext **result, uint64_t extension, bool whole_index) {
           "it was not closed, or has sent something");
     check(whole_index == !fake.opened, "it wants the wrong index");
     fake.opened++;
-    fake.closed = false;
-    fake.index_count = fake.next = 0;
+    fake.closed = fake.skips = false;
+    fake.next = fake.read = fake.seeks = 0;
+    fake.shift = 0;
     if (options.flags & NO_OPEN)
         return AVERROR_INVALIDDATA;
     AVFormatContext *ic = &fake.context;
@@ -248,16 +332,22 @@ int input_open(AVFormatContext **result, uint64_t extension, bool whole_index) {
     if (options.flags & TYPES_CHANGE && fake.opened == 2)
         films = (uint8_t)(films << 1);
     for (unsigned i = 0; i < ic->nb_streams; i++) {
-        AVStream *st = fake.list[i] = &fake.streams[i];
+        AVStream *st = fake.list[i] = &streams[i].pub;
+        streams[i].nb_index_entries = 0;
         st->index = (int)i;
         st->discard = AVDISCARD_DEFAULT;
         st->time_base =
             options.flags & ODD_CLOCK ? (AVRational){INT32_MAX, 1} : (AVRational){1, 1000};
-        st->codecpar = &fake.parameters[i];
+        st->codecpar = &parameters[i];
         st->codecpar->codec_type =
             i < 8 && films >> i & 1 ? AVMEDIA_TYPE_VIDEO : AVMEDIA_TYPE_AUDIO;
     }
-    list_keys(0, FFMIN(options.in_front, options.listed));
+    // Other films have an index too.
+    for (unsigned i = 0; i < ic->nb_streams && i < 8; i++)
+        if (stream_is_moving(fake.list[i]) && &streams[i] != film_stream())
+            add_to_index(&streams[i], 77, 0, 1, true);
+    if (!is_format(FORMAT_OTHER) && !(is_format(FORMAT_MATROSKA) && options.flags & BEHIND))
+        read_index_of_file(film_stream());
     return 0;
 }
 
@@ -273,20 +363,54 @@ void av_log(void *context, int level, const char *format, ...) {
     (void)context, (void)level, (void)format;
 }
 
-static bool is_film(const AVStream *st) {
-    return st->index == film_of_fake();
+// Reads the next packet as the format does it, with what that changes in the index.
+static void read_item(void) {
+    const Item *item = &items[fake.read];
+    int64_t place = places[fake.read];
+    FFStream *sti = film_stream();
+    typeof(fake.packets[0]) *packet = &fake.packets[fake.read++];
+    packet->given = !(item->flags & ONLY_INDEX);
+    packet->key = item->flags & KEY;
+    packet->time = item->time;
+    if (!packet->given || item->flags & OTHER_STREAM)
+        return;
+    if (is_format(FORMAT_MATROSKA)) {
+        // The real place replaces that of the index.
+        if (packet->key)
+            add_to_index(sti, item->time, place, 0, true);
+        if (fake.skips) {
+            packet->given = packet->key && item->time >= fake.skip_until;
+            fake.skips = !packet->given;
+        }
+    } else if (is_format(FORMAT_AVI)) {
+        // It only adds what is behind the index, and takes it for a key frame until it has looked
+        // into it. What the index says about a picture is not checked.
+        packet->time = av_sat_add64(item->time, fake.shift);
+        int count = sti->nb_index_entries;
+        if (!count || sti->index_entries[count - 1].pos < place)
+            add_to_index(sti, packet->time, place, item->length, true);
+        AVIndexEntry *entry = find_entry(sti, packet->time);
+        if (entry && entry == &sti->index_entries[sti->nb_index_entries - 1] && !packet->key)
+            entry->flags = 0;
+        packet->key = entry && entry->flags & AVINDEX_KEYFRAME;
+    } else if (is_format(FORMAT_MP4)) {
+        // A fragment that was not known yet.
+        int count = sti->nb_index_entries;
+        if (!count || sti->index_entries[count - 1].pos < place)
+            add_to_index(sti, item->time, place, item->length, packet->key);
+    }
+}
+
+static bool can_read(int i) {
+    return i < item_count && is_there(&items[i]) && !(options.flags & ELSEWHERE);
 }
 
 int avformat_find_stream_info(AVFormatContext *ic, AVDictionary **options_) {
     (void)options_;
-    bool own_index = options.format % 4 != 3;
-    check(own_index == (ic->max_index_size == INT_MAX), "the index has the wrong size");
-    // What FFmpeg has read is given again. Only the index shows that it was there.
-    int count = FFMIN(options.probed, item_count);
-    for (int i = 0; i < count; i++)
-        if (options.format % 4 != 1 && !(items[i].flags & (ONLY_INDEX | OTHER_STREAM)))
-            if (items[i].flags & KEY && is_there(&items[i]))
-                add_to_index(items[i].time, items[i].position, items[i].length, true);
+    check(!is_format(FORMAT_OTHER) == (ic->max_index_size == INT_MAX),
+          "the index has the wrong size");
+    while (film_stream() && fake.read < options.probed && can_read(fake.read))
+        read_item();
     return options.flags & NO_FACTS ? AVERROR(ENOMEM) : 0;
 }
 
@@ -297,45 +421,80 @@ int av_find_best_stream(AVFormatContext *ic, enum AVMediaType type, int wanted, 
 }
 
 int avformat_index_get_entries_count(const AVStream *st) {
-    return is_film(st) ? fake.index_count : 0;
+    return cffstream(st)->nb_index_entries;
 }
 
 const AVIndexEntry *avformat_index_get_entry(AVStream *st, int at) {
-    move_index();
-    return is_film(st) && at >= 0 && at < fake.index_count ? &fake.index[at] : NULL;
+    FFStream *sti = ffstream(st);
+    move_index(sti);
+    return at >= 0 && at < sti->nb_index_entries ? &sti->index_entries[at] : NULL;
 }
 
 int av_add_index_entry(AVStream *st, int64_t position, int64_t time, int size, int distance,
                        int flags) {
     (void)distance;
-    check(is_film(st), "this is another stream");
-    add_to_index(time, position, (uint32_t)size, flags & AVINDEX_KEYFRAME);
+    check(ffstream(st) == film_stream(), "this is another stream");
+    add_to_index(ffstream(st), time, position, (uint32_t)size, flags & AVINDEX_KEYFRAME);
     return 0;
 }
 
 int av_index_search_timestamp(AVStream *st, int64_t time, int flags) {
-    check(is_film(st) && flags & AVSEEK_FLAG_BACKWARD, "this is another search");
+    const FFStream *sti = ffstream(st);
+    check(sti == film_stream() && flags & AVSEEK_FLAG_BACKWARD, "this is another search");
     int found = -1;
-    for (int i = 0; i < fake.index_count; i++)
-        if (fake.index[i].timestamp <= time)
+    for (int i = 0; i < sti->nb_index_entries; i++)
+        if (sti->index_entries[i].timestamp <= time &&
+            (flags & AVSEEK_FLAG_ANY || sti->index_entries[i].flags & AVINDEX_KEYFRAME))
             found = i;
     return found;
 }
 
+static int first_item_from(int64_t place) {
+    int i = 0;
+    while (i < item_count && (places[i] < place || items[i].flags & OTHER_STREAM))
+        i++;
+    return i;
+}
+
+// Goes to where the entry points, whatever is there.
 int av_seek_frame(AVFormatContext *ic, int stream, int64_t time, int flags) {
+    FFStream *sti = film_stream();
     check(stream == film_of_fake() && flags == AVSEEK_FLAG_BACKWARD, "this is another seek");
-    if (!fake.seeks++ && options.format % 4 == 0)
-        list_keys(FFMIN(options.in_front, options.listed), options.listed);
+    check(!is_format(FORMAT_OTHER), "this format has no index");
+    if (is_format(FORMAT_MATROSKA)) {
+        if (!fake.seeks++ && options.flags & BEHIND)
+            read_index_of_file(sti);
+        check(sti->nb_index_entries, "there is nothing to seek to");
+        time = FFMAX(time, sti->index_entries[0].timestamp);
+    }
     if (options.flags & SEEK_FAILS)
         ic->pb->error = AVERROR_EXIT;
     if (options.flags & (SEEK_FAILS | SEEK_REFUSED))
         return -1;
-    fake.next = 0;
-    for (int i = 0; i < item_count; i++)
-        if (!(items[i].flags & (ONLY_INDEX | OTHER_STREAM)) && items[i].flags & KEY &&
-            items[i].time <= time)
-            fake.next = i;
-    fake.next = FFMAX(fake.next - options.back, 0);
+    int found = av_index_search_timestamp(fake.list[stream], time, flags);
+    if (found < 0)
+        return AVERROR_INVALIDDATA;
+    const AVIndexEntry *entry = &sti->index_entries[found];
+    int64_t place = entry->pos;
+    check(!is_format(FORMAT_MATROSKA) || found < sti->nb_index_entries - 1 ||
+              place >= options.size || options.flags & ANY_TIMES,
+          "FFmpeg reads the whole file for this seek");
+    fake.next = FFMAX(first_item_from(place) - options.back, 0);
+    fake.skips = is_format(FORMAT_MATROSKA);
+    fake.skip_until = entry->timestamp;
+    if (is_format(FORMAT_AVI)) {
+        // The time of the first picture there is that of the first entry from there on.
+        while (fake.next < item_count && items[fake.next].flags & OTHER_STREAM)
+            fake.next++;
+        if (fake.next < item_count)
+            place = FFMIN(place, places[fake.next]);
+        while (found > 0 && sti->index_entries[found - 1].pos >= place)
+            found--;
+        int first = first_item_from(place);
+        if (first < item_count)
+            fake.shift = av_sat_sub64(sti->index_entries[found].timestamp, items[first].time);
+    }
+    fake.read = fake.next;
     return 0;
 }
 
@@ -350,32 +509,35 @@ void av_packet_unref(AVPacket *packet) {
 int av_read_frame(AVFormatContext *ic, AVPacket *packet) {
     static const int errors[] = {AVERROR_EXIT, AVERROR(ENOMEM), AVERROR_INVALIDDATA, AVERROR_EOF};
     check(!fake.closed, "the file is closed");
-    while (fake.next < item_count && items[fake.next].flags & ONLY_INDEX)
-        fake.next++;
-    if (options.fails_at && fake.next + 1 >= options.fails_at) {
-        int err = errors[options.error % 4];
-        if (options.error & 4)
-            ic->pb->error = AVERROR_EXIT;
-        return err;
-    }
-    if (fake.next >= item_count || !is_there(&items[fake.next]))
-        return AVERROR_EOF;
-    const Item *item = &items[fake.next++];
+    int at = 0;
+    do {
+        if (options.fails_at && fake.next + 1 >= options.fails_at) {
+            int err = errors[options.error % 4];
+            if (options.error & 4)
+                ic->pb->error = AVERROR_EXIT;
+            return err;
+        }
+        if (!can_read(fake.next))
+            return AVERROR_EOF;
+        at = fake.next++;
+        if (at == fake.read)
+            read_item();
+    } while (!fake.packets[at].given);
+    const Item *item = &items[at];
     int film = film_of_fake();
     packet->stream_index = item->flags & OTHER_STREAM ? film + 1 : film;
-    packet->flags = item->flags & KEY ? AV_PKT_FLAG_KEY : 0;
+    packet->flags = fake.packets[at].key ? AV_PKT_FLAG_KEY : 0;
     // MP4 and AVI are found by the time of decoding, and the others by that of showing.
-    bool decoded = options.format % 4 == 1 || options.format % 4 == 2;
-    packet->pts = decoded ? 7 : item->time;
-    packet->dts = decoded ? item->time : 7;
+    bool decoded = is_format(FORMAT_MP4) || is_format(FORMAT_AVI);
+    packet->pts = decoded ? 7 : fake.packets[at].time;
+    packet->dts = decoded ? fake.packets[at].time : 7;
     if (options.flags & ANY_TIMES && item->flags & NO_PTS)
         packet->pts = AV_NOPTS_VALUE;
     if (options.flags & ANY_TIMES && item->flags & NO_DTS)
         packet->dts = AV_NOPTS_VALUE;
-    packet->pos = options.format % 4 == 2 ? av_sat_add64(item->position, 8) : item->position;
-    if (item->flags & KEY && !(item->flags & OTHER_STREAM) && options.format % 4 != 1)
-        add_to_index(item->time, item->position, item->length, true);
-    move_index();
+    packet->pos = av_sat_add64(item->position, head_of_format());
+    if (film_stream())
+        move_index(film_stream());
     return 0;
 }
 
@@ -391,84 +553,181 @@ void av_freep(void *pointer) {
 
 // --- the job ---
 
-// Reads the items. Unless anything is allowed, times and positions grow and fit into the file.
+// Reads the items. Unless anything is allowed, positions grow and fit into the file, and the times
+// are those that the format can have: AVI counts, and MP4 does not go back.
 static void read_items(const uint8_t *data, size_t size) {
     item_count = (int)FFMIN(size / sizeof *items, ITEMS_MAX);
     memcpy(items, data, item_count * sizeof *items);
-    if (options.flags & ANY_TIMES)
-        return;
-    int64_t time = -5, position = 0;
+    int64_t time = -5, position = 0, counted = 0;
     for (int i = 0; i < item_count; i++) {
-        items[i].flags &= KEY | OTHER_STREAM;
-        items[i].time = time += 2 + (items[i].time & 0xfff);
-        items[i].position = position += 1 + (items[i].position & 0xfff);
-        items[i].length &= 0xfff;
-        position += 8 + items[i].length;
+        Item *item = &items[i];
+        places[i] = item->position;
+        if (options.flags & ANY_TIMES)
+            continue;
+        item->flags &= KEY | OTHER_STREAM | SET_TIME | SAME_CLUSTER;
+        if (item->flags & SET_TIME && !is_format(FORMAT_MP4))
+            time = item->time & 0xfff;
+        else
+            time += item->time & 0xfff;
+        item->time = time;
+        if (is_format(FORMAT_AVI))
+            item->time = item->flags & OTHER_STREAM ? 0 : counted++;
+        item->position = position += 1 + (item->position & 0xfff);
+        item->length = item->length & 0xfff;
+        if (is_format(FORMAT_AVI)) // has no entry for an empty one, and gives none
+            item->length |= 1;
+        bool same = is_format(FORMAT_MATROSKA) && item->flags & SAME_CLUSTER && i;
+        places[i] = same ? places[i - 1] : position;
+        position += CHUNK_HEAD + item->length;
     }
-    options.size = options.flags & CUT_OFF ? options.size % (uint32_t)(position + 1) : 1 << 30;
+    if (!(options.flags & ANY_TIMES))
+        options.size = options.flags & CUT_OFF ? options.size % (uint32_t)(position + 1) : 1 << 30;
 }
 
-// Whether the wrong entry of the index is not its last one, because FFmpeg has read later key
-// frames of a Matroska file before. Then nobody looks it up, so it is listed.
-static bool wrong_is_hidden(void) {
-    int listed = 0, count = FFMIN(options.probed, item_count);
-    for (int i = 0; i < count; i++)
-        if (items[i].flags == KEY && ++listed > options.listed)
-            return options.flags & WRONG_LAST && options.listed && options.format % 4 == 0;
-    return false;
+static void start_again(void) {
+    for (int i = 0; i < 8; i++) { // no other one is a film
+        free(streams[i].index_entries);
+        streams[i].index_entries = NULL;
+        streams[i].nb_index_entries = 0;
+    }
+    memset(&fake, 0, sizeof fake);
 }
 
 // An empty picture can begin where the file ends, which is no position in it.
 static int64_t position_in_list(int64_t position) {
-    return position < options.size ? position : -1;
+    return position >= 0 && position < options.size ? position : -1;
 }
 
-// Compares the list with the packets, for a healthy run.
-static void check_list(void) {
-    int count = 0;
-    for (int i = 0; i < item_count; i++) {
-        if (items[i].flags != KEY || !is_there(&items[i]))
+// Finds what the module should, by reading the file from start to end, and what its index has up to
+// the last picture that is in the file.
+static void find_expected(void) {
+    expected.length = described.length = 0;
+    AVFormatContext *ic = NULL;
+    AVPacket packet = {0};
+    if (input_open(&ic, 0, true) < 0 || !film_stream())
+        return;
+    ic->max_index_size = is_format(FORMAT_OTHER) ? 0 : INT_MAX;
+    FFStream *sti = film_stream();
+    if (is_format(FORMAT_MATROSKA) && options.flags & BEHIND)
+        read_index_of_file(sti);
+    int inside = 0;
+    for (int i = 0; i < sti->nb_index_entries; i++) {
+        const AVIndexEntry *entry = &sti->index_entries[i];
+        if (!(entry->flags & AVINDEX_KEYFRAME))
             continue;
-        check(count < sent.length && sent.list[count].time == items[i].time,
-              "a key frame is missing, or has another time");
-        check(sent.list[count++].position == position_in_list(items[i].position),
-              "a key frame has another position");
+        int64_t length = is_format(FORMAT_MATROSKA) ? 1 : entry->size;
+        length += is_format(FORMAT_AVI) ? CHUNK_HEAD : 0;
+        described.list[described.length++] =
+            (KeyFrame){.time = entry->timestamp, .position = position_in_list(entry->pos)};
+        if (entry->pos >= 0 && entry->pos + length <= options.size)
+            inside = described.length;
     }
-    check(count == sent.length, "there are too many key frames");
+    described.length = inside;
+    if (is_format(FORMAT_MATROSKA) && options.flags & BEHIND)
+        sti->nb_index_entries = 0;
+    avformat_find_stream_info(ic, NULL);
+    while (av_read_frame(ic, &packet) >= 0)
+        if (packet.stream_index == film_of_fake() && packet.flags & AV_PKT_FLAG_KEY)
+            expected.list[expected.length++] =
+                (KeyFrame){.time = fake.packets[fake.next - 1].time,
+                           .position = position_in_list(places[fake.next - 1])};
 }
 
-// Compares the list with the sample table of an MP4 file, which is not changed by reading.
-static void check_samples(int err) {
+// Whether a later key frame that FFmpeg has read before it gave the first packet has the same time.
+// Then the place of the earlier one is lost.
+static bool is_replaced(int64_t time) {
     int count = 0;
-    bool cut = false;
-    for (int i = 0; i < fake.index_count; i++) {
-        const AVIndexEntry *entry = &fake.index[i];
-        if (entry->pos + entry->size > options.size) {
-            cut = true;
-            continue;
-        }
-        check(count < sent.length && sent.list[count].time == entry->timestamp &&
-                  sent.list[count].position == position_in_list(entry->pos),
-              "a sample is missing, or is another one");
-        count++;
-    }
-    check(count == sent.length, "a sample that is not in the file is listed");
-    check(sent.indexed && err == (cut ? AVERROR_INVALIDDATA : 0),
-          "it does not say what is missing");
+    for (int i = 0; i < item_count && i < options.probed; i++)
+        count += items[i].flags & KEY && !(items[i].flags & OTHER_STREAM) && items[i].time == time;
+    return is_format(FORMAT_MATROSKA) && count > 1;
 }
 
-// Whether the last key frame that is listed and in the file is one of the index, so that nothing
-// has to be read twice.
-static bool index_is_used(void) {
-    int listed = options.format % 4 == 0 ? options.listed : FFMIN(options.in_front, options.listed);
-    for (int i = 0; i < item_count && listed; i++) {
-        if (items[i].flags != KEY)
-            continue;
-        if (is_there(&items[i]))
+// Whether the list, from one key frame on, is the end of the right one.
+static bool ends_right(int from, int from_expected) {
+    if (sent.length - from != expected.length - from_expected)
+        return false;
+    for (int i = from; i < sent.length; i++) {
+        KeyFrame got = sent.list[i], want = expected.list[i - from + from_expected];
+        if (got.time != want.time)
+            return false;
+        if (got.position != want.position && !(got.position == -1 && is_replaced(got.time)))
+            return false;
+    }
+    return true;
+}
+
+static bool same_key_frame(KeyFrame a, KeyFrame b) {
+    return a.time == b.time && a.position == b.position;
+}
+
+static bool index_is_right(void) {
+    if (!described.length || described.length > expected.length)
+        return false;
+    for (int i = 0; i < described.length; i++)
+        if (!same_key_frame(described.list[i], expected.list[i]))
+            return false;
+    return true;
+}
+
+static bool samples_are_missing(void) {
+    if (!is_format(FORMAT_MP4) || options.flags & (SPLIT | ELSEWHERE))
+        return false;
+    for (int i = 0; i < item_count; i++)
+        if (!(items[i].flags & OTHER_STREAM) && !is_there(&items[i]))
             return true;
-        listed--;
-    }
     return false;
+}
+
+// Whether FFmpeg has read a key frame of a Matroska file before it gave the first packet that is
+// not where the index says. If it has read more than one with the same time, it only knows the
+// last.
+static bool is_contradicted(KeyFrame entry) {
+    int64_t place = entry.position;
+    for (int i = 0; i < options.probed && can_read(i); i++)
+        if (items[i].flags & KEY && !(items[i].flags & OTHER_STREAM) && items[i].time == entry.time)
+            place = places[i];
+    return is_format(FORMAT_MATROSKA) && place != entry.position;
+}
+
+static void check_index(void) {
+    int count = described.length;
+    check(sent.length >= count, "it lists less than the index has");
+    if (!count) {
+        check(!sent.length && samples_are_missing(), "there is nothing in the index");
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        check(same_key_frame(sent.list[i], described.list[i]), "this is not what the index has");
+        check(!is_contradicted(sent.list[i]), "the file has shown that the index is wrong");
+    }
+    if (index_is_right()) {
+        check(ends_right(0, 0), "the index is right, and the list is not");
+        return;
+    }
+    bool found = false;
+    if (is_format(FORMAT_AVI)) // the times are counted from the index, so only the place is known
+        for (int i = 0; i < item_count; i++)
+            found |= !(items[i].flags & OTHER_STREAM) && places[i] == sent.list[count - 1].position;
+    for (int i = 0; i < expected.length; i++)
+        found |= same_key_frame(sent.list[count - 1], expected.list[i]) && ends_right(count, i + 1);
+    check(found, "the last entry of the index is wrong, or what comes behind it");
+}
+
+// Whether there is no reason to doubt the index, so that the file does not have to be read twice.
+static bool index_is_certain(void) {
+    if (options.flags & (SEEK_REFUSED | UNMARKED | ELSEWHERE) || !index_is_right())
+        return false;
+    int64_t last = INT64_MIN;
+    for (int i = 0; i < item_count; i++) {
+        if (items[i].fault % FAULTS)
+            return false;
+        if (!(items[i].flags & KEY) || items[i].flags & OTHER_STREAM)
+            continue;
+        if (items[i].time <= last)
+            return false; // the clock went back, also if that is behind the end of the file
+        last = items[i].time;
+    }
+    return true;
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
@@ -476,12 +735,17 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         return -1;
     memcpy(&options, data, sizeof options);
     read_items(data + sizeof options, size - sizeof options);
-    free(fake.index);
-    memset(&fake, 0, sizeof fake);
     memset(&sent, 0, offsetof(typeof(sent), list));
     sent.film = -1;
     sent.length = 0;
     entry_count = 0;
+    const uint32_t faults =
+        ANY_TIMES | SEEK_FAILS | NO_MEMORY | TYPES_CHANGE | NO_FACTS | NO_OPEN | ODD_CLOCK;
+    bool healthy = !(options.flags & faults) && !options.fails_at && !options.records;
+    start_again();
+    if (healthy)
+        find_expected();
+    start_again();
 
     int64_t wanted = options.wanted == UINT8_MAX ? NOT_SET : options.wanted;
     int err = keys_run(0, wanted);
@@ -489,21 +753,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     check(!err || err < 0, "this is no error");
     check(err < 0 || sent.film >= 0, "nobody knows which film this is");
     check(!sent.over || err < 0, "the end of the run is no error");
-    const uint16_t faults =
-        ANY_TIMES | SEEK_FAILS | NO_MEMORY | TYPES_CHANGE | NO_FACTS | NO_OPEN | ODD_CLOCK;
-    if (options.flags & faults || options.fails_at || options.records || film_of_fake() < 0)
+    if (!healthy || film_of_fake() < 0)
         return 0;
-    bool samples = options.format % 4 == 1 && !(options.flags & SPLIT);
-    if (samples && options.in_front && options.listed && item_count && fake.index_count) {
-        check_samples(err);
-        return 0;
-    }
-    check(!err, "a healthy file has an error");
-    if (!wrong_is_hidden())
-        check_list();
-    // The place in the index of a Matroska file does not say if the picture is there.
-    bool certain = options.format % 4 == 1 || options.format % 4 == 2;
-    if (certain && !(options.flags & (WRONG_LAST | SEEK_REFUSED)))
-        check(sent.indexed == index_is_used(), "it uses the index, or not, without a reason");
+    check(err == (samples_are_missing() ? AVERROR_INVALIDDATA : 0),
+          "it does not say what is missing, or a healthy file has an error");
+    if (sent.indexed)
+        check_index();
+    else
+        check(ends_right(0, 0), "this is not what the file has");
+    check(sent.indexed || !index_is_certain(), "it does not use the index, without a reason");
     return 0;
 }
