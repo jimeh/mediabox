@@ -275,8 +275,9 @@ files and publishes it:
 3. Merge that pull request, which has the next version and its changelog.
 4. Wait until the workflow "release-please" is done. It makes the tag and the draft, and
    then calls "Release the program". That builds the program from the commit of the tag,
-   tests it on all six platforms, attests the files, attaches them to the draft, and
-   publishes it. If something fails, see [below](#when-a-release-fails).
+   [signs those for macOS](#sign-the-macos-programs), tests them on all six platforms,
+   attests the files, attaches them to the draft, and publishes it. The answer of Apple
+   can take some minutes. If something fails, see [below](#when-a-release-fails).
 
 **The GitHub release is never published without all of its files.** The tag is there
 earlier, and with it the version of the Go package. That does no harm, because the package
@@ -309,6 +310,11 @@ an older one is published after it.
 | `mediabox_<version>_<os>_<arch>.tar.gz`, or `.zip` for Windows | The program, `LICENSE`, `NOTICE`, the folder `LICENSES`, and `SOURCE.txt`, which says where the source of FFmpeg and zlib is |
 | `SHA256SUMS` | The checksums of the archives |
 
+The programs for macOS are signed with a Developer ID, and Apple has notarized them. The
+job that signs checks the files of the build against their checksum, and makes a new
+`SHA256SUMS`. The tests and the job that publishes check that one, so the bytes that were
+tested are those that are published.
+
 The archives have attestations, which show that this repository built them. To check one
 that you downloaded:
 
@@ -327,6 +333,123 @@ scripts/release-program.sh prepare v<version> <folder>
 scripts/release-program.sh test v<version> <folder>
 ```
 
+The programs for macOS are not signed then. A [rehearsal](#rehearse-a-release) also signs.
+
+### Sign the macOS programs
+
+macOS refuses to start a program that a browser downloaded, unless it is signed and Apple
+has notarized it. The job `sign` of the workflow "Release the program" does both with
+`scripts/sign-program.sh`. It runs on macOS, because only the tools of Apple can check the
+result. It never runs a program that was built.
+
+- **The hardened runtime** is a condition of Apple. It forbids to run code that a program
+  has made itself, which wazero does. `scripts/entitlements.plist` allows that, and
+  nothing else.
+- **The native program inside of `mediabox`** is not signed with the Developer ID. It is
+  packed data until `mediabox` writes it into a temporary folder and starts it.
+- **A single program cannot contain the answer of Apple**, so macOS asks Apple for it when
+  it starts the program for the first time.
+
+This needs a membership in the Apple Developer Program, and the environment
+`macos-signing` in the settings of the repository:
+
+- Limit it to selected branches, and add only the branch `main`.
+- Do not add required reviewers or a wait timer, or every release waits for them.
+
+Create it before the first release that needs it. Otherwise GitHub creates it without the
+limit to `main`, and the release fails, because the values are empty. It has these values,
+which must not be set for the whole repository:
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `MACOS_CERTIFICATE` | Secret | A certificate of the type Developer ID Application with its key, as a `.p12` file in Base64 |
+| `MACOS_CERTIFICATE_PASSWORD` | Secret | The password of the `.p12` file. It cannot be empty |
+| `NOTARY_KEY` | Secret | The text of the `.p8` file of a team key for the App Store Connect API, with the role Developer |
+| `NOTARY_KEY_ID` | Variable | The ID of this key |
+| `NOTARY_ISSUER_ID` | Variable | The issuer ID, which App Store Connect shows above the keys |
+| `APPLE_TEAM_ID` | Variable | The ID of the team, ten characters. The certificate must belong to it |
+
+`mise run setup:signing` creates or updates all of this from an item in 1Password. It needs
+the [command line program of 1Password](https://developer.1password.com/docs/cli/), and
+`gh` with an account that manages the repository. `SIGNING_ITEM` has the names or the IDs
+of the vault and the item:
+
+```sh
+SIGNING_ITEM="op://<vault>/<item>" mise run setup:signing
+```
+
+After that, only `main` may use the environment. Branches that you name after the command
+may use it too, until you run it again without them. The item has these fields and files,
+in any section:
+
+| Field or file | Value |
+| --- | --- |
+| `developer-id-application.p12` | `MACOS_CERTIFICATE` |
+| `p12-password` | `MACOS_CERTIFICATE_PASSWORD` |
+| `notary-key.p8` | `NOTARY_KEY` |
+| `notary-key-id` | `NOTARY_KEY_ID` |
+| `notary-issuer-id` | `NOTARY_ISSUER_ID` |
+| `team-id` | `APPLE_TEAM_ID` |
+
+The workflow "release-please" passes each secret by its name to "Release the program". A new
+secret has to be in both workflows, or it is empty.
+
+**The certificate expires.** The programs that are released keep working after that, because
+their signatures have a time from Apple. New releases fail until the environment has a new
+certificate. Do not revoke the old one, unless somebody else has its key, because macOS
+then refuses what it signed.
+
+#### Test without a certificate
+
+`mise run test:signed` packs the program for your Mac, signs it without an identity, and
+runs it with both backends. The hardened runtime is the same as in a release. CI does this
+on both kinds of Mac.
+
+This only proves that the entitlement is enough on a Mac with System Integrity Protection.
+The Macs of GitHub have it turned off, and wazero works there without the entitlement too.
+The task prints the state, which `csrutil status` also shows.
+
+#### Rehearse a release
+
+A rehearsal builds, signs and tests a version as a release does, with the real certificate,
+but publishes nothing. It takes the tag of any version from `v0.3.0` on, which is the first
+with the program, also if that is published:
+
+```sh
+gh workflow run release-program.yml -f tag=v<version> -f rehearsal=true
+```
+
+To try a change of the signing before it is merged, allow its branch to use the
+environment, and take that away afterwards:
+
+```sh
+SIGNING_ITEM="op://<vault>/<item>" mise run setup:signing <branch>
+gh workflow run release-program.yml --ref <branch> -f tag=v<version> -f rehearsal=true
+# When the run is done:
+SIGNING_ITEM="op://<vault>/<item>" mise run setup:signing
+```
+
+Everybody who can push to an allowed branch can read the secrets, so look at what is on it
+before.
+
+The tests of the run do not show what a normal Mac says to a download. To see that, use a
+Mac on which `csrutil status` says "enabled":
+
+1. Open the page of the run in a browser, and download the artifact `signed` there. Files
+   from `gh run download` do not have the attribute `com.apple.quarantine`, for which macOS
+   checks a program.
+2. Unpack it, and then the archive for this Mac, in the Finder or with the `tar` of macOS.
+   Both pass the attribute on. `xattr mediabox` has to show it.
+3. Run the program with both backends:
+
+   ```sh
+   ./mediabox probe --json --backend native FILE
+   ./mediabox probe --json --backend wazero FILE
+   ```
+
+   The first one shows that macOS also starts the native program inside. The second one
+   shows that the entitlement is enough.
+
 ### When a release fails
 
 Look at which job failed, and at the releases on GitHub, where you can see drafts. To "run
@@ -344,20 +467,36 @@ gh workflow run release-program.yml -f tag=v<version>
 | "Release the program" finds no tag | Perhaps a draft without a tag, because GitHub refused the tag, for example by a rule | Repair that. Delete the draft, change the label back to `autorelease: pending`, and run the workflow "release-please" |
 | "Release the program" finds two drafts | Two drafts of the same tag | Check that the label is `autorelease: tagged`. Delete one of the drafts, then run the workflow with the tag |
 | "Release the program" finds no draft | Only the tag | Run the workflow "release-please" if the label is still `autorelease: pending`. Otherwise the draft was deleted, and the next version replaces this one |
-| The build, a test or the upload | The tag and a draft, perhaps with some of the files | Run the failed jobs again within a day, while the built archives are kept, or run the workflow with the tag |
-| GitHub refuses to publish the draft, after all files were attached | A draft with all files, which were compared a moment before | Run the failed job again. If GitHub still refuses, publish the draft by hand |
+| The build, a test or the upload | The tag and a draft, perhaps with some of the files | Run the failed jobs again within seven days, which uses the same signed files. Or run the workflow with the tag, which signs again and replaces the files in the draft |
+| The job `sign` | The tag and a draft | See [the messages of the job](#when-the-job-sign-fails) |
+| GitHub refuses to publish the draft, after all files were attached | A draft with all files, which were compared a moment before | Run the failed job again. If GitHub still refuses, publish the draft by hand, but only if no other run for the tag has started since the files were compared |
 | The script or the workflow has a mistake | The same | Repair it on `main`, then run the workflow with the tag. Only the build uses the scripts of the tag |
 | The commit of the tag cannot be built | The same | Delete the draft, but not the tag. The next version replaces it |
 | The draft has files that do not belong to it | The same, and the files that the message names | Find out where they came from. Delete them, then run the workflow with the tag |
 | The tag is not at the commit that made the version | A tag that release-please did not make, or that somebody moved | Find out who did it. Nothing is built or published from it |
-| Something after the release was published | The complete release | Nothing. Another run says that it is published already |
+| Something after the release was published | The complete release | Nothing. The failed job says that it is published already if you run it again |
 
 Do not change a draft by hand while "Release the program" runs.
 
 A release that is published is never changed. If its files are wrong, make a new version.
-Another run for it also fails if its archives are not the same any more, for example
-because GitHub's image has another version of Python that compresses in another way. That
-changes nothing.
+A new run for it fails, because it signs the programs for macOS again, and a signature has
+its time. That changes none of the files. It only leaves attestations for files that nobody
+gets.
+
+#### When the job `sign` fails
+
+Nothing was attached or published. The log of the job has one of these messages:
+
+| Message | What to do |
+| --- | --- |
+| `These values are empty` | Set them in the environment `macos-signing`, and check that it allows the branch |
+| `MACOS_CERTIFICATE is not valid Base64` or `cannot be opened` | Set the certificate and its password again, for example with `mise run setup:signing` |
+| `MACOS_CERTIFICATE does not have exactly one valid certificate` | It has expired, or has another type or team. [Replace it](#sign-the-macos-programs) |
+| `codesign did not sign the program` | The text above it has the reason. If it is about a timestamp, the service of Apple did not answer. Run the failed jobs again |
+| `Apple did not notarize the programs. The status is "Invalid"` | The log of Apple is above it, and names each problem. Repair that |
+| The same with another status | `In Progress` means that 45 minutes were not enough. For `unknown`, the output of `notarytool` is above it. Run the failed jobs again, or check the key and its two IDs. A new agreement that Apple wants somebody to accept can also be the reason |
+| `macOS does not find the notarization of the program` | Apple accepted it a moment before. Run the failed jobs again |
+| Another one about the program or its signature | The script has a mistake, or a tool of Apple has changed. Repair the script |
 
 ## Licenses
 

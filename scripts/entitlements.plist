@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- wazero writes the code of the module into normal memory, and then makes that
+	     executable. With the hardened runtime, macOS only allows it with this. The
+	     entitlement allow-jit is not enough, because it only covers memory from mmap
+	     with MAP_JIT, which wazero does not use. -->
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+</dict>
+</plist>

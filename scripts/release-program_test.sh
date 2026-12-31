@@ -378,6 +378,14 @@ test_test_refuses_a_damaged_archive_or_another_version() {
   echo "$(sha256sum <"$archive" | cut -c 1-64)  $failed_upload" >"$work/release/SHA256SUMS"
   must_fail release_program test v0.2.0 "$work/release"
   expect_error "--version says: mediabox 0.1.0"
+  # The list itself can have to be a certain one. An empty checksum is not "any".
+  local wrong
+  for wrong in "" "$(printf '%064d' 0)"; do
+    must_fail release_program test v0.2.0 "$work/release" "$wrong"
+    expect_error "The checksum of SHA256SUMS is $(sha256sum <"$work/release/SHA256SUMS" | cut -c 1-64) and not \"$wrong\""
+  done
+  must_fail release_program test v0.2.0 "$work/release" "$(sha256sum <"$work/release/SHA256SUMS" | cut -c 1-64)"
+  expect_error "--version says: mediabox 0.1.0"
   # An error in the document counts, whatever the exit code is. So does a document
   # without facts of the file.
   local document
@@ -457,6 +465,26 @@ test_publish_continues_after_an_upload_that_failed() {
 test_publish_replaces_a_damaged_file() {
   change_release 2 ".assets = [{name: \"$failed_upload\", digest: \"sha256:0\", state: \"uploaded\", size: 1}]"
   must publish
+  expect_published true
+}
+
+# Another run signs the programs for macOS again, which gives other bytes.
+test_publish_replaces_the_files_of_an_earlier_signing() {
+  local name
+  echo "PATCH *" >"$HUB/fail"
+  must_fail publish
+  expect_error "HTTP 502"
+  expect_draft
+  rm "$HUB/fail"
+  : >"$HUB/log"
+  (
+    cd "$work/release"
+    for name in mediabox_0.2.0_darwin_{amd64,arm64}.tar.gz; do echo "signed again" >>"$name"; done
+    sha256sum -- mediabox_* >SHA256SUMS
+  )
+  must publish
+  expect "the files that were uploaded" "$(grep '^upload' "$HUB/log" | cut -d ' ' -f 2 | LC_ALL=C sort | xargs)" \
+    "SHA256SUMS mediabox_0.2.0_darwin_amd64.tar.gz mediabox_0.2.0_darwin_arm64.tar.gz"
   expect_published true
 }
 

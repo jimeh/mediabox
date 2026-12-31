@@ -23,6 +23,11 @@ race = '{% if os() == "windows" and arch() == "arm64" %}{% else %}-race{% endif 
 description = "Install the pinned tools and the pre-commit hook"
 run = ["mise install", "lefthook install"]
 
+# Branches after the task may use the environment too. SIGNING_ITEM names the item.
+[tasks."setup:signing"]
+description = "Create or update the environment macos-signing on GitHub from an item in 1Password"
+run = "bash scripts/set-up-signing.sh"
+
 [tasks.format]
 description = "Format all Go files, shell scripts and Python files"
 run = ["golangci-lint fmt", "bash scripts/files.sh '*.sh' shfmt -i 2 -ci -w", "ruff format"]
@@ -84,14 +89,24 @@ run = "bash scripts/test-consumer.sh"
 
 # Needs GNU tools and gpg.
 [tasks."test:scripts"]
-description = "Test the scripts that update FFmpeg and zlib and release the program, with a faked GitHub. Linux"
-run = ["bash scripts/update-sources_test.sh", "bash scripts/release-program_test.sh"]
+description = "Test the scripts for updates, signing and releases, with a faked GitHub and faked tools of macOS. Linux"
+run = [
+  "bash scripts/update-sources_test.sh",
+  "bash scripts/release-program_test.sh",
+  "bash scripts/sign-program_test.sh",
+  "bash scripts/set-up-signing_test.sh",
+]
 
 # Builds twice and compares. TARGETS has the platforms if not all are built.
 [tasks."test:program"]
 description = "Pack the program as a release does, and run it. Needs the built files. Linux"
 env = { BUILT_FILES = "internal/embedded/files" }
 run = "bash scripts/release-program_test.sh test_prepare_gives_the_same_bytes_twice_and_a_program_that_works"
+
+# Needs no certificate, because the hardened runtime is the same without one.
+[tasks."test:signed"]
+description = "Pack the program for this Mac as a release does, sign it ad hoc, and run it. Needs a clean commit. macOS"
+run = "bash scripts/test-signed.sh"
 
 # Both run in containers without a network, see scripts/test-media.sh.
 [tasks."test:media"]

@@ -1,9 +1,9 @@
 name: Release the program
 
-# Builds the program mediabox from the commit of a version, tests it on every platform,
-# attaches it to the draft that release-please made, and publishes that. The workflow
-# "release-please" calls it. Started by hand, it repairs a release that failed. See
-# docs/build.md.
+# Builds the program mediabox from the commit of a version, signs the programs for macOS,
+# tests them on every platform, attaches them to the draft that release-please made, and
+# publishes that. The workflow "release-please" calls it. Started by hand, it repairs a
+# release that failed, or rehearses one without publishing it. See docs/build.md.
 on:
   workflow_call:
     inputs:
@@ -11,16 +11,30 @@ on:
         description: The tag of the version
         type: string
         required: true
+    # The environment macos-signing has them. They are not required here, because the
+    # caller does not have the environment. sign-program.sh fails without them.
+    secrets:
+      MACOS_CERTIFICATE:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      NOTARY_KEY:
+        required: false
   workflow_dispatch:
     inputs:
       tag:
         description: The tag of the version, such as v1.2.3
         type: string
         required: true
+      rehearsal:
+        description: Build, sign and test, but publish nothing. Also for a version that is published, and on other branches
+        type: boolean
+        default: false
 
-# Not with github.workflow, which is the name of the caller if there is one.
+# Not with github.workflow, which is the name of the caller if there is one. A rehearsal
+# has its own group, so that it never takes the place of a release that waits.
 concurrency:
-  group: release-program-${{ inputs.tag }}
+  group: release-program-${{ inputs.tag }}${{ inputs.rehearsal && '-rehearsal' || '' }}
   cancel-in-progress: false
 
 permissions: {}
@@ -31,7 +45,7 @@ env:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || inputs.rehearsal
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -67,12 +81,65 @@ jobs:
           name: program
           path: ${{ runner.temp }}/release
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
-  # The scripts of this job and the next one are those of main and not of the version, so
-  # that a mistake in them can be repaired there.
-  test:
+  # The scripts of this job and the next ones are those of main and not of the version, so
+  # that a mistake in them can be repaired there. A rehearsal takes those of its branch.
+  #
+  # The only job with the certificate, so it runs nothing that was built, and no actions
+  # but those of GitHub.
+  sign:
     needs: build
+    runs-on: macos-latest
+    # Apple has 45 minutes of them.
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    # Has the certificate and the key, and only gives them to jobs on main, and to other
+    # branches that a person allowed for a rehearsal.
+    environment:
+      name: macos-signing
+      deployment: false
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program
+          path: ${{ runner.temp }}/release
+      - env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          echo "$SUMS  SHA256SUMS" | shasum -a 256 --check --strict
+          shasum -a 256 --check --strict SHA256SUMS
+      - env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ vars.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ vars.NOTARY_ISSUER_ID }}
+        run: scripts/sign-program.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/signed"
+      - id: sums
+        run: |
+          sums=$(shasum -a 256 <"$RUNNER_TEMP/signed/SHA256SUMS")
+          echo "sums=${sums%% *}" >>"$GITHUB_OUTPUT"
+      # Another run of this job gives other bytes, because a signature has its time. So
+      # these are kept for as long as failed jobs may have to run again.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: ${{ runner.temp }}/signed
+          if-no-files-found: error
+          retention-days: 7
+
+  # Runs the same bytes that the next job publishes.
+  test:
+    needs: [build, sign]
     strategy:
       fail-fast: false
       matrix:
@@ -87,14 +154,17 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: program
+          name: signed
           path: ${{ runner.temp }}/release
-      - run: scripts/release-program.sh test "$TAG" "$RUNNER_TEMP/release"
+      - env:
+          SUMS: ${{ needs.sign.outputs.sums }}
+        run: scripts/release-program.sh test "$TAG" "$RUNNER_TEMP/release" "$SUMS"
         shell: bash
 
   # The only job that can write, so it runs nothing that was built, and no Go.
   publish:
-    needs: [build, test]
+    needs: [build, sign, test]
+    if: github.ref == 'refs/heads/main' && !inputs.rehearsal
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # One version after the other, because each one decides if it is the latest. All of
@@ -113,11 +183,11 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: program
+          name: signed
           path: ${{ runner.temp }}/release
       # The jobs that ran the program could have replaced the artifact.
       - env:
-          SUMS: ${{ needs.build.outputs.sums }}
+          SUMS: ${{ needs.sign.outputs.sums }}
         run: |
           cd "$RUNNER_TEMP/release"
           echo "$SUMS  SHA256SUMS" | sha256sum --check --strict
