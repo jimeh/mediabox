@@ -153,7 +153,7 @@ type fileRecord struct {
 	BitRate        int64          `json:"bit_rate"`
 	ReadToEnd      bool           `json:"read_to_end"`
 	Streams        int            `json:"streams"`
-	StreamsLeftOut int32          `json:"streams_left_out"`
+	StreamsLeftOut int            `json:"streams_left_out"`
 	Chapters       int            `json:"chapters"`
 }
 
@@ -174,7 +174,8 @@ func (r *records) addFile(data []byte) error {
 		return errCount
 	}
 	// The module only leaves out streams that are too many.
-	if f.StreamsLeftOut > 0 && f.Streams != wire.MaxStreams {
+	if f.StreamsLeftOut > 0 && f.Streams != wire.MaxStreams ||
+		f.StreamsLeftOut > wire.MaxStreamsFound-wire.MaxStreams {
 		return errCount
 	}
 	if r.codecHeaders != nil && (len(r.codecHeaders) != f.Streams || r.missing > 0) {
@@ -188,7 +189,7 @@ func (r *records) addFile(data []byte) error {
 		DurationFrom:   f.DurationFrom,
 		BitRate:        f.BitRate,
 		ReadToEnd:      f.ReadToEnd,
-		StreamsLeftOut: int(f.StreamsLeftOut),
+		StreamsLeftOut: f.StreamsLeftOut,
 	}
 	if r.facts.Start != nil {
 		r.origin = *f.Start

@@ -254,7 +254,7 @@ except for `facts.start_seconds`.
 | `bit_rate` | Bits per second | Not known |
 | `read_to_end` | `true` if every packet was looked at. `false` means that there can be more in the file than was seen | never |
 | `streams` | The streams, so that the first has the `index` 0. At most 256 | never |
-| `streams_left_out` | How many more streams were found than `streams` has, or 0. FFmpeg stops at 1000 in all, so 744 can mean that the file has even more | never |
+| `streams_left_out` | How many more streams were found than `streams` has, or 0. [Some cannot be counted](probing.md#streams-that-are-left-out) | never |
 | `chapters` | The chapters in the order of the file. At most 4096 | never |
 
 If a file has more streams or chapters, `report.warnings` also says that some were left

@@ -181,13 +181,13 @@ func testLayouts(t *testing.T, e *Engine) {
 // testManyStreams reads files with as many streams as are described, and with more.
 func testManyStreams(t *testing.T, e *Engine) {
 	const tooMany = "The file has too many streams, so some are left out"
-	for _, count := range []int{wire.MaxStreams, wire.MaxStreams + 1, 300} {
+	for _, count := range []int{wire.MaxStreams, wire.MaxStreams + 1, 300, wire.MaxStreamsFound + 1} {
 		tracks := slices.Repeat([]matroskaTrack{{kindOfSubtitle, "S_TEXT/UTF8", nil}}, count)
 		file := matroska(tracks, []byte("a line"))
 		probe, report, err := e.Probe(t.Context(), FromReaderAt(bytes.NewReader(file), int64(len(file))),
 			ProbeOptions{Tags: true, CodecHeaders: true})
 		wantReason(t, "", report, err)
-		left := count - wire.MaxStreams
+		left := min(count, wire.MaxStreamsFound) - wire.MaxStreams
 		if len(probe.Facts.Streams) != wire.MaxStreams || probe.Facts.StreamsLeftOut != left {
 			t.Errorf("got %d streams of %d, and %d left out", len(probe.Facts.Streams), count, probe.Facts.StreamsLeftOut)
 		}

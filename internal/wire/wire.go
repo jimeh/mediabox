@@ -50,6 +50,9 @@ const (
 	MaxTags     = 4096
 	MaxTagKey   = 128
 	MaxTagValue = 4096
+	// MaxStreamsFound is where FFmpeg stops, so no more than what is above MaxStreams
+	// can be left out.
+	MaxStreamsFound = 1000
 
 	// The largest header of a codec that is returned, and the largest size of all
 	// that are returned for a file.
