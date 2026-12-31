@@ -356,9 +356,9 @@ This needs a membership in the Apple Developer Program, and the environment
 - Limit it to selected branches, and add only the branch `main`.
 - Do not add required reviewers or a wait timer, or every release waits for them.
 
-Create it before the first release that needs it. Otherwise GitHub creates it without the
-limit to `main`, and the release fails, because the values are empty. It has these values,
-which must not be set for the whole repository:
+The environment exists. If it is ever deleted, create it again before the next release.
+Otherwise GitHub creates it without the limit to `main`, and the release fails, because the
+values are empty. It has these values, which must not be set for the whole repository:
 
 | Name | Kind | Value |
 | --- | --- | --- |
