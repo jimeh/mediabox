@@ -117,6 +117,11 @@ run = "bash scripts/test-media.sh"
 description = "Test with media files that others published. Docker"
 run = "bash scripts/test-media.sh public"
 
+# Runs in a container without a network, see scripts/test-c.sh and fuzz/README.md.
+[tasks."test:c"]
+description = "Test the C code with sanitizers and fuzzing, for $MEDIABOX_FUZZ_TIME seconds. Docker"
+run = "bash scripts/test-c.sh"
+
 # One after the other, because Go fuzzes one target at a time.
 [tasks.fuzz]
 description = "Look for output of the native program that breaks the Go code, for a minute"
@@ -145,6 +150,7 @@ run = [
   "bash build/build.sh",
   { task = "lint:c" },
   { task = "check:sums" },
+  { task = "test:c" },
   { task = "test:built" },
   { task = "test:consumer" },
   { task = "test:program" },

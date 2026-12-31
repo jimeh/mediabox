@@ -34,6 +34,7 @@ program that is made from that module, or in wazero.
 | `testmedia/`        | Media files, and the tests that read them                           |
 | `module/`, `host/`  | The module and the native program in C                              |
 | `build/`            | Builds both in a container                                          |
+| `fuzz/`             | Tests the C code with sanitizers and fuzzing. `README.md` has more  |
 
 ## Commands
 
@@ -54,6 +55,7 @@ program that is made from that module, or in wazero.
 | `test:program`   | Packs the program as a release does, and runs it. Needs built files    |
 | `test:signed`    | Signs the program for this Mac without a certificate, and runs it      |
 | `test:scripts`   | Tests the scripts for updates, signing and releases, with fakes. Linux |
+| `test:c`         | Tests the C code with sanitizers and fuzzing, for a minute. Docker     |
 | `test:media`     | Tests with generated media files, and with changed ones. Docker        |
 | `test:public`    | Tests with files that others published. Docker, downloads 45 files     |
 | `fuzz`           | Runs each fuzz test for 30 seconds                                     |
@@ -97,6 +99,9 @@ program that is made from that module, or in wazero.
   change it too. `docs/build.md` has the rules.
 - `test` needs a C compiler for the race detector.
 - An input that `fuzz` finds is written to `testdata/fuzz`. Commit it with the fix.
+- What `test:c` finds can be a fault in released programs. Report it in private, and do not
+  put the input or the details into a commit, a pull request or a log of CI. A new file in
+  `module/` that reads untrusted bytes needs a fuzzer. `fuzz/README.md` says how.
 
 ## Go code
 
