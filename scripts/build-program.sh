@@ -68,8 +68,9 @@ list=$(
   IFS=,
   echo "${platforms[*]}"
 )
-# It writes into the current folder, and also Go files that are not used here.
-(cd "$work/files" && ../fetch -package files -platforms "$list" ${from[@]+"${from[@]}"})
+# It writes into the current folder, and also Go files that are not used here. Without
+# "exit", Bash 3.2 goes on after a subshell that failed.
+(cd "$work/files" && ../fetch -package files -platforms "$list" ${from[@]+"${from[@]}"}) || exit 1
 
 for platform in "${platforms[@]}"; do
   target=${platform/\//_}

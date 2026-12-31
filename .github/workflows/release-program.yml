@@ -56,7 +56,8 @@ jobs:
           version: 2026.12.12
           install_args: go
           cache: false
-      - run: scripts/release-program.sh prepare "$TAG" "$RUNNER_TEMP/release"
+      # The script of v0.3.0 only builds for this system without "all".
+      - run: scripts/release-program.sh prepare "$TAG" "$RUNNER_TEMP/release" all
       - id: sums
         run: |
           sums=$(sha256sum <"$RUNNER_TEMP/release/SHA256SUMS")
