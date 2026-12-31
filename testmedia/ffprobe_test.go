@@ -573,9 +573,6 @@ func explained(name, us, them string, facts mediabox.Facts, p probed) bool {
 		return us == "" && (field == "start" && number(them) == 0 || them == p.Format.Duration)
 	case "bit rate":
 		return fragments && us == ""
-	case "layout":
-		// ffprobe leaves out a layout that only says how many channels there are.
-		return them == "" && us == fmt.Sprintf("%d channels", s.Audio.Channels)
 	case "frame rate":
 		// docs/probing.md says when the even rate is taken.
 		rate, per := parts(them)

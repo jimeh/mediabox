@@ -26,7 +26,7 @@ import (
 
 // factsVersion is Version.Facts. It has to grow with every change that can give
 // other facts for the same file.
-const factsVersion = 1
+const factsVersion = 2
 
 // Backend is the way in which the module runs.
 type Backend int

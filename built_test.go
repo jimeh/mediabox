@@ -53,7 +53,7 @@ type matroskaTrack struct {
 func matroska(tracks []matroskaTrack, packet []byte) []byte {
 	var entries [][]byte
 	for i, track := range tracks {
-		number := []byte{byte(i + 1)}
+		number := binary.BigEndian.AppendUint16(nil, uint16(i+1))
 		parts := [][]byte{
 			element("\xd7", number), element("\x73\xc5", number), element("\x83", []byte{track.kind}),
 			element("\x86", []byte(track.codec)), element("\x53\x6e", []byte("a name")),
@@ -102,6 +102,100 @@ func flash() []byte {
 		b = append(b, 0, 0, 4, 12) // the size of the tag
 	}
 	return b
+}
+
+// waveWithMask returns a WAV file with one sample of silence, which says with bits which
+// channels it has.
+func waveWithMask(channels uint16, mask uint32) []byte {
+	const rate = 48000
+	frame := 2 * channels
+	b := binary.LittleEndian.AppendUint32([]byte("RIFF"), 60+uint32(frame))
+	b = append(b, "WAVEfmt \x28\x00\x00\x00\xfe\xff"...)
+	b = binary.LittleEndian.AppendUint16(b, channels)
+	b = binary.LittleEndian.AppendUint32(b, rate)
+	b = binary.LittleEndian.AppendUint32(b, rate*uint32(frame))
+	b = binary.LittleEndian.AppendUint16(b, frame)
+	b = append(b, "\x10\x00\x16\x00\x10\x00"...)
+	b = binary.LittleEndian.AppendUint32(b, mask)
+	b = append(b, "\x01\x00\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71data"...) // PCM
+	b = binary.LittleEndian.AppendUint32(b, uint32(frame))
+	return append(b, make([]byte, frame)...)
+}
+
+// flashWithChannels returns an FLV file with sound that names each of its channels by
+// a number. Those that are not known are 0xff.
+func flashWithChannels(numbers ...byte) []byte {
+	b := []byte("FLV\x01\x04\x00\x00\x00\x09\x00\x00\x00\x00")
+	for _, body := range [][]byte{
+		append([]byte{0x94, 'f', 'L', 'a', 'C', 2, byte(len(numbers))}, numbers...),
+		append([]byte("\x91fLaC"), make([]byte, 64)...),
+	} {
+		b = append(b, 8, 0, 0, byte(len(body)), 0, 0, 0, 0, 0, 0, 0)
+		b = append(b, body...)
+		b = binary.BigEndian.AppendUint32(b, uint32(11+len(body)))
+	}
+	return b
+}
+
+// ambisonic returns a Matroska file with ambisonic sound in Opus.
+func ambisonic(channels byte) []byte {
+	head := slices.Concat([]byte("OpusHead\x01"), []byte{channels}, []byte("\x00\x00\x80\xbb\x00\x00\x00\x00\x02"),
+		[]byte{channels, 0})
+	for i := range channels {
+		head = append(head, i)
+	}
+	return matroska([]matroskaTrack{{kindOfSound, "A_OPUS", head}}, []byte{0xfc})
+}
+
+// testLayouts reads files that say in different ways which channels they have.
+func testLayouts(t *testing.T, e *Engine) {
+	for _, test := range []struct {
+		name     string
+		file     []byte
+		channels int
+		want     string
+	}{
+		{"only the number of channels", wave(), 2, ""},
+		{"a name", waveWithMask(6, 0x60f), 6, "5.1(side)"},
+		{"channels that have no name together", waveWithMask(4, 0x10b), 4, "4 channels (FL+FR+LFE+BC)"},
+		{"ambisonic", ambisonic(4), 4, "ambisonic 1"},
+		{"ambisonic with two others", ambisonic(6), 6, "ambisonic 1+stereo"},
+		{"an order of its own", flashWithChannels(1, 0), 2, "2 channels (FR+FL)"},
+		{"one channel that is not known", flashWithChannels(0, 0xff), 2, "2 channels (FL+UNK)"},
+		{"no channel that is known", flashWithChannels(0xff, 0xff), 2, ""},
+		{"a list that is too long", flashWithChannels(make([]byte, 40)...), 40, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			probe, report, err := e.Probe(t.Context(), FromReaderAt(bytes.NewReader(test.file), int64(len(test.file))), ProbeOptions{})
+			wantReason(t, "", report, err)
+			if len(probe.Facts.Streams) != 1 || probe.Facts.Streams[0].Audio == nil {
+				t.Fatalf("got %+v", probe.Facts)
+			}
+			if sound := probe.Facts.Streams[0].Audio; sound.Channels != test.channels || sound.Layout != test.want {
+				t.Errorf("got %+v", sound)
+			}
+		})
+	}
+}
+
+// testManyStreams reads files with as many streams as are described, and with more.
+func testManyStreams(t *testing.T, e *Engine) {
+	const tooMany = "The file has too many streams, so some are left out"
+	for _, count := range []int{wire.MaxStreams, wire.MaxStreams + 1, 300, wire.MaxStreamsFound + 1} {
+		tracks := slices.Repeat([]matroskaTrack{{kindOfSubtitle, "S_TEXT/UTF8", nil}}, count)
+		file := matroska(tracks, []byte("a line"))
+		probe, report, err := e.Probe(t.Context(), FromReaderAt(bytes.NewReader(file), int64(len(file))),
+			ProbeOptions{Tags: true, CodecHeaders: true})
+		wantReason(t, "", report, err)
+		left := min(count, wire.MaxStreamsFound) - wire.MaxStreams
+		if len(probe.Facts.Streams) != wire.MaxStreams || probe.Facts.StreamsLeftOut != left {
+			t.Errorf("got %d streams of %d, and %d left out", len(probe.Facts.Streams), count, probe.Facts.StreamsLeftOut)
+		}
+		warned := slices.ContainsFunc(report.Warnings, func(w Warning) bool { return w.Template == tooMany })
+		if warned != (left > 0) {
+			t.Errorf("the warnings for %d streams are %+v", count, report.Warnings)
+		}
+	}
 }
 
 // testCodecHeaders reads the headers of a Matroska file with the real module.
@@ -245,5 +339,7 @@ func TestBuiltFiles(t *testing.T) {
 
 	for _, e := range []*Engine{native, inside} {
 		t.Run("codec headers/"+e.Backend().String(), func(t *testing.T) { testCodecHeaders(t, e) })
+		t.Run("layouts/"+e.Backend().String(), func(t *testing.T) { testLayouts(t, e) })
+		t.Run("many streams/"+e.Backend().String(), func(t *testing.T) { testManyStreams(t, e) })
 	}
 }

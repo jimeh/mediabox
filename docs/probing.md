@@ -40,6 +40,37 @@ missing then, the file really has none, as in an encrypted broadcast.
 is less than 3% away from it, `FrameRate` is the even rate. Otherwise, a file whose
 container does not state the rate could give 293/12 instead of 24000/1001.
 
+## Channel layouts
+
+`Audio.Layout` says which channels a stream has. It is one of these:
+
+| `Layout` | When |
+| --- | --- |
+| A name such as `stereo`, `5.1` or `5.1(side)` | FFmpeg has a name for these channels in this order |
+| A list such as `4 channels (FL+FR+LFE+BC)` | It has none |
+| `ambisonic 1`, or `ambisonic 1+stereo` | Ambisonic sound in its usual order. The number is its ambisonic order, and what follows the `+` is the layout of the other channels, which can be a list too |
+| Empty | The file only says how many channels there are, or knows none of them. Use `Audio.Channels` then |
+
+`ffmpeg -layouts` prints the names of the usual layouts and channels. A list can also have
+`AMBI0`, `AMBI1` and so on for ambisonic channels in another order, `USR` and a number for a
+channel that FFmpeg has no name for, `UNK` for one that is not known, and `UNSD` for one that
+is not used.
+
+`Layout` is also empty if the text would have more than 96 characters, as a list of very many
+channels can.
+
+## Streams that are left out
+
+`Facts.Streams` has at most 256 streams. `Facts.StreamsLeftOut` is how many more FFmpeg
+found, and 0 for nearly every file. It cannot count these:
+
+- **Streams that show up late.** In containers such as FLV and MPEG-TS, FFmpeg can find a
+  stream only with its first packet. If that comes after the part that was read, the stream
+  is neither in `Streams` nor in `StreamsLeftOut`. If `ReadToEnd` is true, there are none.
+- **More than 1000 streams in all**, where FFmpeg stops. For Matroska, `StreamsLeftOut` is
+  744 then. Other containers, such as MP4, give no facts, and the run ends with the reason
+  `memory`, although more memory does not help.
+
 ## Where things end
 
 `Facts.Duration` is the duration of the whole file, and `DurationFrom` says where it

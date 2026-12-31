@@ -17,7 +17,6 @@
       "Audio": {
         "SampleRate": 48000,
         "Channels": 1,
-        "Layout": "1 channels",
         "Depth": 16
       }
     },
@@ -31,7 +30,6 @@
       "Audio": {
         "SampleRate": 48000,
         "Channels": 1,
-        "Layout": "1 channels",
         "Depth": 16
       }
     }

@@ -103,6 +103,7 @@
         "audio": null
       }
     ],
+    "streams_left_out": 0,
     "chapters": [
       {
         "start_seconds": null,
@@ -116,7 +117,7 @@
       "mediabox": "1.2.3",
       "ffmpeg": "1.2.3",
       "module_sha256": "checksum",
-      "facts": 1
+      "facts": 2
     },
     "backend": "native",
     "read_bytes": 198,

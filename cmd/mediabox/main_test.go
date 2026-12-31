@@ -264,6 +264,19 @@ func TestGolden(t *testing.T) {
 	}
 }
 
+// The number of streams that are missing is in the JSON.
+func TestStreamsLeftOut(t *testing.T) {
+	script := testbed.Script(nil).Record(wire.RecordFile, `{"format":"avi","streams":256,"streams_left_out":44}`)
+	for i := range 256 {
+		script = script.Record(wire.RecordStream, fmt.Sprintf(`{"index":%d,"kind":"data"}`, i))
+	}
+	got := call(t, newCommand(t), "probe", "--json", "--program", testbed.Program(t, "script"), put(t, "a.mkv", script))
+	got.want(t, 0, "")
+	if facts := got.parse(t).Facts; len(facts.Streams) != 256 || facts.StreamsLeftOut != 44 {
+		t.Errorf("got %d streams, and %d left out", len(facts.Streams), facts.StreamsLeftOut)
+	}
+}
+
 // withoutTags removes the records with tags, which the library refuses if nobody
 // asked for them.
 func withoutTags(script testbed.Script) testbed.Script {

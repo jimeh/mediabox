@@ -188,6 +188,12 @@ func TestRecordsThatAreRefused(t *testing.T) {
 		}
 		return stream(`,"kind":"data","dispositions":[` + strings.Join(names, ",") + `]`)
 	}
+	// All the streams are there, so that only the number of the others can be wrong.
+	leftOut := func(streams, others int) []entry {
+		entries := dataStreams(streams)
+		entries[0] = file(fmt.Sprintf(`,"streams":%d,"streams_left_out":%d`, streams, others))
+		return entries
+	}
 	manyTags := tags(`"tags":[` + strings.Repeat(`["",""],`, 2999) + `["",""]]`)
 
 	for _, test := range []struct {
@@ -203,6 +209,9 @@ func TestRecordsThatAreRefused(t *testing.T) {
 		{"a missing chapter", errCount, []entry{file(`,"chapters":1`)}},
 		{"a chapter too many", errCount, []entry{file(``), {wire.RecordChapter, `{"index":0}`}}},
 		{"257 streams", errCount, []entry{file(`,"streams":257`)}},
+		{"a stream left out after 255", errCount, leftOut(255, 1)},
+		{"745 streams left out", errCount, leftOut(256, 745)},
+		{"less than no streams left out", errContent, []entry{file(`,"streams":256,"streams_left_out":-1`)}},
 		{"4097 chapters", errCount, []entry{file(`,"chapters":4097`)}},
 		{"6000 tags", errCount, []entry{file(``), manyTags, manyTags}},
 		{"less than no streams", errContent, []entry{file(`,"streams":-1`)}},
