@@ -9,7 +9,7 @@
 // of Matroska can also be that of an earlier block with the same time, or not known.
 //
 // An MP4 file in fragments has only the first one in its index when it is opened. To complete it,
-// the module reads on without wanting a packet, which can fail.
+// the module reads the heads of the others, which can fail.
 #include <stdlib.h>
 #include <string.h>
 
@@ -107,6 +107,7 @@ static struct {
     int opened, seeks;
     bool jumps; // FFmpeg jumps from head to head
     bool heads; // it has read those of all fragments, or failed
+    bool lost;  // and has not gone anywhere else since then
     bool closed;
     bool failed;  // the storage
     bool is_over; // an error has ended the job
@@ -300,13 +301,6 @@ static FFStream *film_stream(void) {
     return film < 0 ? NULL : &streams[film];
 }
 
-bool fragments_heads_read(AVFormatContext *ic, const AVStream *st, int err) {
-    (void)ic;
-    check(fake.heads && cffstream(st) == film_stream(), "FFmpeg has not read the heads");
-    check(err < 0 && !fake.failed, "there is another reason why it ended");
-    return !(options.flags & HEADS_FAIL);
-}
-
 static int64_t head_of_format(void) {
     // Something of the cluster comes before its first block.
     return is_format(FORMAT_AVI) ? CHUNK_HEAD : is_format(FORMAT_MATROSKA);
@@ -386,7 +380,7 @@ int input_open(AVFormatContext **result, uint64_t extension) {
           "it was not closed, or has sent something");
     check(!fake.is_over && !fake.failed, "it goes on after an error that ends the job");
     fake.opened++;
-    fake.closed = fake.skips = fake.waits = fake.jumps = fake.heads = false;
+    fake.closed = fake.skips = fake.waits = fake.jumps = fake.heads = fake.lost = false;
     fake.next = fake.read = fake.seeks = 0;
     fake.shift = 0;
     *result = NULL;
@@ -587,6 +581,7 @@ int av_seek_frame(AVFormatContext *ic, int stream, int64_t time, int flags) {
             fake.shift = av_sat_sub64(sti->index_entries[found].timestamp, items[first].time);
     }
     fake.read = fake.next;
+    fake.lost = false;
     return 0;
 }
 
@@ -598,28 +593,27 @@ void av_packet_unref(AVPacket *packet) {
     memset(packet, 0, sizeof *packet);
 }
 
-// Gives the end of the file after the heads of all fragments, which complete the index.
-static int read_heads_of_file(AVFormatContext *ic) {
+// Completes the index. FFmpeg is at the end of the file then.
+bool fragments_read_heads(AVFormatContext *ic, const AVStream *st, AVPacket *packet, int *err) {
     check(is_fragmented() && fake.jumps && !fake.heads, "there is nothing to read");
+    check(cffstream(st) == film_stream() && packet == &fake.packet, "this is another stream");
     for (unsigned i = 0; i < ic->nb_streams; i++)
         check(fake.list[i]->discard == AVDISCARD_ALL, "FFmpeg reads the data of this stream");
-    fake.heads = true;
+    fake.heads = fake.lost = true;
+    *err = options.flags & HEADS_FAIL ? fail(ic->pb) : AVERROR_EOF;
     if (options.flags & HEADS_FAIL)
-        return fail(ic->pb);
+        return false;
     film_stream()->nb_index_entries = 0;
     read_index_of_file(film_stream());
-    return AVERROR_EOF;
+    return true;
 }
 
 int av_read_frame(AVFormatContext *ic, AVPacket *packet) {
     check(!fake.closed, "the file is closed");
-    // FFmpeg first gives what it has read before, whether that is wanted or not. That cannot fail.
-    bool wanted = film_stream() && film_stream()->pub.discard != AVDISCARD_ALL;
+    check(!fake.lost, "it goes on from the end of the file");
     int at = 0;
     do {
-        if (!wanted && fake.next == fake.read)
-            return read_heads_of_file(ic);
-        if (wanted && options.fails_at && fake.next + 1 >= options.fails_at)
+        if (options.fails_at && fake.next + 1 >= options.fails_at)
             return fail(ic->pb);
         if (!can_read(fake.next))
             return AVERROR_EOF;

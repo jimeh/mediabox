@@ -57,10 +57,17 @@ the list is one without an index. The error is then also that of `Packets`, unle
 of the two earlier.
 
 Such a file can also have an index of its fragments (`sidx`), mostly in front of them. The module
-does not use it. It can be wrong, and it does not say where the key frames in the middle of a
-fragment are. So the list is the same as without it, and the module goes from head to head in both
-cases. FFmpeg does not open a file with an index that points to others, or with one that is empty.
-Then no job of mediabox returns anything, and the run ends with `unsupported` or `invalid`.
+takes no key frame from it. It can be wrong, and it does not say where the key frames in the middle
+of a fragment are. The module goes from head to head with and without it, and the list is the same.
+There are two exceptions, in which FFmpeg uses that index for `Packets` too. So the list still agrees
+with `Packets`, but it can be wrong if the index is:
+
+- If a fragment does not say its time (`tfdt`), its time comes from the index.
+- If the head of a fragment is damaged, FFmpeg can find the next one with the index, and go on there.
+
+FFmpeg does not open a file if such an index in front of the fragments is for one of the tracks, and
+points to other indexes or has no entries. Then no job of mediabox returns anything, and the run ends
+with `unsupported` or `invalid`.
 
 The header of an MP4 file can lack the list of key frames. If the codec has nothing but key frames,
 such as ProRes, that is right, and all pictures are listed. For any other codec, or if the list is

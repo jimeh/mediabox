@@ -280,11 +280,15 @@ func TestKeyFramesFromIndex(t *testing.T) {
 		// FFmpeg cannot open these with their index.
 		{"keys", "fragments-cut-off-in-a-head.mp4", 29, false, 100, 230},
 		{"keys", "fragments-too-many-samples.mp4", 15, false, 0, 100},
+		// As for the packets, there is no error. With an index, FFmpeg goes on behind the damage.
+		{"keys", "fragments-damaged-head-hidden.mp4", 15, false, 0, 100},
+		{"keys", "fragments-damaged-head-hidden-with-index.mp4", 27, false, 0, 150},
 		// These have one that is right.
 		// The module does not expect fragments here, so FFmpeg opens it in another way.
 		{"keys", "fragments-unknown-box-in-front.mp4", 30, true, 0, 99},
 		{"keys", "fragments-keys-inside.mp4", 30, true, 0, 25},
 		{"keys", "fragments-keys-inside-with-sound.mp4", 30, true, 0, 30},
+		{"keys", "fragments-sound-in-iamf.mp4", 30, true, 0, 30},
 		{"keys", "fragments-times-reordered-later.mp4", 30, true, 0, 99},
 		// Only the first one has no time that can be used.
 		{"keys", "fragments-start-damaged.mp4", 29, true, 0, 130},
@@ -305,8 +309,8 @@ func TestKeyFramesFromIndex(t *testing.T) {
 	}
 }
 
-// An index in front of the fragments (sidx) changes nothing, whatever it says. Its
-// places can be wrong, and then the list is not silently shorter.
+// An index in front of the fragments (sidx) changes nothing if they say their times,
+// whatever is in it. Its places can be wrong, and then the list is not silently shorter.
 func TestKeyFramesWithFragmentIndex(t *testing.T) {
 	original := []byte(read(t, find(t, "keys", "fragments-keys-inside-with-sound.mp4").path))
 	all := boxes(t, original)

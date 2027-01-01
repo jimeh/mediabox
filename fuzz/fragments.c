@@ -150,14 +150,16 @@ void av_log(void *context, int level, const char *format, ...) {
 
 static struct {
     AVFormatContext context;
-    AVInputFormat format;
+    FFInputFormat format;
     MOVContext mov;
     FFIOContext io;
     uint8_t buffer[READ_NORMAL];
     AVStream streams[STREAMS_MAX], *list[STREAMS_MAX];
     AVCodecParameters parameters[STREAMS_MAX];
     MOVStreamContext samples; // of all streams
-    bool failed;              // once
+    AVPacket packet;
+    bool failed; // once
+    bool sound;  // the samples are IAMF, and FFmpeg still has what it reads them with
 } fake;
 
 // What the header says about the samples is in the lowest bits of the jump, and then that the first
@@ -213,7 +215,8 @@ void avformat_close_input(AVFormatContext **context) {
 }
 
 void av_freep(void *pointer) {
-    check(*(void **)pointer == fake.buffer, "it frees another buffer");
+    bool sound = pointer == (void *)&fake.samples.iamf && !fake.sound;
+    check(sound || *(void **)pointer == fake.buffer, "it frees another buffer");
     *(void **)pointer = NULL;
 }
 
@@ -258,13 +261,13 @@ int avformat_open_input(AVFormatContext **context, const char *name, const AVInp
         return AVERROR_INVALIDDATA;
     }
     AVFormatContext *ic = *context;
-    fake.format.name = options.flags & NOT_MOV ? "matroska,webm" : "mov,mp4,m4a,3gp,3g2,mj2";
+    fake.format.p.name = options.flags & NOT_MOV ? "matroska,webm" : "mov,mp4,m4a,3gp,3g2,mj2";
     fake.mov.trex_count = options.flags & HAS_DEFAULTS ? 1 : 0;
     fake.samples.pb = options.jump & SAMPLES_HERE ? ic->pb : NULL;
     fake.samples.sample_count = options.jump & HAS_SAMPLES ? 9 : 0;
     fake.samples.keyframe_count = options.jump & HAS_KEYS ? 1 : 0;
     fake.samples.keyframe_absent = options.jump & EMPTY_LIST ? 1 : 0;
-    ic->iformat = &fake.format;
+    ic->iformat = &fake.format.p;
     ic->priv_data = &fake.mov;
     ic->streams = fake.list;
     ic->nb_streams = options.streams == UINT8_MAX ? STREAMS_MAX : options.streams;
@@ -287,27 +290,62 @@ int avformat_index_get_entries_count(const AVStream *st) {
 
 // --- the job, as far as probe.c does it with a fragmented file, and the part of keys.c ---
 
-// FFmpeg has read on to the end, or to a damaged head. The jump says how, and where the last
-// fragment starts.
-static void end_of_heads(AVFormatContext *ic) {
-    bool all_given = options.jump & 1, found_data = options.jump & 2;
-    bool goes_behind = options.jump & 4, no_error = options.jump & 8;
-    int64_t last = options.jump >> 4;
+void ff_iamf_read_deinit(IAMFDemuxContext *iamf) {
+    check(iamf && iamf == fake.samples.iamf && fake.sound, "it frees something else");
+    fake.sound = false;
+}
+
+void av_packet_unref(AVPacket *packet) {
+    check(packet == &fake.packet, "this is another packet");
+}
+
+// What the jump says about the heads. Above that, it has the place where the last fragment starts.
+enum {
+    ALL_GIVEN = 1,
+    FOUND_DATA = 2,
+    GOES_BEHIND = 4,
+    NO_ERROR = 8,
+    IS_IAMF = 16,
+    GOES_ON = 32, // FFmpeg knows another fragment, or what comes behind the last one
+    HEAD_BITS = 6,
+};
+
+// Reads on to the end, or to a damaged head.
+static int read_all_heads(AVFormatContext *ic, AVPacket *packet) {
+    (void)packet;
+    check(!fake.samples.iamf, "FFmpeg reads the sound");
+    check(ic->streams[0]->discard == AVDISCARD_ALL, "FFmpeg reads the data");
+    fake.samples.current_sample = options.jump & ALL_GIVEN ? SAMPLES : SAMPLES - 1;
+    fake.mov.found_mdat = options.jump & FOUND_DATA ? 1 : 0;
+    if (options.jump & GOES_ON)
+        fake.mov.next_root_atom = file_size() + (options.jump & GOES_BEHIND ? 1 : 0);
+    fake.mov.frag_index.complete = 1;
+    fake.mov.fragment.moof_offset = options.jump >> HEAD_BITS;
+    return options.jump & NO_ERROR ? AVERROR_EOF : AVERROR_INVALIDDATA;
+}
+
+static void read_heads(AVFormatContext *ic) {
+    int64_t last = options.jump >> HEAD_BITS;
     fake.io.pub.buffer_size = 9 << 20;
     input_expect_jumps(ic);
     check(fake.io.pub.buffer_size == sizeof fake.buffer, "FFmpeg reads more than it has to");
 
-    fake.samples.current_sample = all_given ? SAMPLES : SAMPLES - 1;
-    fake.mov.found_mdat = found_data;
-    fake.mov.next_root_atom = file_size() + goes_behind;
-    fake.mov.frag_index.complete = 1;
-    fake.mov.fragment.moof_offset = last;
-    bool all_read =
-        fragments_heads_read(ic, &fake.streams[0], no_error ? AVERROR_EOF : AVERROR_INVALIDDATA);
+    fake.format.read_packet = read_all_heads;
+    if (options.jump & IS_IAMF) {
+        fake.samples.iamf = (void *)&fake.samples; // nobody looks at it
+        fake.sound = true;
+    }
+    ic->streams[0]->discard = AVDISCARD_ALL;
+    int err = 0;
+    bool all_read = fragments_read_heads(ic, &fake.streams[0], &fake.packet, &err);
+    check(!fake.sound && err == (options.jump & NO_ERROR ? AVERROR_EOF : AVERROR_INVALIDDATA),
+          "it does not say how this ended");
     check(!fake.mov.next_root_atom && !fake.mov.frag_index.complete,
           "FFmpeg can still go to a wrong place");
-    bool at_end = no_error || (found_data && goes_behind);
-    if (!at_end || all_given) {
+    bool goes_on = options.jump & GOES_ON, goes_behind = goes_on && options.jump & GOES_BEHIND;
+    bool at_end = goes_behind && options.jump & FOUND_DATA;
+    at_end |= options.jump & NO_ERROR && (goes_behind || !goes_on);
+    if (!at_end || options.jump & ALL_GIVEN) {
         check(all_read == at_end, "it is wrong about the end");
         return;
     }
@@ -394,7 +432,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     check(ic->io_open(ic, NULL, "other.mp4", 0, NULL) < 0, "it opens another file");
 
     if (options.flags & READS_HEADS && !(options.flags & NOT_MOV) && ic->nb_streams)
-        end_of_heads(ic);
+        read_heads(ic);
 
     input_start_extra();
     if (fragments_present(ic))

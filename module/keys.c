@@ -224,20 +224,19 @@ static int open_for_packets(Film *film) {
 }
 
 // Completes the index of a file in fragments, where FFmpeg has mostly stopped behind the first
-// samples, see input_open(). It goes on from there as for the packets, but nobody wants a sample,
-// so it only reads the heads of the fragments. So the index has the samples that the packets have,
+// samples, see input_open(). It goes on from there as for the packets, but nobody wants one, so it
+// only reads the heads of the fragments. So the index has the samples that the packets have,
 // whatever the file says about its fragments elsewhere.
 static int read_heads(Film *film, AVPacket *packet) {
     int err = 0;
     film->moved = true;
     input_expect_jumps(film->ic);
     film->st->discard = AVDISCARD_ALL;
-    while ((err = av_read_frame(film->ic, packet)) >= 0)
-        av_packet_unref(packet); // FFmpeg had read it before
+    bool all = fragments_read_heads(film->ic, film->st, packet, &err);
     film->st->discard = AVDISCARD_DEFAULT;
     av_freep((void *)&film->index.list);
     film->index = (KeyFrames){0};
-    if (input_complete() && fragments_heads_read(film->ic, film->st, err))
+    if (input_complete() && all)
         return copy_index(film->format, film->st, &film->index);
     // The head of a fragment is damaged, or the file ends inside it. It can also say that it has
     // more samples than there is memory for.

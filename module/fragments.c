@@ -2,9 +2,12 @@
 // duration after it has read the header of every fragment. Here, only the last ones are read.
 #include <string.h>
 
+#include <libavformat/demux.h>
+#include <libavformat/iamf_reader.h>
 #include <libavformat/isom.h>
 #include <libavutil/intreadwrite.h>
 #include <libavutil/mathematics.h>
+#include <libavutil/mem.h>
 
 #include "mediabox.h"
 
@@ -296,11 +299,27 @@ SampleTable fragments_sample_table(const AVFormatContext *ic, const AVStream *st
     return !sc->sample_count || marked ? SAMPLES_MARKED : SAMPLES_UNMARKED;
 }
 
-bool fragments_heads_read(AVFormatContext *ic, const AVStream *st, int err) {
+bool fragments_read_heads(AVFormatContext *ic, const AVStream *st, AVPacket *packet, int *err) {
     MOVContext *mov = ic->priv_data;
+    for (unsigned i = 0; i < ic->nb_streams; i++) {
+        // FFmpeg reads sound in IAMF also if nobody wants it.
+        MOVStreamContext *sound = ic->streams[i]->priv_data;
+        if (!sound || !sound->iamf)
+            continue;
+        ff_iamf_read_deinit(sound->iamf);
+        av_freep((void *)&sound->iamf);
+    }
+    // This only returns when it ends, because nobody wants a packet. av_read_frame() would hide an
+    // error if a parser still had something of a packet before it.
+    *err = ffifmt(ic->iformat)->read_packet(ic, packet);
+    av_packet_unref(packet);
     // Behind the last data, FFmpeg goes to where that should end. If the file ends before that,
-    // this can be an error. One inside a head comes before the data of that fragment.
-    bool at_end = err == AVERROR_EOF || (mov->found_mdat && mov->next_root_atom > input_size());
+    // this can be an error. One inside a head comes before the data of that fragment. If the length
+    // of a head is wrong, FFmpeg can take that for the end, and still know a fragment behind it.
+    bool goes_behind = mov->next_root_atom > input_size();
+    bool at_end = goes_behind && mov->found_mdat;
+    if (*err == AVERROR_EOF)
+        at_end = goes_behind || !mov->next_root_atom;
     // Otherwise FFmpeg goes there again, and seeks to where an index of the fragments says.
     mov->next_root_atom = 0;
     mov->frag_index.complete = 0;

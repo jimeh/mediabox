@@ -157,10 +157,11 @@ typedef enum SampleTable {
 } SampleTable;
 // Says what the header of an MP4 file knows about the samples of a track.
 SampleTable fragments_sample_table(const AVFormatContext *ic, const AVStream *st);
-// Says if FFmpeg has read the heads of all fragments, after it gave this error instead of a packet
-// of the track. If not, one is damaged or not completely in the file. Afterwards, FFmpeg only knows
-// the samples that it has read, and ignores an index of the fragments.
-bool fragments_heads_read(AVFormatContext *ic, const AVStream *st, int err);
+// Lets FFmpeg read the heads of all fragments that it has not read, without their data. All streams
+// have to be discarded. Returns false if one is damaged or not completely in the file, and also the
+// error of FFmpeg. Afterwards, FFmpeg only knows the samples that it has read and ignores an index
+// of the fragments. It has to seek before it gives the next packet.
+bool fragments_read_heads(AVFormatContext *ic, const AVStream *st, AVPacket *packet, int *err);
 
 typedef enum FragmentSource {
     FRAGMENTS_UNKNOWN, // the limits ended the search, or a fragment does not say its time

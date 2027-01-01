@@ -168,6 +168,8 @@ a wrong list. Their facts are not recorded.
 | `avi-index-off-by-pictures.avi` | From the middle on, each entry has the place of a later picture, and the last key frame has that of the one before |
 | `fragments-unknown-box-in-front.mp4` | A box that is seldom the first one comes before everything else |
 | `fragments-keys-inside.mp4`, `fragments-keys-inside-with-sound.mp4` | An index (`sidx`) in front of fragments of 5 s, with a key frame every 2 s, so most are in the middle of a fragment. The second one has sound, and an index for each track |
+| `fragments-sound-in-iamf.mp4` | The sound has the format IAMF, which FFmpeg reads even if a program does not want it |
+| `fragments-damaged-head-hidden.mp4`, `fragments-damaged-head-hidden-with-index.mp4` | The head of the 7th fragment is damaged, and FFmpeg gives a rest of the sound instead of the error. In the second one, it goes on behind the fragment, because of an index (`sidx`) in front |
 | `fragments-cut-off-in-a-head.mp4` | The file ends in the head of a fragment, inside of the list of its pictures. So FFmpeg cannot open it with an index |
 | `fragments-start-damaged.mp4` | The first fragment has a time of millions of years, so the start of the file is not known |
 | `fragments-too-many-samples.mp4` | The head of a fragment says that it has 12 million samples of sound. FFmpeg does not have the memory for them |

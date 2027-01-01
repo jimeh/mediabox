@@ -875,9 +875,9 @@ def fragments_with_index():
     two_hours("fragments-with-index.mp4", "")
 
 
-def index_in_front(seconds_per_fragment, *more, name):
+def index_in_front(seconds_per_fragment, *more, name, more_flags=""):
     """Gives the boxes. The data of a fragment is large, and it has other key frames than its first picture."""
-    flags = f"{FRAGMENTS}+global_sidx+skip_trailer"
+    flags = f"{FRAGMENTS}+global_sidx+skip_trailer{more_flags}"
     ff(*more, "-frag_duration", seconds_per_fragment * 1000000, "-movflags", flags, out(name))
     with open(out(name), "rb") as f:
         found = list(boxes_of_file(f))
@@ -1157,6 +1157,51 @@ def film_runs(d):
             _, _, a, b = next(x for x in boxes(d, a, b) if x[0] == b"traf")
             _, _, a, b = next(x for x in boxes(d, a, b) if x[0] == b"trun")
             yield a, b
+
+
+@group("keys")
+def fragments_sound_in_iamf():
+    """FFmpeg reads the sound of this format also if a program does not want it."""
+    element = "type=iamf_audio_element:id=1:st=1,layer=ch_layout=stereo"
+    gain = "parameter_id=100:parameter_rate=48000:default_mix_gain=0.0"
+    layout = "layout_type=loudspeakers:sound_system=stereo:integrated_loudness=0.0:digital_peak=0.0"
+    mix = f"type=iamf_mix_presentation:id=3:stg=0,submix={gain}|element=stg=0:{gain}|layout={layout}"
+    groups = ["-stream_group", element, "-stream_group", mix, "-c:a", "libopus", "-b:a", "256k"]
+    flags = [*groups, "-frag_duration", 5000000, "-movflags", FRAGMENTS + "+skip_trailer"]
+    ff(*picture(60, "320x180"), *sound(60), *LARGE_VIDEO, *flags, out("fragments-sound-in-iamf.mp4"))
+    with open(out("fragments-sound-in-iamf.mp4"), "rb") as f:
+        assert b"iamf" in f.read(6000)
+
+
+def damaged_head_hidden(name):
+    """The head of the 7th fragment has no valid track. FFmpeg still has a part of the sound then, and gives that instead
+    of the error."""
+    sound_in_parts = ["-c:a", "eac3", "-b:a", "192k"]
+    index_in_front(
+        5, *picture(60, "320x180"), *sound(60), *LARGE_VIDEO, *sound_in_parts, name=name, more_flags="+delay_moov"
+    )
+    d = bytearray(Path(out(name)).read_bytes())
+    at = [a for kind, _, a, _ in boxes(d) if kind == b"moof"][6]
+    at = d.index(b"tfhd", at) + 8
+    assert d[at : at + 4] == b"\0\0\0\1"
+    d[at + 3] = 0
+    return d
+
+
+@group("keys")
+def fragments_damaged_head_hidden():
+    d = damaged_head_hidden("fragments-damaged-head-hidden.mp4")
+    for kind, start, a, _ in boxes(d):
+        if kind == b"sidx":
+            d[start + 4 : a] = b"free"
+    store("fragments-damaged-head-hidden.mp4", d)
+
+
+@group("keys")
+def fragments_damaged_head_hidden_with_index():
+    """FFmpeg goes on behind the fragment, because of the index in front."""
+    name = "fragments-damaged-head-hidden-with-index.mp4"
+    store(name, damaged_head_hidden(name))
 
 
 @group("keys")
