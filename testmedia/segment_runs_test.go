@@ -3,6 +3,7 @@ package testmedia
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"os"
@@ -108,15 +109,15 @@ func TestSegmentReadsLittle(t *testing.T) {
 	for _, c := range []struct {
 		group, name string
 		// What is read besides the segment, with up to 1 s before and 4 s after it.
-		requests, bytes, twice int64
+		requests, bytes int64
 	}{
-		{"long", "fragments.mp4", 3, 1 << 20, 0},
-		{"long", "fragments-with-index.mp4", 3, 1 << 20, 0},
-		{"long", "fragments-with-index-in-front.mp4", 3, 1 << 20, 0},
-		{"long", "long-matroska.mkv", 3, 1 << 20, 0},
+		{"long", "fragments.mp4", 3, 1 << 20},
+		{"long", "fragments-with-index.mp4", 3, 1 << 20},
+		{"long", "fragments-with-index-in-front.mp4", 3, 1 << 20},
+		{"long", "long-matroska.mkv", 3, 1 << 20},
 		// Its table has each picture and each packet of sound, and FFmpeg needs all of it. To
 		// see that it has one, the module looks at a few places before FFmpeg does.
-		{"long", "long-mp4.mp4", 32, 7 << 20, 4*64<<10 + 64},
+		{"long", "long-mp4.mp4", 32, 7 << 20},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -148,8 +149,8 @@ func TestSegmentReadsLittle(t *testing.T) {
 			if most := (span+request-1)/request + c.requests; report.Requests > most {
 				t.Errorf("it made %d requests, and should need at most %d", report.Requests, most)
 			}
-			if seen.twice() > c.twice {
-				t.Errorf("%d bytes were read twice", seen.twice())
+			if twice := seen.twice(); twice > 0 {
+				t.Errorf("%d bytes were read twice", twice)
 			}
 		})
 	}
@@ -158,34 +159,59 @@ func TestSegmentReadsLittle(t *testing.T) {
 // The pictures and each sound of a fragment are in places of their own, and no segment reads
 // any of it twice.
 func TestSegmentReadsNothingTwice(t *testing.T) {
-	for _, c := range []struct{ group, name string }{
-		{"files", "mp4-sound-stored-far-away.mp4"},
-		{"segments", "hevc-eac3-fragments.mp4"},
-		{"segments", "fragments-short-then-long.mp4"},
-		{"segments", "fragments-with-many-key-frames.mp4"},
-		{"segments", "h264-444-old-x264-short-groups.mkv"}, // is opened twice
+	check := func(t *testing.T, tracks int64, seen *reads, report mediabox.Report, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v, %+v", err, report)
+		}
+		// FFmpeg looks at each of many tracks first. The module forgets those that nobody wants, and
+		// reading another one can go on into the next. That is no request more.
+		looked := int64(0)
+		if tracks > 16 {
+			looked = 64 << 10
+		}
+		if twice := seen.twice(); twice > looked {
+			t.Errorf("%d bytes of %d were read twice, in %d requests", twice, report.ReadBytes, report.Requests)
+		}
+		if most := report.ReadBytes/(128<<10) + 10 + tracks; report.Requests > most {
+			t.Errorf("%d requests for %d bytes, and should need at most %d", report.Requests, report.ReadBytes, most)
+		}
+	}
+	for _, c := range []struct {
+		group, name string
+		tracks      int64
+	}{
+		{"files", "mp4-sound-stored-far-away.mp4", 2},
+		{"segments", "hevc-eac3-fragments.mp4", 2},
+		{"segments", "fragments-short-then-long.mp4", 3},
+		{"segments", "fragments-with-many-key-frames.mp4", 3},
+		{"segments", "fragments-with-many-tracks.mp4", 31},
+		{"segments", "fragments-with-long-sizes.mp4", 2},
+		{"segments", "h264-444-old-x264-short-groups.mkv", 2}, // is opened twice
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			m := find(t, c.group, c.name)
-			keys, _ := keyFrames(t, m, mediabox.Native, nil)
-			for from := range keys.Frames {
-				for to := from + 1; to <= len(keys.Frames); to++ {
+		for name, tracks := range map[string]mediabox.Tracks{"every sound": everySound, "one sound": {Sound: []int{1}}} {
+			t.Run(c.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				m := find(t, c.group, c.name)
+				t.Run("header", func(t *testing.T) {
 					var seen reads
-					_, report, err := engine(t, mediabox.Native).WriteSegment(t.Context(), seen.of(m.open(t)), io.Discard,
-						mediabox.SegmentOptions{Tracks: everySound, Keys: keys, From: from, To: to})
-					if err != nil {
-						t.Fatalf("from %d to %d: %v, %+v", from, to, err, report)
-					}
-					if twice := seen.twice(); twice > 0 {
-						t.Errorf("from %d to %d: %d bytes of %d were read twice, in %d requests", from, to, twice, report.ReadBytes, report.Requests)
-					}
-					if most := report.ReadBytes/(128<<10) + 12; report.Requests > most {
-						t.Errorf("from %d to %d: %d requests for %d bytes, and should need at most %d", from, to, report.Requests, report.ReadBytes, most)
+					_, report, err := engine(t, mediabox.Native).WriteHeader(t.Context(), seen.of(m.open(t)), io.Discard,
+						mediabox.HeaderOptions{Tracks: tracks})
+					check(t, c.tracks, &seen, report, err)
+				})
+				keys, _ := keyFrames(t, m, mediabox.Native, nil)
+				for from := range keys.Frames {
+					for to := from + 1; to <= len(keys.Frames); to++ {
+						t.Run(fmt.Sprintf("from %d to %d", from, to), func(t *testing.T) {
+							var seen reads
+							_, report, err := engine(t, mediabox.Native).WriteSegment(t.Context(), seen.of(m.open(t)), io.Discard,
+								mediabox.SegmentOptions{Tracks: tracks, Keys: keys, From: from, To: to})
+							check(t, c.tracks, &seen, report, err)
+						})
 					}
 				}
-			}
-		})
+			})
+		}
 	}
 }
 

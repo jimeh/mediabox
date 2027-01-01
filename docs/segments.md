@@ -128,8 +128,9 @@ the list has, and reads on in requests of 256 KiB.
 | MP4 | 29 | 6.2 MB | 5.7 MB |
 
 - No byte is read twice in the test files, also if the pictures and each sound are far apart in a
-  fragment. The module keeps what FFmpeg needs next in each track, for up to 32 tracks. With more,
-  some bytes can be read again.
+  fragment. The module keeps what FFmpeg needs next in each track. In files with many tracks, it can
+  read 64 KiB again when it goes on behind a track that you do not want, and more than that if there
+  are more than 32 tracks.
 - What is read beside the segment is the start of the file, at least 1 second in front of it, and up
   to `SoundWait` and 1 second more behind it, or until each sound has passed the end.
 - **The header of an MP4 file without fragments describes every picture and every packet of sound.**
@@ -141,7 +142,7 @@ the list has, and reads on in requests of 256 KiB.
   fragments for each segment.
 
 The module never holds a whole segment. A fragment ends after about 8 MiB, so a segment of 222 MiB
-needs 45 MiB of memory.
+needs 44 MiB of memory.
 
 ## Limits
 
@@ -195,7 +196,8 @@ Therefore:
   shown, and everything after them keeps its time.
 - **Sound that is stored later than `SoundWait`** is missing. Raise it for such a file.
 - **The clock of a recording can start again.** What comes after that is refused or missing, and
-  `Part.Refused` is not 0.
+  `Part.Refused` is not 0. A segment can also end at the first of two key frames with the same time, or
+  begin at it if both are in one cluster of Matroska.
 - **A film that changes its size or codec settings in the middle** has the header of its start. Later
   pictures can then not be decoded.
 - **Packets of E-AC-3 with less than 6 blocks** are joined, because MP4 wants 6. At the end of a segment,

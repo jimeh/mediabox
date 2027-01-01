@@ -438,6 +438,11 @@ int64_t fragments_next_sample(const AVFormatContext *ic, unsigned stream) {
     return next ? next->pos : -1;
 }
 
+bool fragments_places_known(const AVFormatContext *ic) {
+    const MOVContext *mov = ic->priv_data;
+    return !mov->atom_depth;
+}
+
 int64_t fragments_next_head(const AVFormatContext *ic) {
     const MOVContext *mov = ic->priv_data;
     return mov->next_root_atom ? mov->next_root_atom : -1;

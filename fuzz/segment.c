@@ -240,10 +240,7 @@ void log_warning(const char *text) {
 void input_start_extra(void) {}
 void input_expect_much(void) {}
 
-int input_expect_places(int places) {
-    check(places >= 1, "nobody reads the film");
-    return 0;
-}
+void input_expect_places(void) {}
 
 bool log_ended_early(void) {
     check(!is_mp4(), "this says nothing about MP4");
@@ -619,6 +616,10 @@ static void give_numbers(int64_t *numbers, int from, int to) {
         numbers[i] = NOT_SET;
     numbers[NUMBER_FROM_TIME] = key_time(first);
     numbers[NUMBER_FROM_POSITION] = first->pos;
+    numbers[NUMBER_FROM_TWICE] = 0;
+    for (int i = 0; i < film.key_count; i++)
+        if (i != from && key_time(&film.packets[film.keys[i]]) == key_time(first))
+            numbers[NUMBER_FROM_TWICE] = 1;
     numbers[NUMBER_WAIT_US] = 3000000;
     numbers[NUMBER_OF_FRAGMENT] = 1;
     for (int i = from - 1; i >= 0 && numbers[NUMBER_BEGIN] == NOT_SET; i--)

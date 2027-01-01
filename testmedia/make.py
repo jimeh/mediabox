@@ -1485,6 +1485,18 @@ def time_comes_again():
     only_key_frames("time-comes-again.mkv", [0, 2000, 4000, 6000, 2000, 4000], "320x180", cues=lambda rows: [])
 
 
+@group("segments")
+def cue_points_too_late():
+    """One key frame has the place of the next one in the index. Its time says which one it is."""
+
+    def change(rows):
+        middle = len(rows) // 2
+        return [(t, rows[middle + 1][1] if i == middle else at) for i, (t, at) in enumerate(rows)]
+
+    ff(*picture(30), *sound(30), *X264, "-g", 48, "-b:v", "2M", "-c:a", "ac3", tmp("t.mkv"))
+    Matroska(tmp("t.mkv")).write(out("cue-points-too-late.mkv"), cues=change)
+
+
 def long_fragments(name, seconds, key_frames, flags, *more, film="5M"):
     """The pictures and both sounds of a fragment are so far apart that no read has two of them."""
     large = ["-c:v", "libx264", "-preset", "ultrafast", "-g", 1000, "-sc_threshold", 0, "-force_key_frames", key_frames]
@@ -1511,6 +1523,15 @@ def fragments_with_many_key_frames():
     """A segment begins far behind the start of its fragment."""
     name = "fragments-with-many-key-frames.mp4"
     long_fragments(name, 20, "expr:gte(t,n_forced*2)", "", "-frag_duration", 10000000, film="2M")
+
+
+@group("segments")
+def fragments_with_many_tracks():
+    """FFmpeg reads some of all 31 tracks when it opens the file, also if only one sound is wanted."""
+    ff(*picture(16), *sound(16), *X264, "-b:v", "2M", "-c:a", "ac3", "-b:a", "192k", tmp("t.mkv"))
+    sounds = ["-map", "0:a"] * 30
+    flags = ["-movflags", FRAGMENTS + "+delay_moov+skip_trailer", "-frag_duration", 8000000]
+    ff("-i", tmp("t.mkv"), "-map", "0:v", *sounds, "-c", "copy", *flags, out("fragments-with-many-tracks.mp4"))
 
 
 @group("segments")

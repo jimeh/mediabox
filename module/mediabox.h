@@ -138,8 +138,8 @@ const uint8_t *input_load(int64_t offset, int length);
 const uint8_t *input_peek(int64_t offset, int length);
 // How many requests there were.
 int64_t input_requests(void);
-// Before the file is opened: it will be read from this many places at once. Gives a negative error.
-int input_expect_places(int places);
+// Before the file is opened: it will be read from several places at once.
+void input_expect_places(void);
 // From here on, each read is as large as it can be, because the file is read on for long. Only
 // after input_expect_places().
 void input_expect_much(void);
@@ -210,6 +210,8 @@ typedef enum FragmentJump {
 FragmentJump fragments_go_to(AVFormatContext *ic, int64_t place);
 // Gives the time for a seek in an MP4 file that ends at the sample which is decoded at this time.
 int64_t fragments_seek_time(const AVStream *st, int64_t decoded);
+// Whether FFmpeg knows its next places. While it reads a box, it has samples without a place.
+bool fragments_places_known(const AVFormatContext *ic);
 // Gives where the next sample of a stream is that FFmpeg will read, or -1 if it knows none or the
 // stream is discarded.
 int64_t fragments_next_sample(const AVFormatContext *ic, unsigned stream);

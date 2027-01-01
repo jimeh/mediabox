@@ -131,8 +131,9 @@ const (
 	JobHeader
 	// JobSegment has the same and then, where NotSet is none:
 	//   - the time, position and fragment of the key frame where reading starts,
-	//   - the time and position of the key frame at the start, and the time in
-	//     microseconds from which there is sound,
+	//   - the time and position of the key frame at the start, 1 if the list has that
+	//     time more than once and else 0, and the time in microseconds from which
+	//     there is sound,
 	//   - the time of the key frame behind the segment, and the time in microseconds
 	//     up to which there is sound,
 	//   - how many microseconds later than that sound can be stored, and

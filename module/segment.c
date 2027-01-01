@@ -21,8 +21,9 @@ enum {
     NUMBER_BEGIN = 5,     // where to start reading: time, position and fragment, as in the list
     NUMBER_FROM_TIME = 8, // of the key frame at the start, as in the list
     NUMBER_FROM_POSITION,
-    NUMBER_FROM_US, // where the sound starts
-    NUMBER_TO_TIME, // the same for the key frame behind the segment
+    NUMBER_FROM_TWICE, // 1 if the list has this time more than once
+    NUMBER_FROM_US,    // where the sound starts
+    NUMBER_TO_TIME,    // the same for the key frame behind the segment
     NUMBER_TO_US,
     NUMBER_WAIT_US,     // how much later than the end a track may be stored
     NUMBER_OF_FRAGMENT, // the first one
@@ -211,12 +212,8 @@ static int64_t lead_of(const Part *part, const Track *track) {
 // --- both jobs ---
 
 static int open_part(Part *part, uint64_t extension, const int64_t *numbers) {
-    int places = 1;
-    for (int i = NUMBER_SOUND; i < NUMBER_BEGIN; i++)
-        places += av_popcount64(numbers[i]);
-    int err = input_expect_places(places);
-    if (err >= 0)
-        err = seek_open(&part->ic, extension);
+    input_expect_places();
+    int err = seek_open(&part->ic, extension);
     if (err < 0)
         return err;
     const AVStream *film = film_choose(part->ic, numbers[NUMBER_FILM]);
@@ -430,6 +427,7 @@ typedef struct Segment {
     Part part;
     KeyPlace from;
     int64_t from_us, to_time, to_us, wait_us;
+    bool twice;        // the list has the time of the start more than once
     bool begun, ended; // the film has reached the start and the end
     AVPacket *note;
     Order order;
@@ -454,10 +452,13 @@ static Choice choose_picture(Segment *segment, const AVPacket *packet) {
         int64_t time = film_key_time(segment->part.ic, packet);
         if (!segment->begun && time != AV_NOPTS_VALUE && time >= segment->from.time) {
             // A damaged file can have a wrong time in front of the right key frame, also the same
-            // one. Otherwise the list does not fit to the file, or the index of the file is wrong.
-            if (packet->pos >= 0 && packet->pos < segment->from.position)
+            // one. Otherwise the list does not fit to the file. The time alone is enough if it is
+            // there once, because the place can be from an index that is wrong.
+            bool same = time == segment->from.time;
+            if ((!same || segment->twice) && packet->pos >= 0 &&
+                packet->pos < segment->from.position)
                 return CHOICE_LEAVE;
-            if (time != segment->from.time)
+            if (!same)
                 return CHOICE_WRONG;
             segment->begun = true;
         } else if (segment->begun && segment->to_time != NOT_SET && time >= segment->to_time) {
@@ -656,6 +657,7 @@ static int begin_segment(Segment *segment, uint64_t extension, const int64_t *nu
     if (err < 0)
         return err;
     segment->from = (KeyPlace){numbers[NUMBER_FROM_TIME], numbers[NUMBER_FROM_POSITION], -1};
+    segment->twice = numbers[NUMBER_FROM_TWICE] == 1;
     segment->from_us = numbers[NUMBER_FROM_US];
     segment->to_time = numbers[NUMBER_TO_TIME];
     segment->to_us = numbers[NUMBER_TO_US];

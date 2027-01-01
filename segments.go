@@ -196,9 +196,20 @@ func newSegmentRecords(options SegmentOptions) (*records, error) {
 	}
 	numbers = append(numbers, keys.begin(options.From)...)
 	numbers = append(numbers,
-		from.Time, from.Position, soundFrom, toTime, soundTo, wait.Microseconds(),
+		from.Time, from.Position, keys.twice(from.Time), soundFrom, toTime, soundTo, wait.Microseconds(),
 		int64(options.From)*fragmentsEach+1)
 	return newPartRecords(wire.JobSegment, tracks, numbers), nil
+}
+
+// twice returns 1 if more than one key frame has this time, which a damaged file can have.
+func (k *KeyFrames) twice(time int64) int64 {
+	count := 0
+	for _, frame := range k.Frames {
+		if frame.Time == time {
+			count++
+		}
+	}
+	return int64(min(count, 2) - 1)
 }
 
 // begin returns where to start reading for a segment from a key frame: an earlier one,

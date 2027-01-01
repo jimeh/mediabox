@@ -105,22 +105,15 @@ static void check_bytes(int64_t at, const uint8_t *bytes, int length) {
 
 // --- the host ---
 
-static bool is_reader(const uint8_t *at) {
-    const uint8_t *readers = (const uint8_t *)input.readers;
-    return readers && at >= readers && at < readers + input.reader_count * sizeof *input.readers;
-}
-
 // Gives the end of the memory that a part of the module has for bytes of the file.
 static const uint8_t *end_of_buffer(const uint8_t *at) {
     Range *ranges[] = {&input.window, &input.loaded};
     for (int i = 0; i < 2; i++)
         if (at >= ranges[i]->bytes && at < ranges[i]->bytes + READ_MAX)
             return ranges[i]->bytes + READ_MAX;
-    for (int i = 0; input.readers && i < input.reader_count; i++) {
-        const Reader *reader = &input.readers[i];
-        if (at >= reader->bytes && at < reader->bytes + sizeof reader->bytes)
-            return reader->bytes + sizeof reader->bytes;
-    }
+    for (int i = 0; i < input.reader_count; i++)
+        if (at >= input.readers[i].bytes && at < input.readers[i].bytes + READ_MAX)
+            return input.readers[i].bytes + READ_MAX;
     return NULL;
 }
 
@@ -132,10 +125,7 @@ int32_t mediabox_read(int64_t offset, void *buffer, int32_t length) {
     const uint8_t *end = end_of_buffer(start);
     check(end && end - start >= length, "the answer can be larger than its buffer");
     // Nothing may look at what the host did not write, and at the rest of an older answer.
-    if (is_reader(start))
-        memset(start, 0xa5, end - start); // the module may write there later
-    else
-        __asan_poison_memory_region(start, end - start);
+    __asan_poison_memory_region(start, end - start);
 
     if (--file.requests < 0 || length > file.bytes) {
         check(!input.extra, "an extra read ends the run");
@@ -226,6 +216,8 @@ void *av_mallocz(size_t size) {
 }
 
 void *av_malloc(size_t size) {
+    if (input.places && size == READ_MAX)
+        return malloc(size);
     check(size == sizeof fake.buffer, "this is another buffer");
     return fake.buffer;
 }
@@ -332,10 +324,11 @@ int avformat_index_get_entries_count(const AVStream *st) {
 
 const AVIndexEntry *avformat_index_get_entry(AVStream *st, int index) {
     if (fake.next) {
+        check(!fake.mov.atom_depth, "this sample has no place yet");
         const AVIndexEntry *next = &fake.next[st->id - 1];
         return next->size ? next : NULL;
     }
-    check(fake.sample || input.readers, "nothing needs a sample here");
+    check(fake.sample || input.places, "nothing needs a sample here");
     return fake.sample && index >= 0 && index < SAMPLES ? fake.sample : NULL;
 }
 
@@ -383,7 +376,7 @@ static void read_heads(AVFormatContext *ic) {
     int64_t last = options.jump >> HEAD_BITS;
     fake.io.pub.buffer_size = 9 << 20;
     input_expect_jumps(ic);
-    check(fake.io.pub.buffer_size == (input.readers ? AHEAD : (int)sizeof fake.buffer),
+    check(fake.io.pub.buffer_size == (input.places ? AHEAD : (int)sizeof fake.buffer),
           "FFmpeg reads more than it has to");
 
     fake.format.read_packet = read_all_heads;
@@ -501,7 +494,7 @@ static void read_enough(int64_t offset, int64_t length) {
 
 // Reads fragments as FFmpeg does: some of the first track, then of each other one, and again.
 static void read_fragments(AVFormatContext *ic) {
-    enum { TRACKS = 10, FRAGMENTS = 4, TURNS = 16 };
+    enum { TRACKS = 10, FRAGMENTS = 4, TURNS = 16, HEAD = 3000 };
     AVIndexEntry next[TRACKS] = {0};
     int count = 1 + options.sounds % TRACKS;
     ic->nb_streams = count;
@@ -518,7 +511,10 @@ static void read_fragments(AVFormatContext *ic) {
     uint32_t random = options.jump;
     int64_t start = options.go_to & INT32_MAX;
     for (int i = 0; i < FRAGMENTS; i++) {
-        int64_t first[TRACKS + 1] = {start};
+        fake.mov.atom_depth = 1;
+        read_enough(start, HEAD);
+        fake.mov.atom_depth = 0;
+        int64_t first[TRACKS + 1] = {start + HEAD};
         for (int k = 0; k < count; k++) {
             random = (uint32_t)(random * UINT64_C(1664525) + 1013904223);
             next[k].pos = first[k];
@@ -540,8 +536,8 @@ static void read_fragments(AVFormatContext *ic) {
 }
 
 static void clear(void) {
-    free(input.readers);
-    free(input.needed);
+    for (int i = 0; i < input.reader_count; i++)
+        free(input.readers[i].bytes);
     memset(&film, 0, sizeof film);
     // The two ranges are large and cannot be read before a request has filled them.
     memset(&input, 0, offsetof(typeof(input), window));
@@ -569,11 +565,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     file.requests = options.requests ? options.requests : REQUESTS_MAX;
     input_start(file_size(), file.bytes, file.requests);
     if (options.go_to && !(options.flags & ENDS))
-        check(input_expect_places(options.sounds % 10) >= 0, "there is no memory");
+        input_expect_places();
     AVFormatContext *ic = NULL;
     if (input_open(&ic, 0x34706d) < 0) {
         check(!ic && !fake.io.pub.read_packet, "it did not free everything");
-        check(!input.position && (input.readers || (!input.window.length && !film.known)),
+        check(!input.position && (input.places || (!input.window.length && !film.known)),
               "something of the file is still there");
         if (input_open(&ic, 0x34706d) < 0)
             return 0;
@@ -585,7 +581,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             input_load(0, 1);
         typeof(film) before = film;
         input_close(&ic);
-        check(!ic && (input.readers || !film.known), "something of the file is still there");
+        check(!ic && (input.places || !film.known), "something of the file is still there");
         if (input_open(&ic, 0x34706d) < 0)
             return 0;
         check(input_requests() >= made, "it forgot some requests");
