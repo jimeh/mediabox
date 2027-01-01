@@ -60,7 +60,8 @@ func (c command) download(ctx context.Context, path string) (data []byte, err er
 	switch {
 	case response.StatusCode == http.StatusNotFound:
 		return nil, errors.New("there is no such release or file. " +
-			"With -from, fetch takes files that were built locally")
+			"Every version of mediabox has its files, but other commits may not. " +
+			"Use a version, or -from with files that were built locally")
 	case response.StatusCode != http.StatusOK:
 		return nil, fmt.Errorf("the server answered with %d %s",
 			response.StatusCode, http.StatusText(response.StatusCode))

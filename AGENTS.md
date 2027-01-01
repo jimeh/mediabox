@@ -81,12 +81,15 @@ program that is made from that module, or in wazero.
   succeeded. A new job that has to pass must be in its `needs`.
 - The built files are not in Git, but assets of a release. Tests get them from
   `testbed.BuiltFiles`, and callers of `New` from `cmd/fetch`.
-- The workflow "Release built files" makes the release after `SHA256SUMS` changed.
-  Never run `scripts/release-files.sh publish` yourself, and never change or delete a
-  release. `prepare <folder>` of that script is safe.
-- release-please makes the versions of the package, from the titles of the commits. Its
-  workflow stops while the built files of `main` are not released. Merging its pull
-  request makes a release, so never do that yourself.
+- They are released with the next version, and not when `SHA256SUMS` changes. So it is
+  normal that those of `main` are not released. "release-please" calls the workflow
+  "Release built files" for that. Never start it by hand unless you were asked to. Never
+  run `scripts/release-files.sh publish` yourself, and never change or delete a release.
+  `prepare <folder>` of that script is safe.
+- release-please makes the versions of the package, from the titles of the commits. Merging
+  its pull request releases the built files and the version without another step, so never
+  do that yourself. Until that release is done, nothing that changes `.github/workflows` may
+  be merged. `docs/build.md` says why.
 - It only makes a tag and a draft. The workflow "Release the program" attaches the program
   `mediabox` to the draft and publishes it. Never run `scripts/release-program.sh publish`
   yourself. `commit`, `prepare` and `test` are safe. Its part `test` also runs with the

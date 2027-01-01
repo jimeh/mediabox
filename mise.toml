@@ -92,6 +92,7 @@ run = "bash scripts/test-consumer.sh"
 description = "Test the scripts for updates, signing and releases, with a faked GitHub and faked tools of macOS. Linux"
 run = [
   "bash scripts/update-sources_test.sh",
+  "bash scripts/release-files_test.sh",
   "bash scripts/release-program_test.sh",
   "bash scripts/sign-program_test.sh",
   "bash scripts/set-up-signing_test.sh",
