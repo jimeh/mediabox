@@ -128,9 +128,9 @@ the list has, and reads on in requests of 256 KiB.
 | MP4 | 29 | 6.2 MB | 5.7 MB |
 
 - No byte is read twice in the test files, also if the pictures and each sound are far apart in a
-  fragment. The module keeps what FFmpeg needs next in each track. In files with many tracks, it can
-  read 64 KiB again when it goes on behind a track that you do not want, and more than that if there
-  are more than 32 tracks.
+  fragment. The module keeps what FFmpeg needs next in each track. Only files with many tracks are an
+  exception: the end of a request can be in a part that was read long before, which is less than
+  256 KiB and not a request more. With more than 32 tracks, whole requests can be made again.
 - What is read beside the segment is the start of the file, at least 1 second in front of it, and up
   to `SoundWait` and 1 second more behind it, or until each sound has passed the end.
 - **The header of an MP4 file without fragments describes every picture and every packet of sound.**
@@ -195,9 +195,10 @@ Therefore:
 - **Edit lists of MP4 are not applied.** Pictures that the original hides, mostly a few at the start, are
   shown, and everything after them keeps its time.
 - **Sound that is stored later than `SoundWait`** is missing. Raise it for such a file.
-- **The clock of a recording can start again.** What comes after that is refused or missing, and
-  `Part.Refused` is not 0. A segment can also end at the first of two key frames with the same time, or
-  begin at it if both are in one cluster of Matroska.
+- **The clock of a recording can start again.** What comes after that is refused or missing. Mostly
+  `Part.Refused` is then not 0, but pictures can also be missing without any sign: a segment ends at the
+  first key frame that has the time of its end or a later one. If two key frames have the same time and
+  are in one cluster of Matroska, a segment can also begin at the wrong one.
 - **A film that changes its size or codec settings in the middle** has the header of its start. Later
   pictures can then not be decoded.
 - **Packets of E-AC-3 with less than 6 blocks** are joined, because MP4 wants 6. At the end of a segment,

@@ -1535,6 +1535,15 @@ def fragments_with_many_tracks():
 
 
 @group("segments")
+def many_large_tables():
+    """The header has more places that the module looks at than it keeps at first, and FFmpeg reads all of it again."""
+    small = ["-c:v", "libx264", "-preset", "ultrafast", "-b:v", "20k"]
+    small += ["-g", 600, "-keyint_min", 600, "-sc_threshold", 0]
+    ff(*picture(480, "64x36", 10), *sound(480), *small, "-c:a", "aac", "-b:a", "16k", "-ac", 1, tmp("t.mp4"))
+    ff("-i", tmp("t.mp4"), "-map", "0:v", *["-map", "0:a"] * 18, "-c", "copy", out("many-large-tables.mp4"))
+
+
+@group("segments")
 def fragments_with_long_sizes():
     """The sizes of their heads have 64 bits. FFmpeg can only read that if each track says where its data is."""
     ff(

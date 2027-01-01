@@ -39,7 +39,8 @@ enum {
     KEYS_FAIL = 32,
     READS_HEADS = 64, // FFmpeg has read on to the end, for the heads of all fragments
     OPEN_AGAIN = 128,
-    ENDS = 256, // the whole file was read
+    ENDS = 256,      // the whole file was read
+    NO_MEMORY = 512, // for more than one range
 };
 
 enum {
@@ -217,7 +218,7 @@ void *av_mallocz(size_t size) {
 
 void *av_malloc(size_t size) {
     if (input.places && size == READ_MAX)
-        return malloc(size);
+        return options.flags & NO_MEMORY && input.reader_count ? NULL : malloc(size);
     check(size == sizeof fake.buffer, "this is another buffer");
     return fake.buffer;
 }
@@ -507,7 +508,7 @@ static void read_fragments(AVFormatContext *ic) {
     input_expect_jumps(ic);
     input_expect_much();
     memset(&seen, 0, sizeof seen);
-    seen.on = true;
+    seen.on = !(options.flags & NO_MEMORY);
     uint32_t random = options.jump;
     int64_t start = options.go_to & INT32_MAX;
     for (int i = 0; i < FRAGMENTS; i++) {
@@ -565,7 +566,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     file.requests = options.requests ? options.requests : REQUESTS_MAX;
     input_start(file_size(), file.bytes, file.requests);
     if (options.go_to && !(options.flags & ENDS))
-        input_expect_places();
+        check(input_expect_places() >= 0, "there is no memory");
     AVFormatContext *ic = NULL;
     if (input_open(&ic, 0x34706d) < 0) {
         check(!ic && !fake.io.pub.read_packet, "it did not free everything");

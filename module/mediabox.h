@@ -138,8 +138,8 @@ const uint8_t *input_load(int64_t offset, int length);
 const uint8_t *input_peek(int64_t offset, int length);
 // How many requests there were.
 int64_t input_requests(void);
-// Before the file is opened: it will be read from several places at once.
-void input_expect_places(void);
+// Before the file is opened: it will be read from several places at once. Gives a negative error.
+int input_expect_places(void);
 // From here on, each read is as large as it can be, because the file is read on for long. Only
 // after input_expect_places().
 void input_expect_much(void);

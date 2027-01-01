@@ -212,8 +212,9 @@ static int64_t lead_of(const Part *part, const Track *track) {
 // --- both jobs ---
 
 static int open_part(Part *part, uint64_t extension, const int64_t *numbers) {
-    input_expect_places();
-    int err = seek_open(&part->ic, extension);
+    int err = input_expect_places();
+    if (err >= 0)
+        err = seek_open(&part->ic, extension);
     if (err < 0)
         return err;
     const AVStream *film = film_choose(part->ic, numbers[NUMBER_FILM]);

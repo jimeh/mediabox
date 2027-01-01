@@ -79,8 +79,16 @@ void input_expect_jumps(AVFormatContext *ic) {
     input.jumps = ic;
 }
 
-void input_expect_places(void) {
+static bool add_reader(void) {
+    uint8_t *bytes = av_malloc(READ_MAX);
+    if (bytes)
+        input.readers[input.reader_count++].bytes = bytes;
+    return bytes;
+}
+
+int input_expect_places(void) {
     input.places = true;
+    return add_reader() ? 0 : AVERROR(ENOMEM);
 }
 
 void input_expect_much(void) {
@@ -189,10 +197,12 @@ static void mark_needed(bool *needed, int64_t offset) {
 }
 
 // Gives the one that was not used for the longest time of those without what FFmpeg needs next, or
-// one more if they all have some of it. NULL if there is no memory.
+// one more if they all have some of it. As long as nobody knows what it needs, that is everything
+// that was not passed.
 static Reader *free_reader(void) {
     bool needed[READERS_MAX] = {false};
-    if (input.jumps && fragments_places_known(input.jumps)) {
+    bool known = input.jumps && fragments_places_known(input.jumps);
+    if (known) {
         mark_needed(needed, fragments_next_head(input.jumps));
         for (unsigned i = 0; i < input.jumps->nb_streams; i++)
             mark_needed(needed, fragments_next_sample(input.jumps, i));
@@ -203,14 +213,10 @@ static Reader *free_reader(void) {
         if (needed[i] < needed[oldest] || (needed[i] == needed[oldest] && older))
             oldest = i;
     }
-    if (input.reader_count < READERS_MIN || (needed[oldest] && input.reader_count < READERS_MAX)) {
-        uint8_t *bytes = av_malloc(READ_MAX);
-        if (!bytes)
-            return NULL;
-        oldest = input.reader_count++;
-        input.readers[oldest].bytes = bytes;
-    }
-    return &input.readers[oldest];
+    bool keep = known ? needed[oldest] : input.readers[oldest].used > 0;
+    bool more = input.reader_count < READERS_MIN || (keep && input.reader_count < READERS_MAX);
+    // Without the memory for one more, some is read again.
+    return &input.readers[more && add_reader() ? input.reader_count - 1 : oldest];
 }
 
 // Gives where the next bytes behind an offset begin that were read already. The first of them may
@@ -246,10 +252,6 @@ static Reader *read_on(const Reader *before, int64_t offset, int *err) {
     int length = (int)FFMIN(next_length(before), next_read(offset) - offset);
     int64_t first = before ? before->first : offset;
     Reader *reader = free_reader(); // which can be the same one
-    if (!reader) {
-        *err = AVERROR(ENOMEM);
-        return NULL;
-    }
     reader->length = 0;
     *err = request(offset, reader->bytes, length);
     if (*err < 0)

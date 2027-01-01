@@ -240,7 +240,9 @@ void log_warning(const char *text) {
 void input_start_extra(void) {}
 void input_expect_much(void) {}
 
-void input_expect_places(void) {}
+int input_expect_places(void) {
+    return 0;
+}
 
 bool log_ended_early(void) {
     check(!is_mp4(), "this says nothing about MP4");

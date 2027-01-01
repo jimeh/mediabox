@@ -103,6 +103,18 @@ func (r *reads) twice() int64 {
 	return twice
 }
 
+// again returns how many requests began at bytes that were read before. Bytes that are only read
+// twice at the end of a request cost no more requests.
+func (r *reads) again() int {
+	count := 0
+	for i, x := range r.ranges {
+		if slices.ContainsFunc(r.ranges[:i], func(y [2]int64) bool { return y[0] <= x[0] && x[0] < y[1] }) {
+			count++
+		}
+	}
+	return count
+}
+
 // A segment in the middle of two hours needs its own part of the file, and little more.
 func TestSegmentReadsLittle(t *testing.T) {
 	const request = 256 << 10
@@ -164,13 +176,15 @@ func TestSegmentReadsNothingTwice(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v, %+v", err, report)
 		}
-		// FFmpeg looks at each of many tracks first. The module forgets those that nobody wants, and
-		// reading another one can go on into the next. That is no request more.
-		looked := int64(0)
-		if tracks > 16 {
-			looked = 64 << 10
+		if again := seen.again(); again > 0 {
+			t.Errorf("%d of %d requests began at bytes that were read before", again, report.Requests)
 		}
-		if twice := seen.twice(); twice > looked {
+		// The module forgets what nobody needs, and with many tracks one read can go on into that.
+		end := int64(0)
+		if tracks > 16 {
+			end = 256 << 10
+		}
+		if twice := seen.twice(); twice > end {
 			t.Errorf("%d bytes of %d were read twice, in %d requests", twice, report.ReadBytes, report.Requests)
 		}
 		if most := report.ReadBytes/(128<<10) + 10 + tracks; report.Requests > most {
@@ -187,6 +201,7 @@ func TestSegmentReadsNothingTwice(t *testing.T) {
 		{"segments", "fragments-with-many-key-frames.mp4", 3},
 		{"segments", "fragments-with-many-tracks.mp4", 31},
 		{"segments", "fragments-with-long-sizes.mp4", 2},
+		{"segments", "many-large-tables.mp4", 19},
 		{"segments", "h264-444-old-x264-short-groups.mkv", 2}, // is opened twice
 	} {
 		for name, tracks := range map[string]mediabox.Tracks{"every sound": everySound, "one sound": {Sound: []int{1}}} {
