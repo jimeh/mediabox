@@ -11,7 +11,8 @@ import (
 
 // Limits end a run that needs more than the caller wants to give. A field that
 // is zero has the value of DefaultLimits, or of DefaultKeyFrameLimits for
-// Engine.KeyFrames. There is no way to turn a limit off.
+// Engine.KeyFrames and DefaultSegmentLimits for Engine.WriteSegment. There is no way
+// to turn a limit off.
 type Limits struct {
 	// Memory is the memory of the module, in bytes. It is rounded down to 64 KiB
 	// and can be at most 1 GiB. The runner itself needs some more. With Wazero, a
@@ -26,7 +27,7 @@ type Limits struct {
 	// Output is the size of everything that the module returns, in the form that
 	// it returns it, with its warnings.
 	Output int64
-	// Work is the time without waiting for Source.ReadAt.
+	// Work is the time without waiting for Source.ReadAt or for an io.Writer.
 	Work time.Duration
 	// Total is the whole time.
 	Total time.Duration
@@ -49,9 +50,22 @@ func DefaultLimits() Limits {
 // DefaultKeyFrameLimits returns limits that are enough to list the key frames of
 // nearly every file of this size, also if it has to be read from start to end:
 // 256 MiB of memory, 64 MiB and twice the size of the file in requests of 64 KiB,
-// 16 MiB of output, 30 seconds of work and 10 more for each GiB, and in all 5
+// 22 MiB of output, 30 seconds of work and 10 more for each GiB, and in all 5
 // minutes and 2 more for each GiB.
 func DefaultKeyFrameLimits(size int64) Limits {
+	return limitsFor(size, 22<<20)
+}
+
+// DefaultSegmentLimits returns limits that are enough to make any segment of nearly
+// every file of this size, also one that has the whole film. They are those of
+// DefaultKeyFrameLimits with an output of 16 MiB and the size of the file, because the
+// packets are copied and the muxer adds a few bytes to each.
+func DefaultSegmentLimits(size int64) Limits {
+	return limitsFor(size, grow(16<<20, 1, max(size, 0)))
+}
+
+// limitsFor returns limits for a job that can read the whole file.
+func limitsFor(size, output int64) Limits {
 	size = max(size, 0)
 	const perGiB = 1 << 10 // MiB
 	bytes := grow(64<<20, 2, size)
@@ -59,7 +73,7 @@ func DefaultKeyFrameLimits(size int64) Limits {
 		Memory:    256 << 20,
 		ReadBytes: bytes,
 		Requests:  bytes / (64 << 10),
-		Output:    16 << 20,
+		Output:    output,
 		Work:      time.Duration(grow(int64(30*time.Second), int64(10*time.Second/perGiB), size>>20)),
 		Total:     time.Duration(grow(int64(5*time.Minute), int64(2*time.Minute/perGiB), size>>20)),
 	}

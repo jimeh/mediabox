@@ -1,0 +1,121 @@
+# Where segments are not as the original, and why. TestSegments fails for a difference that is
+# not here, and for a line that is not needed any more.
+#
+# file | what | difference | reason
+
+# An open group of pictures: these are shown before the key frame and refer to pictures before it. They
+# are there when the segments are joined, and a player that begins with the key frame leaves them out.
+hevc-reordered-pictures.mkv | segment 1 alone | 5 of 240 missing | open group of pictures
+hevc-reordered-pictures.mkv | segment 2 alone | 5 of 244 missing | open group of pictures
+hevc-sets-only-in-pictures.mkv | segment 1 alone | 3 of 96 missing | open group of pictures
+hevc-sets-only-in-pictures.mkv | segment 4 alone | 3 of 99 missing | open group of pictures
+frame-rate-not-stated.mkv | segment 1 alone | 3 of 96 missing | open group of pictures
+frame-rate-not-stated.mkv | segment 4 alone | 3 of 99 missing | open group of pictures
+mp4_iibbibb_editlist_videoonly.mp4 | segment 1 alone | 2 of 6 missing | open group of pictures
+mp4_iibbibb_editlist_videoonly.mp4 | segment 2 alone | 2 of 3 missing | open group of pictures
+h264-open-groups.mkv | segment 1 alone | 2 of 50 missing | open group of pictures
+h264-open-groups.mkv | segment 9 alone | 1 of 49 missing | open group of pictures
+h264-open-groups.mp4 | segment 1 alone | 2 of 50 missing | open group of pictures
+h264-open-groups.mp4 | segment 9 alone | 1 of 49 missing | open group of pictures
+hevc-eac3.mkv | segment 1 alone | 3 of 48 missing | open group of pictures
+hevc-eac3.mkv | segment 9 alone | 3 of 51 missing | open group of pictures
+hevc-eac3.mp4 | segment 1 alone | 3 of 48 missing | open group of pictures
+hevc-eac3.mp4 | segment 9 alone | 3 of 51 missing | open group of pictures
+hevc-eac3-fragments.mp4 | segment 1 alone | 3 of 48 missing | open group of pictures
+hevc-eac3-fragments.mp4 | segment 9 alone | 3 of 51 missing | open group of pictures
+dolby-vision-two-layers.mkv | segment 1 alone | 3 of 48 missing | open group of pictures
+dolby-vision-two-layers.mkv | segment 9 alone | 3 of 51 missing | open group of pictures
+mp4_sample_vvc.mp4 | segment 1 alone | 23 of 24 missing | open group of pictures
+
+# Browsers refuse the whole film if the header has this profile, so the header only says HDR10.
+dolby-vision-two-layers.mkv | description of 0 | dolbyvision is <nil> and not {Profile:7 Level:1 Compatibility:6 RPU:true EL:true BL:true} | played as HDR10
+dolby-vision-two-layers.mkv | header of 0 | dolbyvision is <nil> and not {Profile:7 Level:1 Compatibility:6 RPU:true EL:true BL:true} | played as HDR10
+
+# Edit lists are not applied yet, so pictures that the original hides are shown.
+mp4-hidden-start.mp4 | pictures | 36 added | edit list
+mp4_iibbibb_editlist_videoonly.mp4 | pictures | 1 added | edit list
+mp4_sample_edit_list.mp4 | pictures | 9 added | edit list
+mp4_sample_edit_list_only_preroll_sync_sample.mp4 | pictures | 1 added | edit list
+
+# Sound that is stored later than SoundWait allows. The default is 3 s, which finds all up to that and
+# most up to 4 s, and here it is 5 s.
+sound-stored-very-late.mkv | sound 1 | 186 of 938 missing | stored 5 s late
+sound-stored-very-late.mkv | sound 1, times of decoding | leaves a hole of up to 1000 ms | stored 5 s late
+
+# What MP4 cannot store.
+truehd-packet-without-time.mkv | sound 1 | left out | TrueHD
+light-level-too-high.mkv | header of 0 | light is {MaxCLL:5 MaxFALL:400} and not {MaxCLL:0 MaxFALL:400} | the header says 2^31+5, and MP4 has 16 bits for it
+light-level-too-high.mkv | description of 0 | light is {MaxCLL:5 MaxFALL:400} and not {MaxCLL:0 MaxFALL:400} | the same
+
+mp4_hdr10-video-with-sdr-container.mp4 | header of 0 | mastering is <nil> and not {Red:{X:{Num:7500 Den:50000} Y:{Num:3000 Den:50000}} Green:{X:{Num:34000 Den:50000} Y:{Num:16000 Den:50000}} Blue:{X:{Num:13250 Den:50000} Y:{Num:34500 Den:50000}} White:{X:{Num:15635 Den:50000} Y:{Num:16450 Den:50000}} Min:{Num:0 Den:0} Max:{Num:0 Den:0}} | the brightness is not known, and MP4 only has it together with the colours
+
+# A packet of E-AC-3 in MP4 has 6 blocks, so FFmpeg joins 3 packets of this file. What is left of them at
+# the end of a segment is lost.
+eac3-short-packets.mkv | sound 1 | 1875 of 1875 missing, 620 added | 3 packets are joined into one
+eac3-short-packets.mkv | sound 1, times of decoding | do not fit together in 8 places, leaves a hole of up to 30 ms | a rest of up to 2 packets is lost between segments
+
+# The header has read on until it found packets of this sound, and the facts of the file have not.
+sound-only-in-the-middle.mkv | description of 2 | layout is stereo and not unknown | the sound starts at 13 s
+sound-only-in-the-middle.mkv | description of 3 | layout is stereo and not unknown | the sound starts at 13 s
+
+# Pictures are shown at the right times. But Matroska does not say when they are decoded, and for the
+# first one of a segment, that depends on the pictures after it. So the segment before does not know where
+# its last picture has to end, and takes the length that the file says.
+frame-rate-not-stated.mkv | pictures, times of decoding | do not fit together in 4 places | the length is off by 1 ms
+h264-open-groups.mkv | pictures, times of decoding | do not fit together in 4 places | the length is off by 1 ms
+hevc-reordered-pictures.mkv | pictures, times of decoding | do not fit together in 2 places | the length is off by 1 ms
+pictures-not-evenly-spaced.mkv | pictures, times of decoding | leaves a hole of up to 330 ms | the file says 40 ms for each picture
+cues-in-seconds.mkv | pictures, times of decoding | leaves a hole of up to 1970 ms | the file says 40 ms for each picture
+long-matroska.mkv | pictures, times of decoding | do not fit together in 4 places, leaves a hole of up to 30 ms | each minute starts again with a picture that is 62 ms after the one before, and the file says 42
+
+# FFmpeg does not say which channels these are when it reads Opus from MP4. The header only has their number,
+# and the order of Vorbis.
+av1-opus.mkv | description of 1 | layout is unknown and not 5.1 | the same
+av1-opus-starts-late.mkv | description of 1 | layout is unknown and not 5.1 | the same
+fragments-sound-in-iamf.mp4 | description of 1 | layout is unknown and not stereo | the header of Opus only has the number of channels
+
+# The file says other times from the middle on. FFmpeg only knows that there when it has read the second
+# half, and then shows all pictures later. A segment of the first half does not read that.
+fragments-times-reordered-later.mp4 | pictures | 1437 moved, by at most -250.3 ms | the shift of the times changes in the middle
+fragments-times-reordered-later.mp4 | segment 1 alone | 6 of 96 missing, 6 added, 90 moved, by at most -250.3 ms | the shift of the times changes in the middle
+fragments-times-reordered-later.mp4 | segment 14 alone | 1 of 96 missing, 93 moved, by at most -41.7 ms | the shift of the times changes in the middle
+
+# The film does not say which colours it has, and MP4 only has the range together with those.
+mp4_sample_with_fake_auxiliary_tracks_interleaved_with_primary_video_tracks.mp4 | header of 0 | range is unknown and not pc | the colours are not known
+mp4_sample_with_increasing_timestamps.mp4 | header of 0 | range is unknown and not pc | the colours are not known
+mov-only-key-frames.mov | header of 0 | range is unknown and not pc | the colours are not known
+mov-only-key-frames-listed-as-none.mov | header of 0 | range is unknown and not pc | the colours are not known
+
+
+# Damaged files.
+fragments-cut-off.mp4 | segment 14 | cut short | the file ends there
+fragments-cut-off-in-a-head.mp4 | segment 14 | cut short | the file ends there
+mp4-cut-off.mp4 | segment 7 | cut short | the file ends there
+mp4-cut-off-behind-the-keys.mp4 | segment 4 | cut short | the file ends there
+mp4-keys-not-listed-cut-off.mp4 | segment 2 | cut short | the file ends there
+mp4-only-key-frames-cut-off.mp4 | segment 0 | cut short | the file ends there
+fragments-too-many-samples.mp4 | segments | [7] of 8 fail: memory | a fragment says that it has 12 million samples
+fragments-too-many-samples.mp4 | pictures | 767 of 1439 missing | the same
+fragments-too-many-samples.mp4 | sound 1 | 6525 of 6744 missing | the same
+fragments-start-damaged.mp4 | pictures | 48 of 1391 missing, 48 added | FFmpeg shows the pictures of the damaged fragment in place of 48 others, and the segments have those
+mp4_sample_edit_list_no_sync_frame_before_edit.mp4 | pictures | 9 of 68 missing | no key frame is before these, so no decoder can show them as they were
+mp4-samples-in-another-file.mp4 | header | no key frame | the samples are in another file
+mp4-samples-in-another-file.mp4 | sound 1 | left out | the samples are in another file
+mp4_sample_missing_stsd.mp4 | sound 1 | left out | nothing describes this track
+
+# The clock starts again in the middle, and a player cannot know where. The muxer refuses what comes
+# before the last packet.
+cues-clock-restarts.mkv | segments | 778 packets refused | the clock starts again
+cues-clock-restarts.mkv | pictures | 719 of 1439 missing | the clock starts again
+cues-clock-restarts.mkv | sound 1 | 938 of 1875 missing | the clock starts again
+cues-clock-restarts.mkv | segment 7 alone | 719 of 767 missing | the clock starts again
+cues-clock-restarts-shifted.mkv | segments | 777 packets refused | the clock starts again
+cues-clock-restarts-shifted.mkv | pictures | 719 of 1439 missing, 1 added | the clock starts again
+cues-clock-restarts-shifted.mkv | sound 1 | 937 of 1875 missing | the clock starts again
+cues-clock-restarts-shifted.mkv | segment 7 alone | 719 of 767 missing, 1 added | the clock starts again
+
+# Two of its times come again. No segment of this test can start at one that is not later than those
+# before it, so the last one has all three, and only the first can be shown.
+time-comes-again.mkv | pictures | 3 of 6 missing | the times go back
+time-comes-again.mkv | pictures, times of decoding | goes back by up to 2050 ms, leaves a hole of up to 1970 ms | the times go back
+time-comes-again.mkv | segment 3 alone | 2 of 5 missing | the times go back

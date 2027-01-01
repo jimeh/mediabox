@@ -124,11 +124,16 @@ run = "bash scripts/test-c.sh"
 
 # One after the other, because Go fuzzes one target at a time.
 [tasks.fuzz]
-description = "Look for output of the native program that breaks the Go code, for a minute"
+description = "Look for output of the native program that breaks the Go code, 30 seconds for each test"
 run = [
   "go test -run='^$' -fuzz='^FuzzProgram$' -fuzztime=30s .",
   "go test -run='^$' -fuzz='^FuzzRecords$' -fuzztime=30s .",
+  "go test -run='^$' -fuzz='^FuzzBoxes$' -fuzztime=30s .",
 ]
+
+[tasks.player]
+description = "Play files in a browser from segments, to test by hand. Needs the built files"
+run = "go run ./tools/player"
 
 [tasks.build]
 description = "Build the module and all native programs, and write their checksums"

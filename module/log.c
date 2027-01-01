@@ -55,8 +55,16 @@ static bool repeats_too_often(const char *template) {
     return true;
 }
 
+static bool ended_early;
+
+bool log_ended_early(void) {
+    return ended_early;
+}
+
 static void on_message(void *context, int level, const char *format, va_list args) {
+    static const char early[] = "File ended prematurely";
     (void)args;
+    ended_early |= is_constant(format) && !strncmp(format, early, sizeof early - 1);
     level &= 0xff; // the rest is a colour
     if (level > AV_LOG_WARNING || !is_constant(format) || !strcmp(format, "%s") ||
         repeats_too_often(format))

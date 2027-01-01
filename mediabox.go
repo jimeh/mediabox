@@ -312,7 +312,7 @@ func keepsList(reason Reason) bool {
 	switch reason {
 	case ReasonTime, ReasonWork, ReasonMemory, ReasonBytes, ReasonRequests, ReasonOutput, ReasonInvalid:
 		return true
-	case ReasonCanceled, ReasonStorage, ReasonOutside, ReasonNoStream, ReasonUnsupported, ReasonFailed,
+	case ReasonCanceled, ReasonStorage, ReasonWriter, ReasonOutside, ReasonNoStream, ReasonUnsupported, ReasonFailed,
 		ReasonTrap, ReasonCrash, ReasonProtocol, ReasonStart, ReasonClosed:
 	}
 	return false

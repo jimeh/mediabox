@@ -1,6 +1,11 @@
 // The one file that the host offers, as FFmpeg's input. All reads go through one window, so that
-// looking at the boxes of a file and opening it need no more requests than opening it. A search
-// through the file has a second range, because its reads in between would replace the window.
+// looking at the boxes of a file and opening it need no more requests than opening it. There is a
+// second range. A search through the file uses it, because its reads in between would replace the
+// window.
+//
+// A segment is read from several places at once: in a fragment, the pictures and each sound are far
+// apart, and FFmpeg goes from one to the other. So there are more ranges, and one is only given up
+// when FFmpeg does not go on there in any track.
 #include <string.h>
 
 #include <libavformat/avio_internal.h>
@@ -9,13 +14,28 @@
 
 #include "mediabox.h"
 
-enum { READ_NORMAL = 64 << 10 };
+enum {
+    READ_NORMAL = 64 << 10,
+    READERS_MIN = 16,
+    READERS_MAX = 68, // for 32 tracks and the head behind them. With more, some is read again
+    AHEAD = 8 << 10,  // what FFmpeg reads ahead in a segment of MP4
+};
 
 typedef struct Range {
     int64_t start;
     int length;
     uint8_t bytes[READ_MAX];
 } Range;
+
+// What was read from one place.
+typedef struct Reader {
+    int64_t first; // where that began, so that no other place reads it again
+    int64_t start;
+    int length;
+    int asked;    // the length of the last request
+    int64_t used; // the last time
+    uint8_t *bytes;
+} Reader;
 
 static struct {
     int64_t size, position;
@@ -24,7 +44,13 @@ static struct {
     bool over;        // the host has ended the run
     bool extra;       // stop before a limit would end the run
     bool complete;    // no extra read has failed
+    bool much;        // read on for long
     int normal;       // how much a normal read asks for
+    bool places;      // it is a segment or its header, and uses the readers
+    Reader readers[READERS_MAX];
+    int reader_count;
+    int64_t uses;
+    const AVFormatContext *jumps; // FFmpeg knows where it goes on in this file
     Range window, loaded;
 } input;
 
@@ -48,8 +74,25 @@ void input_reset(AVFormatContext *ic) {
 void input_expect_jumps(AVFormatContext *ic) {
     FFIOContext *io = ffiocontext(ic->pb);
     // The buffer itself stays as large as it is, with what is in it.
-    ic->pb->buffer_size = io->orig_buffer_size = READ_NORMAL;
-    io->short_seek_threshold = READ_NORMAL / 2;
+    ic->pb->buffer_size = io->orig_buffer_size = input.places ? AHEAD : READ_NORMAL;
+    io->short_seek_threshold = input.places ? 0 : READ_NORMAL / 2;
+    input.jumps = ic;
+}
+
+static bool add_reader(void) {
+    uint8_t *bytes = av_malloc(READ_MAX);
+    if (bytes)
+        input.readers[input.reader_count++].bytes = bytes;
+    return bytes;
+}
+
+int input_expect_places(void) {
+    input.places = true;
+    return add_reader() ? 0 : AVERROR(ENOMEM);
+}
+
+void input_expect_much(void) {
+    input.much = true;
 }
 
 bool input_complete(void) {
@@ -92,10 +135,14 @@ static int request(int64_t offset, uint8_t *buffer, int length) {
     return read;
 }
 
-// Gives how many bytes of the range there are from an offset on.
+// Gives how many bytes of a range there are from an offset on.
+static int bytes_from(int64_t start, int length, int64_t offset) {
+    int64_t skip = offset - start;
+    return skip >= 0 && skip < length ? length - (int)skip : 0;
+}
+
 static int bytes_at(const Range *range, int64_t offset) {
-    int64_t skip = offset - range->start;
-    return skip >= 0 && skip < range->length ? range->length - (int)skip : 0;
+    return bytes_from(range->start, range->length, offset);
 }
 
 // Storage can be slow to answer, so who reads on without a jump gets more and more at once. That is
@@ -106,17 +153,145 @@ static int normal_length(int64_t offset) {
     return goes_on && longer <= input.left_bytes ? longer : READ_NORMAL;
 }
 
-// Moves the window to an offset. Gives the bytes in it, 0 at the end of the file, or an error.
-static int fill_window(int64_t offset, int length) {
+// Moves the window to an offset, perhaps with as many bytes as are wanted. Gives the bytes in it, 0
+// at the end of the file, or an error.
+static int fill_window(int64_t offset, int wanted) {
     input.normal = normal_length(offset);
-    int least = input.extra ? READ_MAX : input.normal;
+    int length = FFMAX(input.extra ? READ_MAX : input.normal, FFMIN(wanted, READ_MAX));
     input.window.length = 0;
-    int read = request(offset, input.window.bytes, FFMAX(least, FFMIN(length, READ_MAX)));
+    int read = request(offset, input.window.bytes, length);
     if (read > 0) {
         input.window.start = offset;
         input.window.length = read;
     }
     return read;
+}
+
+// --- several places ---
+
+// Gives the one with the most bytes from an offset on, or else one that ends there.
+static Reader *reader_at(int64_t offset) {
+    Reader *best = NULL;
+    int most = -1;
+    for (int i = 0; i < input.reader_count; i++) {
+        Reader *reader = &input.readers[i];
+        int length = bytes_from(reader->start, reader->length, offset);
+        if (length > most &&
+            (length || (reader->length && offset == reader->start + reader->length))) {
+            best = reader;
+            most = length;
+        }
+    }
+    return best;
+}
+
+// Marks what has the bytes at an offset, and what goes on behind it.
+static void mark_needed(bool *needed, int64_t offset) {
+    for (int i = 0; i < 2 && offset >= 0; i++) {
+        const Reader *reader = reader_at(offset);
+        if (!reader)
+            return;
+        needed[reader - input.readers] = true;
+        offset = reader->start + reader->length;
+    }
+}
+
+// Gives the one that was not used for the longest time of those without what FFmpeg needs next, or
+// one more if they all have some of it. As long as nobody knows what it needs, that is everything
+// that was not passed.
+static Reader *free_reader(void) {
+    bool needed[READERS_MAX] = {false};
+    bool known = input.jumps && fragments_places_known(input.jumps);
+    if (known) {
+        mark_needed(needed, fragments_next_head(input.jumps));
+        for (unsigned i = 0; i < input.jumps->nb_streams; i++)
+            mark_needed(needed, fragments_next_sample(input.jumps, i));
+    }
+    int oldest = 0;
+    for (int i = 1; i < input.reader_count; i++) {
+        bool older = input.readers[i].used < input.readers[oldest].used;
+        if (needed[i] < needed[oldest] || (needed[i] == needed[oldest] && older))
+            oldest = i;
+    }
+    bool keep = known ? needed[oldest] : input.readers[oldest].used > 0;
+    bool more = input.reader_count < READERS_MIN || (keep && input.reader_count < READERS_MAX);
+    // Without the memory for one more, some is read again.
+    return &input.readers[more && add_reader() ? input.reader_count - 1 : oldest];
+}
+
+// Gives where the next bytes behind an offset begin that were read already. The first of them may
+// no longer be there, but whoever reads up to them seldom needs those.
+static int64_t next_read(int64_t offset) {
+    int64_t next = INT64_MAX;
+    for (int i = 0; i < input.reader_count; i++) {
+        const Reader *reader = &input.readers[i];
+        if (reader->length && reader->first > offset)
+            next = FFMIN(next, reader->first);
+        else if (reader->length && reader->start > offset)
+            next = FFMIN(next, reader->start);
+    }
+    return next;
+}
+
+// How much to ask for. Storage can be slow to answer, so who reads on gets more and more at once.
+static int next_length(const Reader *before) {
+    int longer = before ? FFMIN(2 * before->asked, READ_MAX) : READ_NORMAL;
+    if (input.much)
+        longer = READ_MAX;
+    return longer <= input.left_bytes ? longer : READ_NORMAL;
+}
+
+// Reads at an offset, where this reader ends if it is not NULL. Gives the one with the bytes, or
+// NULL after an error.
+static Reader *read_on(const Reader *before, int64_t offset, int *err) {
+    // Who reads on is past the one in front of this, so that is given up first. Otherwise a long
+    // table would replace all others.
+    for (int i = 0; before && i < input.reader_count; i++)
+        if (input.readers[i].start + input.readers[i].length == before->start)
+            input.readers[i].used = 0;
+    int length = (int)FFMIN(next_length(before), next_read(offset) - offset);
+    int64_t first = before ? before->first : offset;
+    Reader *reader = free_reader(); // which can be the same one
+    reader->length = 0;
+    *err = request(offset, reader->bytes, length);
+    if (*err < 0)
+        return NULL;
+    reader->first = first;
+    reader->start = offset;
+    reader->length = *err;
+    reader->asked = length;
+    // What was read before may begin where this ends. Then it all belongs together.
+    for (int i = 0; i < input.reader_count; i++)
+        if (input.readers[i].length && input.readers[i].first == offset + *err)
+            input.readers[i].first = first;
+    return reader;
+}
+
+// Gives the bytes at an offset and how many there are, or NULL at the end of the file or after an
+// error.
+static const uint8_t *read_place(int64_t offset, int *ready) {
+    input.uses++;
+    Reader *reader = reader_at(offset);
+    *ready = reader ? bytes_from(reader->start, reader->length, offset) : 0;
+    if (!*ready)
+        reader = read_on(reader, offset, ready);
+    if (!reader || *ready <= 0)
+        return NULL;
+    reader->used = input.uses;
+    return reader->bytes + (offset - reader->start);
+}
+
+// Looks at a few bytes, which can be in more than one of them.
+static const uint8_t *peek_places(int64_t offset, int length) {
+    static uint8_t joined[PEEK_MAX];
+    for (int done = 0, ready; done < length; done += ready) {
+        const uint8_t *bytes = read_place(offset + done, &ready);
+        if (!bytes)
+            return NULL;
+        ready = FFMIN(ready, length - done);
+        memcpy(joined + done, bytes, ready);
+    }
+    return joined;
 }
 
 const uint8_t *input_load(int64_t offset, int length) {
@@ -140,6 +315,8 @@ int64_t input_requests(void) {
 const uint8_t *input_peek(int64_t offset, int length) {
     if (offset < 0 || length > PEEK_MAX || offset > input.size - length)
         return NULL;
+    if (input.places)
+        return peek_places(offset, length);
     if (bytes_at(&input.loaded, offset) >= length)
         return input.loaded.bytes + (offset - input.loaded.start);
     if (bytes_at(&input.window, offset) < length && fill_window(offset, length) < length)
@@ -149,14 +326,20 @@ const uint8_t *input_peek(int64_t offset, int length) {
 
 static int read_packet(void *opaque, uint8_t *buffer, int length) {
     (void)opaque;
-    int ready = bytes_at(&input.window, input.position);
-    if (!ready) {
-        ready = fill_window(input.position, length);
-        if (ready <= 0)
-            return ready ? ready : AVERROR_EOF;
+    const uint8_t *from;
+    int ready;
+    if (input.places) {
+        from = read_place(input.position, &ready);
+    } else {
+        ready = bytes_at(&input.window, input.position);
+        if (!ready)
+            ready = fill_window(input.position, length);
+        from = ready > 0 ? input.window.bytes + (input.position - input.window.start) : NULL;
     }
+    if (ready <= 0)
+        return ready ? ready : AVERROR_EOF;
     length = FFMIN(length, ready);
-    memcpy(buffer, input.window.bytes + (input.position - input.window.start), length);
+    memcpy(buffer, from, length);
     input.position += length;
     return length;
 }
@@ -202,8 +385,11 @@ static void forget_file(AVIOContext *pb) {
     avio_context_free(&pb);
     input.position = 0;
     input.normal = 0;
-    input.window.length = 0;
-    input.loaded.length = 0;
+    input.jumps = NULL;
+    // A segment goes on in the same file, and can need again what was read.
+    if (input.places)
+        return;
+    input.window.length = input.loaded.length = 0;
     fragments_forget();
 }
 

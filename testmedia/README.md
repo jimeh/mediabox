@@ -12,6 +12,7 @@ testmedia/make.sh /some/folder              # the ordinary ones, 470 MB in all
 testmedia/make.sh /some/folder long         # long files and files with fragments
 testmedia/make.sh /some/folder hostile      # files that ask for much work or memory
 testmedia/make.sh /some/folder keys         # files only for the tests of key frames
+testmedia/make.sh /some/folder segments     # files only for the tests of segments
 testmedia/make.sh /some/folder ts-encrypted # one of them
 testmedia/public.sh /some/other/folder      # files that others published
 ```
@@ -28,7 +29,8 @@ These files make up the recipes:
   on purpose.
 - `Dockerfile` has the programs that make the files. They include GPL parts, and
   nothing of them gets into mediabox.
-- `ffprobe.Dockerfile` builds the `ffprobe` that the facts are compared with.
+- `ffmpeg.Dockerfile` builds the `ffprobe` that the facts are compared with, and the `ffmpeg` that
+  decodes the segments and the original.
 
 The packages from Debian have no fixed version, so files that are made at
 another time may differ in their bytes. The recipes check the property of a file
@@ -46,6 +48,7 @@ them in containers without a network.
 - `faults.txt` lists the recorded facts that are wrong, with the right ones.
 - `differences.txt` lists where mediabox says something else than `ffprobe`, and
   why.
+- `segments.txt` lists where joined or single segments are not as the original, and why.
 - `small.txt` names the files that are small enough for the other platforms, where
   CI has no Docker. The tests also run with a folder that has only these, given in
   `MEDIABOX_MEDIA`.
@@ -180,6 +183,31 @@ a wrong list. Their facts are not recorded.
 | `mov-only-key-frames.mov`, `mov-only-key-frames-listed-as-none.mov` | Motion JPEG, where every picture is a key frame. The list of key frames is missing or empty |
 | `mp4-samples-in-another-file.mp4` | The header says that the pictures and the sound are in another file |
 | `mp4-cut-off-behind-the-keys.mp4` | The header describes 20 s, but the file ends in a picture behind the last key frame |
+
+### Files for the segments
+
+The tests of segments also use the files above. These have what the others do not. Their facts are
+not recorded.
+
+| File | What is special |
+| --- | --- |
+| `av1-opus.mkv`, `av1-opus.mp4`, `vp9-vorbis.webm` | Codecs that browsers play |
+| `hevc-eac3.mkv`, `hevc-eac3.mp4`, `hevc-eac3-fragments.mp4` | Open groups of pictures in each container, and sound that the muxer can only describe from its packets |
+| `h264-open-groups.mkv`, `h264-open-groups.mp4` | Open groups of pictures in H.264 |
+| `h264-ac3-44100.mkv`, `h264-flac-96000.mkv`, `h264-mp3.mkv` | Packets whose length is no whole number of milliseconds, so Matroska rounds their times |
+| `fine-times.mp4` | The unit of its times is 100 ns |
+| `ac3-finer-clock.mp4` | The unit of time of its AC-3 is shorter than a sample |
+| `av1-opus-starts-late.mkv` | The times start at 30 s |
+| `sounds-stored-apart.mkv` | One sound is stored 0.8 s before its picture, and another one 2.6 s after it |
+| `sound-with-a-long-gap.mkv` | The sound has a gap of 6 s with so many bytes of pictures that a segment gets several fragments |
+| `h264-444-old-x264-short-groups.mkv` | As `h264-444-old-x264.mkv`, with a key frame each half a second and some of its sound in front of the first picture |
+| `eac3-short-packets.mkv` | Packets of E-AC-3 with less than the 6 blocks that one in MP4 has to have |
+| `sound-only-in-the-middle.mkv` | One sound exists for only a part of the film |
+| `sound-ends-early.mkv` | 100 MB in which a sound ends at the start. A segment that waits for its packets holds all others |
+| `compressed-tracks.mkv` | Pictures that are compressed with zlib, and sound without the bytes that all packets start with |
+| `fragments-with-film-without-times.mp4` | The film has no time in any fragment (`tfdt`) |
+| `fragments-offsets-below-zero.mp4` | Pictures are shown before the time at which they are decoded, as `negative_cts_offsets` makes them |
+| `dolby-vision-two-layers.mkv` | Dolby Vision of profile 7: each picture has those of a second layer, and metadata. The metadata is only filling |
 
 ### Public files
 

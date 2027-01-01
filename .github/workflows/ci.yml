@@ -94,9 +94,9 @@ jobs:
           build: scripts/image.sh mediabox-testmedia testmedia/Dockerfile
       - uses: $/.github/actions/image
         with:
-          name: mediabox-ffprobe
-          key: ${{ hashFiles('testmedia/ffprobe.Dockerfile') }}
-          build: scripts/image.sh mediabox-ffprobe testmedia/ffprobe.Dockerfile
+          name: mediabox-ffmpeg
+          key: ${{ hashFiles('testmedia/ffmpeg.Dockerfile') }}
+          build: scripts/image.sh mediabox-ffmpeg testmedia/ffmpeg.Dockerfile
       - run: mise run --skip-tools test:built
       - run: scripts/test-consumer.sh
       # Packs the program for all platforms as a release does, and runs that for Linux.

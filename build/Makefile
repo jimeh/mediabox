@@ -74,7 +74,8 @@ $(FFMPEG_LIBRARIES): ffmpeg/built ;
 WASI_EMULATED := process-clocks signal getpid mman
 WASI_LIBRARIES := $(addprefix -lwasi-emulated-,$(WASI_EMULATED))
 # log.o has to be the first one, see log.c.
-MODULE_OBJECTS := $(addprefix module/,log.o ending.o fragments.o io.o json.o keys.o nowasi.o packets.o picture.o probe.o run.o)
+MODULE_OBJECTS := $(addprefix module/,log.o ending.o film.o fragments.o io.o json.o keys.o nowasi.o order.o \
+	output.o packets.o picture.o probe.o run.o seek.o segment.o sets.o)
 MODULE_FLAGS := --target=wasm32-wasip1 -std=c17 -O3 -Wall -Wextra -Werror $(PREFIX_MAP)
 # 16384 pages are 1 GiB. The stack is first, so that running over its end is caught.
 LINK_FLAGS := --target=wasm32-wasip1 -Wl,--max-memory=1073741824 -Wl,--stack-first -Wl,--strip-all

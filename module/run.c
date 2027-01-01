@@ -5,7 +5,13 @@
 
 #include "mediabox.h"
 
-enum { JOB_PROBE = 1, JOB_PACKETS = 2, JOB_KEY_FRAMES = 3 };
+enum {
+    JOB_PROBE = 1,
+    JOB_PACKETS = 2,
+    JOB_KEY_FRAMES = 3,
+    JOB_HEADER = 4,
+    JOB_SEGMENT = 5,
+};
 
 // What the job is about. The host writes them before run(), and those that it leaves out are 0.
 static int64_t job_parameters[MAX_PARAMETERS];
@@ -58,5 +64,9 @@ __attribute__((export_name("run"))) int32_t run(int32_t job, int32_t flags, int6
         err = packets_run((uint64_t)extension);
     else if (job == JOB_KEY_FRAMES)
         err = keys_run((uint64_t)extension, job_parameters[0]);
+    else if (job == JOB_HEADER)
+        err = header_run((uint64_t)extension, job_parameters);
+    else if (job == JOB_SEGMENT)
+        err = segment_run((uint64_t)extension, job_parameters);
     return err < 0 ? error_code(err) : 0;
 }

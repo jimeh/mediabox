@@ -271,7 +271,9 @@ func TestKeyFramesUntilAnError(t *testing.T) {
 	from, frames := keyFramesFrom(1, 1), keyFrames(keyFrame(0, 0, 0), keyFrame(7, 1, -1))
 	origin := testbed.Script(nil).Record(from.kind, from.data)
 	begun := origin.Record(frames.kind, frames.data)
-	want := &KeyFrames{Stream: 1, FromIndex: true, Frames: []KeyFrame{{}, {Start: 7 * time.Microsecond, Time: 1, Position: -1}}}
+	want := &KeyFrames{Stream: 1, FromIndex: true, Frames: []KeyFrame{
+		{Fragment: -1}, {Start: 7 * time.Microsecond, Time: 1, Position: -1, Fragment: -1},
+	}}
 	for _, e := range []*Engine{
 		newTestEngine(t, Config{Program: testbed.Program(t, "script")}, builtFiles{}),
 		newTestEngine(t, Config{Backend: Wazero}, builtFiles{module: file(testbed.Guest)}),
@@ -286,7 +288,7 @@ func TestKeyFramesUntilAnError(t *testing.T) {
 			{"to the end", begun, Limits{}, "", want},
 			{"no key frame", origin, Limits{}, "", &KeyFrames{Stream: 1, FromIndex: true}},
 			{"no origin", nil, Limits{}, ReasonProtocol, nil},
-			{"output", begun.Record(frames.kind, frames.data), Limits{Output: 100}, ReasonOutput, want},
+			{"output", begun.Record(frames.kind, frames.data), Limits{Output: 120}, ReasonOutput, want},
 			{"bytes", begun.Read(0, 10).Read(0, 10), Limits{ReadBytes: 110}, ReasonBytes, want},
 			{"requests", begun.Read(0, 1).Read(0, 1), Limits{Requests: 2}, ReasonRequests, want},
 			{"memory", begun.Grow().Code(codeNoMemory), Limits{Memory: 4 << 20}, ReasonMemory, want},
@@ -355,7 +357,7 @@ func TestDefaultKeyFrameLimits(t *testing.T) {
 		{math.MaxInt64, math.MaxInt64, math.MaxInt64 >> 16, math.MaxInt64, math.MaxInt64},
 	} {
 		want := Limits{
-			Memory: 256 << 20, ReadBytes: test.bytes, Requests: test.requests, Output: 16 << 20,
+			Memory: 256 << 20, ReadBytes: test.bytes, Requests: test.requests, Output: 22 << 20,
 			Work: test.work, Total: test.total,
 		}
 		if got := DefaultKeyFrameLimits(test.size); got != want {

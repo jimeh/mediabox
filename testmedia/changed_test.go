@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -23,7 +24,7 @@ import (
 // files. Those that find something are written to the folder MEDIABOX_FOUND.
 func TestChangedFiles(t *testing.T) {
 	var originals []original
-	for _, m := range media(t, "files", "long") {
+	for _, m := range media(t, "files", "long", "segments") {
 		if m.size < 20<<20 {
 			originals = append(originals, original{name: m.name, data: ends([]byte(read(t, m.path)))})
 		}
@@ -122,16 +123,27 @@ func (c *changes) try(number uint64) {
 	limits := mediabox.Limits{Work: 10 * time.Second}
 	job := "probe"
 	var report mediabox.Report
+	var err error
+	var options mediabox.SegmentOptions
+	if number%6 == 3 {
+		options = someSegment(c, e, random, source, limits) // in a run of its own
+	}
 	start := time.Now()
-	switch number % 4 {
+	switch number % 6 {
 	case 0:
 		job = "packets"
-		_, report, _ = e.Packets(c.Context(), source, mediabox.PacketOptions{Limits: limits})
+		_, report, err = e.Packets(c.Context(), source, mediabox.PacketOptions{Limits: limits})
 	case 1:
 		job = "keyframes"
-		_, report, _ = e.KeyFrames(c.Context(), source, mediabox.KeyFrameOptions{Limits: limits})
+		_, report, err = e.KeyFrames(c.Context(), source, mediabox.KeyFrameOptions{Limits: limits})
+	case 2:
+		job = "header"
+		_, report, err = e.WriteHeader(c.Context(), source, io.Discard, mediabox.HeaderOptions{Limits: limits, Tracks: everySound})
+	case 3:
+		job = "segment"
+		_, report, err = e.WriteSegment(c.Context(), source, io.Discard, options)
 	default:
-		_, report, _ = e.Probe(c.Context(), source, mediabox.ProbeOptions{Limits: limits, Tags: true, CodecHeaders: true})
+		_, report, err = e.Probe(c.Context(), source, mediabox.ProbeOptions{Limits: limits, Tags: true, CodecHeaders: true})
 	}
 	took := time.Since(start)
 
@@ -158,7 +170,7 @@ func (c *changes) try(number uint64) {
 	}
 	c.Logf("%s: after %v, %+v", name, took, report)
 	if wrong {
-		c.Errorf("%s ended with %q, or exceeded a limit", name, report.Reason)
+		c.Errorf("%s ended with %v, or exceeded a limit", name, err)
 	}
 }
 

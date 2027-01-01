@@ -22,11 +22,12 @@ typedef struct __attribute__((packed)) Options {
     uint8_t missing;     // how many bytes each answer is too short
     uint8_t streams;     // that FFmpeg has found, their numbers start with 1, 255 is too many
     uint8_t sounds;      // a bit for each of the first 8 streams: a sound, and not a film
-    uint8_t flags;
+    uint16_t flags;
     uint8_t hole_bits;   // the file has a hole of 2^n zeros, 0 is none
     uint16_t hole_at;    // where it starts
     uint32_t jump;       // where FFmpeg reads, from the start and the end
     uint16_t answer_max; // the most bytes in an answer, 0 is no limit
+    uint32_t go_to;      // where FFmpeg shall go on, and not look for the end, 0 is none
 } Options;
 
 enum {
@@ -38,6 +39,8 @@ enum {
     KEYS_FAIL = 32,
     READS_HEADS = 64, // FFmpeg has read on to the end, for the heads of all fragments
     OPEN_AGAIN = 128,
+    ENDS = 256,      // the whole file was read
+    NO_MEMORY = 512, // for more than one range
 };
 
 enum {
@@ -46,6 +49,7 @@ enum {
     READ_BLOCK = 16 << 10,
     STREAMS_MAX = MAX_STREAMS + 4,
     SAMPLES = 9, // of the first track, in the fragments that FFmpeg has read
+    START_OF_FRAGMENT = 500,
 };
 
 static Options options;
@@ -56,6 +60,11 @@ static struct {
     int64_t requests, bytes; // that are left, as the host counts them
     int answers;
 } file;
+static struct {
+    bool on;
+    int count;
+    int64_t start[REQUESTS_MAX + 1], end[REQUESTS_MAX + 1];
+} seen; // what was read for a segment
 
 static int64_t file_size(void) {
     return file.length + file.hole;
@@ -97,15 +106,25 @@ static void check_bytes(int64_t at, const uint8_t *bytes, int length) {
 
 // --- the host ---
 
+// Gives the end of the memory that a part of the module has for bytes of the file.
+static const uint8_t *end_of_buffer(const uint8_t *at) {
+    Range *ranges[] = {&input.window, &input.loaded};
+    for (int i = 0; i < 2; i++)
+        if (at >= ranges[i]->bytes && at < ranges[i]->bytes + READ_MAX)
+            return ranges[i]->bytes + READ_MAX;
+    for (int i = 0; i < input.reader_count; i++)
+        if (at >= input.readers[i].bytes && at < input.readers[i].bytes + READ_MAX)
+            return input.readers[i].bytes + READ_MAX;
+    return NULL;
+}
+
 int32_t mediabox_read(int64_t offset, void *buffer, int32_t length) {
     check(offset >= 0 && offset < file_size() && length > 0 && length <= READ_MAX &&
               length <= file_size() - offset,
           "this is not in the file");
     uint8_t *start = buffer;
-    const Range *range = start >= input.loaded.bytes ? &input.loaded : &input.window;
-    const uint8_t *end = range->bytes + READ_MAX;
-    check(start >= range->bytes && start <= end && end - start >= length,
-          "the answer can be larger than its buffer");
+    const uint8_t *end = end_of_buffer(start);
+    check(end && end - start >= length, "the answer can be larger than its buffer");
     // Nothing may look at what the host did not write, and at the rest of an older answer.
     __asan_poison_memory_region(start, end - start);
 
@@ -121,6 +140,13 @@ int32_t mediabox_read(int64_t offset, void *buffer, int32_t length) {
     file.bytes -= read;
     __asan_unpoison_memory_region(start, read);
     copy_file(start, offset, read);
+    // It can end in what another track had long ago. That needs no more requests.
+    for (int i = 0; seen.on && i < seen.count; i++)
+        check(offset >= seen.end[i] || offset < seen.start[i], "it reads this twice");
+    if (seen.on && seen.count <= REQUESTS_MAX) {
+        seen.start[seen.count] = offset;
+        seen.end[seen.count++] = offset + read;
+    }
     return read;
 }
 
@@ -154,12 +180,15 @@ static struct {
     MOVContext mov;
     FFIOContext io;
     uint8_t buffer[READ_NORMAL];
-    AVStream streams[STREAMS_MAX], *list[STREAMS_MAX];
+    FFStream streams[STREAMS_MAX];
+    AVStream *list[STREAMS_MAX];
     AVCodecParameters parameters[STREAMS_MAX];
     MOVStreamContext samples; // of all streams
     AVPacket packet;
-    bool failed; // once
-    bool sound;  // the samples are IAMF, and FFmpeg still has what it reads them with
+    bool failed;          // once
+    bool sound;           // the samples are IAMF, and FFmpeg still has what it reads them with
+    AVIndexEntry *sample; // if the module looks at each of them
+    AVIndexEntry *next;   // for each stream, the one that FFmpeg reads next
 } fake;
 
 // What the header says about the samples is in the lowest bits of the jump, and then that the first
@@ -183,7 +212,13 @@ AVFormatContext *avformat_alloc_context(void) {
     return &fake.context;
 }
 
+void *av_mallocz(size_t size) {
+    return calloc(1, size);
+}
+
 void *av_malloc(size_t size) {
+    if (input.places && size == READ_MAX)
+        return options.flags & NO_MEMORY && input.reader_count ? NULL : malloc(size);
     check(size == sizeof fake.buffer, "this is another buffer");
     return fake.buffer;
 }
@@ -272,7 +307,7 @@ int avformat_open_input(AVFormatContext **context, const char *name, const AVInp
     ic->streams = fake.list;
     ic->nb_streams = options.streams == UINT8_MAX ? STREAMS_MAX : options.streams;
     for (unsigned i = 0; i < ic->nb_streams; i++) {
-        AVStream *st = fake.list[i] = &fake.streams[i];
+        AVStream *st = fake.list[i] = &fake.streams[i].pub;
         st->id = (int)i + 1;
         st->priv_data = &fake.samples;
         st->time_base = (AVRational){1, 48000};
@@ -284,8 +319,18 @@ int avformat_open_input(AVFormatContext **context, const char *name, const AVInp
 }
 
 int avformat_index_get_entries_count(const AVStream *st) {
-    check(st == &fake.streams[0], "this is another stream");
+    check(fake.sample || st == &fake.streams[0].pub, "this is another stream");
     return SAMPLES;
+}
+
+const AVIndexEntry *avformat_index_get_entry(AVStream *st, int index) {
+    if (fake.next) {
+        check(!fake.mov.atom_depth, "this sample has no place yet");
+        const AVIndexEntry *next = &fake.next[st->id - 1];
+        return next->size ? next : NULL;
+    }
+    check(fake.sample || input.places, "nothing needs a sample here");
+    return fake.sample && index >= 0 && index < SAMPLES ? fake.sample : NULL;
 }
 
 // --- the job, as far as probe.c does it with a fragmented file, and the part of keys.c ---
@@ -332,7 +377,8 @@ static void read_heads(AVFormatContext *ic) {
     int64_t last = options.jump >> HEAD_BITS;
     fake.io.pub.buffer_size = 9 << 20;
     input_expect_jumps(ic);
-    check(fake.io.pub.buffer_size == sizeof fake.buffer, "FFmpeg reads more than it has to");
+    check(fake.io.pub.buffer_size == (input.places ? AHEAD : (int)sizeof fake.buffer),
+          "FFmpeg reads more than it has to");
 
     fake.format.read_packet = read_all_heads;
     if (options.jump & IS_IAMF) {
@@ -341,7 +387,7 @@ static void read_heads(AVFormatContext *ic) {
     }
     ic->streams[0]->discard = AVDISCARD_ALL;
     int err = 0;
-    bool all_read = fragments_read_heads(ic, &fake.streams[0], &fake.packet, &err);
+    bool all_read = fragments_read_heads(ic, &fake.streams[0].pub, &fake.packet, &err);
     check(!fake.sound && err == (options.jump & NO_ERROR ? AVERROR_EOF : AVERROR_INVALIDDATA),
           "it does not say how this ended");
     check(!fake.mov.next_root_atom && !fake.mov.frag_index.complete,
@@ -365,7 +411,134 @@ static void read_heads(AVFormatContext *ic) {
     check(!memcmp(type, "mdat", 4), "there is no data behind the last head");
 }
 
+void ff_read_frame_flush(AVFormatContext *ic) {
+    check(ic == &fake.context, "this is another file");
+}
+
+static void go_to_fragment(AVFormatContext *ic) {
+    // FFmpeg has read the first fragment, and an index at the end of the file names another one.
+    MOVFragmentStreamInfo read = {.index_entry = 0}, named = {.index_entry = -1};
+    MOVFragmentIndexItem items[] = {
+        {.moof_offset = START_OF_FRAGMENT, .stream_info = &read, .nb_stream_info = 1},
+        {.moof_offset = 2 * START_OF_FRAGMENT, .stream_info = &named, .nb_stream_info = 1},
+    };
+    fake.mov.frag_index = (MOVFragmentIndex){.item = items, .nb_items = 2};
+    fake.streams[0].nb_index_entries = SAMPLES;
+    int64_t place = (int32_t)options.go_to;
+    FragmentJump jump = fragments_go_to(ic, place);
+    check((jump == JUMP_NOT_NEEDED) == (place == START_OF_FRAGMENT), "it is wrong about the first");
+    check((jump == JUMP_DONE) == !fake.streams[0].nb_index_entries, "it keeps or loses samples");
+    int64_t start = fake.mov.next_root_atom;
+    check(jump == JUMP_DONE || !start, "FFmpeg goes elsewhere");
+    if (jump == JUMP_DONE) {
+        uint8_t head[8];
+        check(start >= 0 && start <= file_size() - 8, "this is not in the file");
+        copy_file(head, start, 8);
+        check(!memcmp(head + 4, "moof", 4), "there is no fragment");
+        check(start == place || (start == place - 8 && AV_RB32(head) == 1), "this is another one");
+    }
+    check(fragments_place(ic, START_OF_FRAGMENT - 1) == -1, "this is in front of all fragments");
+    check(fragments_place(ic, INT64_MAX) == START_OF_FRAGMENT, "FFmpeg has not read this one");
+    fragments_seek_time(ic->streams[0], place);
+    fake.mov.frag_index = (MOVFragmentIndex){0};
+}
+
+// FFmpeg has given all packets, and the samples of the last fragment if its head was complete.
+static void look_at_end(AVFormatContext *ic) {
+    AVIndexEntry sample = {.pos = options.go_to, .size = options.jump % (1 << 20)};
+    int64_t head = options.jump >> HEAD_BITS;
+    fake.sample = &sample;
+    fake.mov.fragment.moof_offset = head;
+    for (unsigned i = 0; i < ic->nb_streams; i++)
+        ic->streams[i]->discard = options.sounds & 1 ? AVDISCARD_ALL : AVDISCARD_DEFAULT;
+    bool early = fragments_end_early(ic);
+    bool more = fragments_go_on(ic);
+    check(!more || (!(options.sounds & 1) && options.jump & SAMPLES_HERE &&
+                    sample.pos + sample.size <= file_size()),
+          "there is nothing more in the file");
+    fake.sample = NULL;
+    if (!(options.sounds & 1) && sample.pos + sample.size > file_size()) {
+        check(early, "a sample is behind the end");
+        return;
+    }
+    uint8_t box[8] = {0}, before[8] = {0};
+    if (head <= file_size() - 8)
+        copy_file(box, head, 8);
+    if (head >= 8 && head <= file_size() - 8)
+        copy_file(before, head - 8, 8);
+    bool starts = !memcmp(box + 4, "moof", 4);
+    bool longer = AV_RB32(before) == 1 && !memcmp(before + 4, "moof", 4);
+    if (head <= sample.pos || !head || (!starts && !longer))
+        check(!early, "there is nothing that was cut off");
+    else if (starts && AV_RB32(box) > 1 && !input.over) // others say it elsewhere
+        check(early == (AV_RB32(box) >= 8 && head + AV_RB32(box) > file_size()) || longer,
+              "it is wrong about the last head");
+    else if (!starts && !input.over)
+        check(early == (AV_RB64(box) >= 16 && AV_RB64(box) > (uint64_t)(file_size() - head + 8)),
+              "it is wrong about the last long head");
+}
+
+// Fills the buffer of FFmpeg until there is enough. That can give more, which FFmpeg forgets when
+// it jumps.
+static void read_enough(int64_t offset, int64_t length) {
+    static uint8_t bytes[AHEAD];
+    fake.io.pub.seek(NULL, offset, SEEK_SET);
+    while (length > 0) {
+        int read = fake.io.pub.read_packet(NULL, bytes, sizeof bytes);
+        if (read <= 0)
+            break;
+        check_bytes(offset, bytes, read);
+        offset += read;
+        length -= read;
+    }
+}
+
+// Reads fragments as FFmpeg does: some of the first track, then of each other one, and again.
+static void read_fragments(AVFormatContext *ic) {
+    enum { TRACKS = 10, FRAGMENTS = 4, TURNS = 16, HEAD = 3000 };
+    AVIndexEntry next[TRACKS] = {0};
+    int count = 1 + options.sounds % TRACKS;
+    ic->nb_streams = count;
+    for (int k = 0; k < count; k++) {
+        AVStream *st = fake.list[k] = &fake.streams[k].pub;
+        *st = (AVStream){.id = k + 1, .priv_data = &fake.samples};
+    }
+    fake.samples.pb = ic->pb;
+    fake.next = next;
+    input_expect_jumps(ic);
+    input_expect_much();
+    memset(&seen, 0, sizeof seen);
+    seen.on = !(options.flags & NO_MEMORY);
+    uint32_t random = options.jump;
+    int64_t start = options.go_to & INT32_MAX;
+    for (int i = 0; i < FRAGMENTS; i++) {
+        fake.mov.atom_depth = 1;
+        read_enough(start, HEAD);
+        fake.mov.atom_depth = 0;
+        int64_t first[TRACKS + 1] = {start + HEAD};
+        for (int k = 0; k < count; k++) {
+            random = (uint32_t)(random * UINT64_C(1664525) + 1013904223);
+            next[k].pos = first[k];
+            next[k].size = 1 + (random >> 8) % (random >> 31 ? 3 * READ_MAX : READ_NORMAL);
+            first[k + 1] = first[k] + next[k].size;
+        }
+        start = fake.mov.next_root_atom = first[count];
+        int turns = 1 + (random >> 8) % TURNS;
+        for (int turn = 1; turn <= turns; turn++)
+            for (int k = 0; k < count; k++) {
+                int64_t from = next[k].pos;
+                next[k].pos = first[k] + (first[k + 1] - first[k]) * turn / turns;
+                next[k].size = (int)(first[k + 1] - next[k].pos); // none after the last turn
+                read_enough(from, next[k].pos - from);
+            }
+    }
+    seen.on = false;
+    fake.next = NULL;
+}
+
 static void clear(void) {
+    for (int i = 0; i < input.reader_count; i++)
+        free(input.readers[i].bytes);
     memset(&film, 0, sizeof film);
     // The two ranges are large and cannot be read before a request has filled them.
     memset(&input, 0, offsetof(typeof(input), window));
@@ -392,10 +565,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     file.bytes = (options.read_blocks ? options.read_blocks : READ_BLOCKS) * READ_BLOCK;
     file.requests = options.requests ? options.requests : REQUESTS_MAX;
     input_start(file_size(), file.bytes, file.requests);
+    if (options.go_to && !(options.flags & ENDS))
+        check(input_expect_places() >= 0, "there is no memory");
     AVFormatContext *ic = NULL;
     if (input_open(&ic, 0x34706d) < 0) {
         check(!ic && !fake.io.pub.read_packet, "it did not free everything");
-        check(!input.position && !input.window.length && !film.track_count && !film.fragmented,
+        check(!input.position && (input.places || (!input.window.length && !film.known)),
               "something of the file is still there");
         if (input_open(&ic, 0x34706d) < 0)
             return 0;
@@ -407,7 +582,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             input_load(0, 1);
         typeof(film) before = film;
         input_close(&ic);
-        check(!ic && !film.track_count && !film.fragmented, "something of the file is still there");
+        check(!ic && (input.places || !film.known), "something of the file is still there");
         if (input_open(&ic, 0x34706d) < 0)
             return 0;
         check(input_requests() >= made, "it forgot some requests");
@@ -419,7 +594,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
           "this is another format");
     if (!(options.flags & NOT_MOV) && ic->nb_streams) {
         check(fragments_possible(ic) || !fragments_present(ic), "it forgot the fragments");
-        SampleTable table = fragments_sample_table(ic, &fake.streams[0]);
+        SampleTable table = fragments_sample_table(ic, &fake.streams[0].pub);
         bool here = options.jump & SAMPLES_HERE;
         // An empty list makes FFmpeg mark only the first sample, whatever else there is.
         bool marked = options.jump & (HAS_KEYS | ONLY_KEYS) && !(options.jump & EMPTY_LIST);
@@ -442,6 +617,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (options.flags & READS_HEADS && !(options.flags & NOT_MOV) && ic->nb_streams)
         read_heads(ic);
 
+    if (options.go_to && options.flags & ENDS && !(options.flags & NOT_MOV) && ic->nb_streams) {
+        look_at_end(ic);
+        return 0;
+    }
+    if (options.go_to && !(options.flags & NOT_MOV) && ic->nb_streams) {
+        go_to_fragment(ic);
+        read_fragments(ic);
+        return 0;
+    }
     input_start_extra();
     if (fragments_present(ic))
         fragments_read_end(ic, facts);
