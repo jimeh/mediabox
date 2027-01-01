@@ -563,8 +563,8 @@ static int64_t shift_of(const Segment *segment, const Track *track) {
 // Hands the packet that waits to the muxer, when the next one of its track is decoded at this time,
 // or is not known. Only inside of a fragment does the muxer take the distance to the next packet.
 // The last one keeps its own length, which in a file with rounded times is up to 1 ms too long or
-// too short, and a player can make a click of that. If a whole packet is missing, that is a gap of
-// the file, and stays. If the file has no lengths, that of the packet before says what a gap is.
+// too short, and a player can make a click of that. If a whole packet is missing, this is a gap of
+// the file, and no length is made up. If there are no lengths, that of the packet before is used.
 static int mux_waiting(Segment *segment, Track *track, int64_t next) {
     AVPacket *packet = track->waiting;
     track->waiting = NULL;

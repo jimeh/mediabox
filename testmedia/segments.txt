@@ -62,7 +62,7 @@ h264-open-groups.mkv | pictures, times of decoding | do not fit together in 4 pl
 hevc-reordered-pictures.mkv | pictures, times of decoding | do not fit together in 2 places | the length is off by 1 ms
 pictures-not-evenly-spaced.mkv | pictures, times of decoding | leaves a hole of up to 330 ms | the file says 40 ms for each picture
 cues-in-seconds.mkv | pictures, times of decoding | leaves a hole of up to 1970 ms | the file says 40 ms for each picture
-long-matroska.mkv | pictures, times of decoding | do not fit together in 4 places, leaves a hole of up to 30 ms | every 5 s a picture is 62 ms after the one before, and the file says 42
+long-matroska.mkv | pictures, times of decoding | do not fit together in 4 places, leaves a hole of up to 30 ms | each minute starts again with a picture that is 62 ms after the one before, and the file says 42
 
 # FFmpeg does not say which channels these are when it reads Opus from MP4. The header only has their number,
 # and the order of Vorbis.

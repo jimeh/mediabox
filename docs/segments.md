@@ -93,7 +93,8 @@ Every segment starts with a key frame, and the list has all of them. HLS and DAS
 about the same length, such as 6 seconds: go through the list, and start a new segment when that time
 has passed.
 
-The time of a segment in a playlist is the difference of `KeyFrame.Start`. For MP4, that is the time at
+The time of a segment in a playlist is the difference of `KeyFrame.Start`. The first segment also has
+all sound before its picture, so it starts at 0, where the file does. For MP4, that is the time at
 which the key frames are decoded. The list comes from the file, so expect that it is very long, and
 that its times go back or are far apart. In a damaged file, neighbouring key frames can have the same `Time`.
 No segment can start or end at the second one, because the module finds its place by the time. `WriteSegment`
@@ -204,9 +205,9 @@ Therefore:
   pictures can then not be decoded.
 - **Packets of E-AC-3 with less than 6 blocks** are joined, because MP4 wants 6. At the end of a segment,
   a rest of up to 27 ms can be lost. Files with such packets are rare.
-- **Pictures in Matroska** are shown at the right times. But if they are not evenly spaced, or those before a
-  key frame are stored behind it, there can be a hole between the times at which two segments are decoded, or
-  a step of 1 ms.
+- **Pictures in Matroska** are shown at the right times. But the file does not say when they are decoded, so
+  two segments can have a step of 1 ms between the times for that, or a hole if the pictures are not evenly
+  spaced.
 - **Sound that is stored very late can have a step of 1 ms between two segments.** Matroska rounds times to
   that, so each packet lasts until the next one starts. A segment does not wait longer than `SoundWait` to
   find out when that is.
@@ -217,4 +218,5 @@ Therefore:
 ## Try it in a browser
 
 [tools/player](../tools/player/README.md) makes a header, segments and a playlist from local files,
-and serves a page that plays them and looks for clicks between two segments. It is a tool for tests, and not a part of the package.
+and serves a page that plays them and looks for clicks between two segments. It is a tool for tests, and
+not a part of the package.
