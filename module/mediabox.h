@@ -150,6 +150,8 @@ void input_expect_much(void);
 AVStream *film_choose(AVFormatContext *ic, int64_t wanted);
 // Gives the start of the file in microseconds, which the times of the host count from.
 int64_t film_origin(const AVFormatContext *ic);
+// Whether that list has the times at which key frames are shown, and not those of decoding.
+bool film_keys_shown(const AVFormatContext *ic);
 // Gives the time of a key frame as the list of key frames has it, which is that of the index of the
 // format.
 int64_t film_key_time(const AVFormatContext *ic, const AVPacket *packet);
@@ -242,6 +244,9 @@ typedef struct Edits {
     // The first time of a hidden packet, the first of another one, and the first of a hidden one
     // that is behind all others. INT64_MAX if there is none.
     int64_t hidden_from, shown_from, shown_to;
+    // When the first packet is decoded, when the first one that is not hidden is, and how many
+    // steps of the shortest length fit between them.
+    int64_t first, decoded_from, hidden_steps;
 } Edits;
 // Without an edit list that FFmpeg has applied to all packets, nothing is hidden or unclear.
 Edits edits_read(const AVFormatContext *ic, AVStream *st);

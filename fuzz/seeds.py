@@ -591,8 +591,19 @@ SEGMENT = {
             for _ in range(20)
         )
     ),
-    "sound-stored-very-late": part(late=70, items=film_and_sound(groups=20)),
-    "sound-stored-very-late-in-samples": part(IN_SAMPLES, late=250, items=film_and_sound(groups=20)),
+    "sound-stored-very-late": part(late=70, items=thing(KEY_PICTURE) * 90),
+    "sound-stored-very-late-in-fragments": part(IN_FRAGMENTS, late=250, items=thing(KEY_PICTURE) * 90),
+    "sound-stored-very-late-with-a-gap": part(
+        flags=UNEVEN,
+        late=200,
+        cuts=(44, 45),
+        streams=2,
+        items=(thing(KEY_PICTURE, 255) + thing(0, 255) * 3) * 30
+        + thing(1)
+        + (thing(KEY_PICTURE, 255) + thing(0, 255) * 3) * 14
+        + thing(1)
+        + (thing(KEY_PICTURE, 255) + thing(0, 255) * 3) * 20,
+    ),
     "hidden-start": part(IN_SAMPLES, hidden=(9, 0), edits=1),
     "hidden-end": part(IN_SAMPLES, hidden=(0, 9), edits=1, flags=HIDDEN_SOUND),
     "hidden-at-both-ends": part(IN_SAMPLES, hidden=(15, 15), edits=2, cuts=(1, 9), start=-1),

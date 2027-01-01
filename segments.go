@@ -25,6 +25,10 @@ type Part struct {
 	// found no packet, if it needs one to describe it. The ID of a track in the MP4 is
 	// the number of its stream plus 1.
 	Tracks Tracks
+	// Start is where the playlist of the film starts, as KeyFrame.Start counts the time. It
+	// is 0, or in MP4 a bit less, because decoding begins before the first picture is shown.
+	// It is the same for the header and all segments.
+	Start time.Duration
 	// Refused counts packets of a segment that the muxer did not take, such as those
 	// with a time that cannot be right. The segment lacks them.
 	Refused int

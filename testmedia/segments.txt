@@ -41,6 +41,10 @@ mp4_sample_edit_list.mp4 | pictures | 1 added | others refer to it
 mp4-edit-list-in-parts.mp4 | header | unsupported | the edit list has several parts
 mp4-edit-list-of-sound-in-parts.mp4 | sound 1 | left out | the edit list has several parts
 
+# The file has these gaps.
+sound-stored-very-late-with-a-gap.mkv | sound 1, times of decoding | leaves a hole of up to 15490 ms | 15.5 s without sound
+mp4-edit-list-with-a-gap.mp4 | pictures, times of decoding | leaves a hole of up to 2010 ms | 2 s without a picture
+
 # What MP4 cannot store.
 truehd-packet-without-time.mkv | sound 1 | left out | TrueHD
 light-level-too-high.mkv | header of 0 | light is {MaxCLL:5 MaxFALL:400} and not {MaxCLL:0 MaxFALL:400} | the header says 2^31+5, and MP4 has 16 bits for it
@@ -56,6 +60,7 @@ eac3-short-packets.mkv | sound 1, times of decoding | do not fit together in 8 p
 # The header has read on until it found packets of this sound, and the facts of the file have not.
 sound-only-in-the-middle.mkv | description of 2 | layout is stereo and not unknown | the sound starts at 13 s
 sound-only-in-the-middle.mkv | description of 3 | layout is stereo and not unknown | the sound starts at 13 s
+sound-stored-very-late-with-a-gap.mkv | description of 1 | profile is LC and not unknown | the sound is stored 7 s late
 sound-stored-very-late-and-ends.mkv | description of 1 | profile is LC and not unknown | the sound is stored 7 s late
 sound-stored-very-late-and-ends.mkv | description of 2 | profile is LC and not unknown | the sound is stored 7 s late
 
@@ -119,4 +124,5 @@ cues-clock-restarts-shifted.mkv | segment 7 alone | 719 of 767 missing, 1 added 
 # before it, so the last one has all three, and only the first can be shown.
 time-comes-again.mkv | pictures | 3 of 6 missing | the times go back
 time-comes-again.mkv | pictures, times of decoding | goes back by up to 2050 ms, leaves a hole of up to 1970 ms | the times go back
+time-comes-again.mkv | segment 3 | begins -4001 ms behind its place in a playlist | the times go back
 time-comes-again.mkv | segment 3 alone | 2 of 5 missing | the times go back

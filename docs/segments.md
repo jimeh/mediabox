@@ -80,9 +80,10 @@ A track of sound that you asked for can be missing in it:
   The module looks for these from the start of the file, and gives up before it reaches a limit. A
   sound that starts later than that is left out, with a warning in the report. Raise
   `Limits.ReadBytes` to look further.
-- Its edit list has several parts, and shows a part of the sound twice, or leaves something out in the
-  middle. MP4 in fragments cannot say that. The report has a warning. If the film has such a list, both
-  methods end with the reason `unsupported`.
+- Its edit list has several parts, and something between them is only there for the decoder, or the times of
+  decoding go back. MP4 in fragments cannot say that. The report has a warning. If the film has such a list,
+  both methods end with the reason `unsupported`. That is also so if the list hides the whole film, or more
+  than about 5,000 pictures at its start, which are 3 minutes.
 
 `Part.Refused` counts packets that the muxer did not take, mostly because of a time that cannot be
 right. `Part.Cut` says that the file ended or was damaged in front of the end of the segment. In both
@@ -104,10 +105,14 @@ about the same length, such as 6 seconds: go through the list, and start a new s
 has passed.
 
 The time of a segment in a playlist is the difference of `KeyFrame.Start`. The first segment also has
-all sound before its picture, so count it from the start of the file, which is 0. For MP4,
-`KeyFrame.Start` is the time at which a key frame is decoded, and can be slightly below 0, or some seconds
-if the first pictures are hidden. Several key frames can be there before the first picture that is shown. The
-first segment begins with the first of them, so let it go on until its time from 0 is long enough.
+all sound before its picture, so count it from `Part.Start` of the header, and not from its own key frame.
+That is 0, or in MP4 a bit less, because there `KeyFrame.Start` is the time at which a key frame is decoded.
+If you count from elsewhere, a player that begins in the middle moves the film by the difference, and can
+lose the first pictures when it goes back to them.
+
+If an edit list hides the first pictures, `KeyFrame.Start` of their key frames can be some seconds below 0, and
+there can be several of them. The first segment begins with the first one, so let it go on until its time from
+`Part.Start` is long enough.
 
 An edit list can also hide pictures at the end, and their key frames are in the list. Do not start a segment
 at one that is not before `Stream.End` of the film, because nothing of it is shown. Leave some room, such as
@@ -133,8 +138,9 @@ but the run keeps to its limits.
 An edit list mostly hides a few pictures at the start, because a file was cut between two key frames. They
 are needed to decode the first picture that is shown. Browsers ignore everything before 0, and then also all
 that follows up to the next key frame. So the hidden pictures at the start get times within the first
-millisecond, in their order, and the first one that is not hidden comes 2 milliseconds late. No browser
-shows so short a picture while it plays. Two cases are left:
+millisecond, in their order, and the first one that is not hidden comes 2 milliseconds late. The times at
+which they are decoded are as close together. More than 250 pictures need a bit longer, 4 microseconds for each.
+No browser shows so short a picture while it plays. Two cases are left:
 
 - **If a player stops at 0**, before it plays, it can show the first hidden picture. Start at 0.01 seconds
   or later to avoid that. Firefox does the same with the original file.
@@ -142,7 +148,8 @@ shows so short a picture while it plays. Two cases are left:
   Linux uses it. Each picture then takes its usual length, so the film starts that much later than its sound.
 
 Hidden pictures behind the end are left out. But if one that is shown needs them, they get times within
-the last millisecond of the film.
+the last millisecond of the film. If the sound goes on after that, the last of them stays on the screen. It is
+mostly the picture that comes two or three after the last one that is shown.
 
 ### Key frames that later pictures jump over
 
@@ -173,8 +180,10 @@ the list has, and reads on in requests of 256 KiB.
   in files with more than about 60 chapters. That costs time, and does not change the result.
 - What is read beside the segment is the start of the file, and at least 1 second in front of the segment.
   Behind it, the module reads until each sound has passed the end. If one has no more packets, it stops 4
-  seconds behind the end, and later by as much as the sound of this file is stored late. If a sound had no
-  packet at all yet, its first one can still come, so the module reads the first 30 seconds of the film.
+  seconds behind the end, and later by as much as the sound of this file is stored late. **If a sound has no packet near the
+  segment, the module reads 30 seconds further**, because it cannot know how late that sound is. So leave out a
+  sound that exists for only a part of the film if that costs too much. An MP4 file without fragments does not
+  need this.
 - **The header of an MP4 file without fragments describes every picture and every packet of sound.**
   FFmpeg needs all of it each time, so a long film costs some megabytes for each segment. If your
   storage is far away, keep the start and the end of the file in a cache.
@@ -235,8 +244,9 @@ Therefore:
 
 ## What is not right yet
 
-- **Edit lists with several parts** are refused for a film and leave out a sound, as above. An empty part at
-  the start, which only says that a track begins later, is no such part.
+- **Most edit lists with several parts** are refused for a film and leave out a sound, as above. An empty part at
+  the start, which only says that a track begins later, is no problem. A film that only has key frames can also
+  have several parts, with a gap between them or without.
 - **The edit list of MP4 in fragments** only moves the times of its track, as in FFmpeg. What it hides is
   shown.
 - **If a file needs pictures before its first key frame**, these are left out, as no decoder can show them

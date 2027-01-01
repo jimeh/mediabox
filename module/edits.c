@@ -32,8 +32,12 @@ Edits edits_read(const AVFormatContext *ic, AVStream *st) {
     // which samples the list shows, and behind the last of these ranges is an empty one.
     if (!sc || !sc->index_ranges || fragments_possible(ic))
         return edits;
+    // Of a sound, only edits.unclear counts, and its index can be very long.
+    if (sc->elst_count < 2 && st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO)
+        return edits;
     int count = avformat_index_get_entries_count(st);
-    bool goes_back = false;
+    bool goes_back = false, begun = false;
+    int64_t closest = INT64_MAX;
     int64_t before = INT64_MIN, last = INT64_MIN;
     Waits waits = {.sc = sc};
     for (int i = 0; i < count; i++) {
@@ -46,9 +50,17 @@ Edits edits_read(const AVFormatContext *ic, AVStream *st) {
             edits.shown_from = FFMIN(edits.shown_from, shown);
             last = FFMAX(last, shown);
         }
-        goes_back |= entry->timestamp <= before;
+        if (!i)
+            edits.first = entry->timestamp;
+        else if (!begun && entry->timestamp > before)
+            closest = FFMIN(closest, av_sat_sub64(entry->timestamp, before));
+        if (!begun)
+            edits.decoded_from = entry->timestamp;
+        begun |= !(entry->flags & AVINDEX_DISCARD_FRAME);
+        goes_back |= entry->timestamp < before;
         before = entry->timestamp;
     }
+    edits.hidden_steps = av_sat_sub64(edits.decoded_from, edits.first) / closest + 1;
     waits = (Waits){.sc = sc};
     for (int i = 0; i < count && edits.hides; i++) {
         const AVIndexEntry *entry = avformat_index_get_entry(st, i);

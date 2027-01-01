@@ -230,10 +230,10 @@ func open(ctx context.Context, engine *mediabox.Engine, source mediabox.Source, 
 	if d := probe.Facts.Duration; d != nil {
 		end = max(end, *d)
 	}
-	f.cuts = cuts(f.keys.Frames, length, filmEnd(probe.Facts, f.keys.Stream))
-	f.playlist = playlist(f.keys.Frames, f.cuts, end)
+	f.cuts = cuts(f.keys.Frames, part.Start, length, filmEnd(probe.Facts, f.keys.Stream))
+	f.playlist = playlist(f.keys.Frames, f.cuts, part.Start, end)
 	for _, i := range f.cuts[:len(f.cuts)-1] {
-		about.Starts = append(about.Starts, startOf(f.keys.Frames, i).Seconds())
+		about.Starts = append(about.Starts, (startOf(f.keys.Frames, part.Start, i) - part.Start).Seconds())
 	}
 	f.info, err = json.Marshal(about)
 	return f, err
@@ -261,21 +261,17 @@ func filmEnd(facts mediabox.Facts, film int) time.Duration {
 	if film >= len(facts.Streams) || facts.Streams[film].End == nil {
 		return math.MaxInt64
 	}
-	end := *facts.Streams[film].End
-	if facts.Start != nil {
-		end -= *facts.Start
-	}
-	return end
+	return *facts.Streams[film].End
 }
 
 // cuts returns the key frames that start a segment, and the number of all key frames. Each
 // segment but the last one has at least the given length. An edit list can hide key frames behind the
 // end of the film, and a segment that starts there would have no picture. Their time can be a bit in
 // front of it, because it is that of decoding.
-func cuts(frames []mediabox.KeyFrame, length, end time.Duration) []int {
+func cuts(frames []mediabox.KeyFrame, start, length, end time.Duration) []int {
 	cuts := []int{0}
 	for i, frame := range frames {
-		if frame.Start < end-time.Second/2 && frame.Start-startOf(frames, cuts[len(cuts)-1]) >= max(length, time.Millisecond) {
+		if i > 0 && frame.Start < end-time.Second/2 && frame.Start-startOf(frames, start, cuts[len(cuts)-1]) >= max(length, time.Millisecond) {
 			cuts = append(cuts, i)
 		}
 	}
@@ -283,15 +279,15 @@ func cuts(frames []mediabox.KeyFrame, length, end time.Duration) []int {
 }
 
 // startOf returns when a segment starts that begins with this key frame. The first one has all sound
-// before its picture, so it starts with the file.
-func startOf(frames []mediabox.KeyFrame, i int) time.Duration {
+// before its picture, so it starts with the playlist.
+func startOf(frames []mediabox.KeyFrame, start time.Duration, i int) time.Duration {
 	if i == 0 {
-		return 0
+		return start
 	}
 	return frames[i].Start
 }
 
-func playlist(frames []mediabox.KeyFrame, cuts []int, end time.Duration) string {
+func playlist(frames []mediabox.KeyFrame, cuts []int, start, end time.Duration) string {
 	var lines strings.Builder
 	longest := time.Second
 	for i, from := range cuts[:len(cuts)-1] {
@@ -299,7 +295,7 @@ func playlist(frames []mediabox.KeyFrame, cuts []int, end time.Duration) string 
 		if to := cuts[i+1]; to < len(frames) {
 			until = frames[to].Start
 		}
-		length := until - startOf(frames, from)
+		length := until - startOf(frames, start, from)
 		longest = max(longest, length)
 		_, _ = fmt.Fprintf(&lines, "#EXTINF:%.6f,\n%d.m4s\n", length.Seconds(), i)
 	}

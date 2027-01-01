@@ -30,9 +30,10 @@ func partOf(streams ...uint32) entry {
 	return entry{wire.RecordPart, string(b)}
 }
 
-func partEnd(refused uint64, cut uint32) entry {
+func partEnd(refused uint64, cut uint32, start time.Duration) entry {
 	b := binary.LittleEndian.AppendUint64(nil, refused)
-	return entry{wire.RecordPartEnd, string(binary.LittleEndian.AppendUint32(b, cut))}
+	b = binary.LittleEndian.AppendUint32(b, cut)
+	return entry{wire.RecordPartEnd, string(binary.LittleEndian.AppendUint64(b, uint64(start.Microseconds())))}
 }
 
 func scriptOf(entries ...entry) testbed.Script {
@@ -53,7 +54,7 @@ var (
 	}}
 	// The head has to fit to a part with the tracks 1 and 3.
 	goodSegment = []entry{
-		partOf(0, 2), {wire.RecordMedia, string(goodFragment(10))}, {wire.RecordMedia, string(goodFragment(30))}, partEnd(2, 1),
+		partOf(0, 2), {wire.RecordMedia, string(goodFragment(10))}, {wire.RecordMedia, string(goodFragment(30))}, partEnd(2, 1, -time.Minute),
 	}
 )
 
@@ -74,7 +75,7 @@ func TestWriteSegment(t *testing.T) {
 		var got bytes.Buffer
 		part, report, err := writeScript(t, e, scriptOf(goodSegment...), &got, Limits{})
 		wantReason(t, "", report, err)
-		if !reflect.DeepEqual(part, &Part{Tracks: filmTracks, Refused: 2, Cut: true}) {
+		if !reflect.DeepEqual(part, &Part{Tracks: filmTracks, Start: -time.Minute, Refused: 2, Cut: true}) {
 			t.Errorf("%v: got %+v", e.Backend(), part)
 		}
 		if got.String() != want || report.WrittenBytes != int64(len(want)) {
@@ -86,7 +87,7 @@ func TestWriteSegment(t *testing.T) {
 func TestWriteHeader(t *testing.T) {
 	e := pipedEngine(t, testbed.Serve)
 	header := movieHeader(1, 3)
-	script := scriptOf(partOf(0, 2), entry{wire.RecordMedia, string(header[:50])}, entry{wire.RecordMedia, string(header[50:])}, partEnd(0, 0))
+	script := scriptOf(partOf(0, 2), entry{wire.RecordMedia, string(header[:50])}, entry{wire.RecordMedia, string(header[50:])}, partEnd(0, 0, 0))
 	// Without a film in the options, the module says which one it took.
 	for _, film := range []*int{nil, new(0)} {
 		var got bytes.Buffer
@@ -105,7 +106,7 @@ func TestWriteHeader(t *testing.T) {
 // stream it is can ask for the sound of all of them.
 func TestWriteHeaderWithFilmBehindSound(t *testing.T) {
 	e := pipedEngine(t, testbed.Serve)
-	script := scriptOf(partOf(2, 0), entry{wire.RecordMedia, string(movieHeader(1, 3))}, partEnd(0, 0))
+	script := scriptOf(partOf(2, 0), entry{wire.RecordMedia, string(movieHeader(1, 3))}, partEnd(0, 0, 0))
 	part, report, err := e.WriteHeader(t.Context(), scriptSource(script), io.Discard, HeaderOptions{Tracks: Tracks{Sound: []int{0, 1, 2}}})
 	wantReason(t, "", report, err)
 	if !reflect.DeepEqual(part, &Part{Tracks: Tracks{Film: new(2), Sound: []int{0}}}) {
@@ -132,13 +133,15 @@ func TestPartsThatAreRefused(t *testing.T) {
 		{"a track that is too large", errContent, []entry{partOf(0, 256)}},
 		{"tracks twice", errOrder, []entry{partOf(0), partOf(0)}},
 		{"media in front", errOrder, []entry{media}},
-		{"media behind the end", errOrder, []entry{partOf(0, 2), partEnd(0, 0), media}},
-		{"two ends", errOrder, []entry{partOf(0), partEnd(0, 0), partEnd(0, 0)}},
-		{"an end in front", errOrder, []entry{partEnd(0, 0)}},
+		{"media behind the end", errOrder, []entry{partOf(0, 2), partEnd(0, 0, 0), media}},
+		{"two ends", errOrder, []entry{partOf(0), partEnd(0, 0, 0), partEnd(0, 0, 0)}},
+		{"an end in front", errOrder, []entry{partEnd(0, 0, 0)}},
 		{"half an end", errContent, []entry{partOf(0), {wire.RecordPartEnd, "\x00"}}},
-		{"cut by 2", errContent, []entry{partOf(0), partEnd(0, 2)}},
-		{"too many refused", errContent, []entry{partOf(0), partEnd(math.MaxInt32+1, 0)}},
-		{"media that ends early", errBox, []entry{partOf(0, 2), {media.kind, media.data[:95]}, partEnd(0, 0)}},
+		{"cut by 2", errContent, []entry{partOf(0), partEnd(0, 2, 0)}},
+		{"a start behind 0", errContent, []entry{partOf(0), partEnd(0, 0, time.Microsecond)}},
+		{"a start that is too early", errContent, []entry{partOf(0), partEnd(0, 0, -time.Minute-time.Microsecond)}},
+		{"too many refused", errContent, []entry{partOf(0), partEnd(math.MaxInt32+1, 0, 0)}},
+		{"media that ends early", errBox, []entry{partOf(0, 2), {media.kind, media.data[:95]}, partEnd(0, 0, 0)}},
 		{"media that is none", errBox, []entry{partOf(0, 2), {media.kind, "<script>"}}},
 		{"a track that is not in the part", errBoxTrack, []entry{partOf(0), media}},
 		{"a record of another job", errKind, []entry{partOf(0), {wire.RecordTimeBase, string(timeBase(0, 1, 2))}}},
@@ -165,7 +168,7 @@ func TestRefusedMediaIsNotWritten(t *testing.T) {
 	good, bad := string(goodFragment(10)), string(goodFragment(10)[:60])+strings.Repeat("?", 60)
 	var got bytes.Buffer
 	part, report, err := writeScript(t, pipedEngine(t, testbed.Serve),
-		scriptOf(partOf(0, 2), entry{wire.RecordMedia, good + bad}, entry{wire.RecordMedia, good}, partEnd(0, 0)), &got, Limits{})
+		scriptOf(partOf(0, 2), entry{wire.RecordMedia, good + bad}, entry{wire.RecordMedia, good}, partEnd(0, 0, 0)), &got, Limits{})
 	wantReason(t, ReasonProtocol, report, err)
 	if part != nil || got.Len() != 0 {
 		t.Errorf("got %+v, and %d bytes were written", part, got.Len())

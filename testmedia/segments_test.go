@@ -35,6 +35,7 @@ type shown struct {
 type film struct {
 	header   []byte
 	tracks   mediabox.Tracks
+	start    time.Duration
 	keys     *mediabox.KeyFrames
 	cuts     []int // the key frames where segments start, and the end
 	segments [][]byte
@@ -83,8 +84,8 @@ func writeSegment(t testing.TB, m medium, backend mediabox.Backend, options medi
 // behind the end of the film.
 func cutEvery(keys *mediabox.KeyFrames, distance time.Duration, facts *mediabox.Facts) []int {
 	behind := time.Duration(math.MaxInt64)
-	if end := facts.Streams[keys.Stream].End; end != nil && facts.Start != nil && isMP4(facts) {
-		behind = *end - *facts.Start - time.Second/10
+	if end := facts.Streams[keys.Stream].End; end != nil && isMP4(facts) {
+		behind = *end - time.Second/10
 	}
 	cuts := []int{0}
 	for i, k := range keys.Frames {
@@ -112,7 +113,7 @@ func makeSegments(t *testing.T, m medium, facts *mediabox.Facts) *film {
 		f.found.add("header", string(report.Reason))
 		return f
 	}
-	f.header, f.tracks = header, part.Tracks
+	f.header, f.tracks, f.start = header, part.Tracks, part.Start
 	for _, stream := range want.Sound {
 		if !slices.Contains(f.tracks.Sound, stream) {
 			f.found.add("sound "+strconv.Itoa(stream), "left out")
@@ -143,8 +144,8 @@ func makeSegments(t *testing.T, m medium, facts *mediabox.Facts) *film {
 			failed[report.Reason] = append(failed[report.Reason], i)
 			continue
 		}
-		if !reflect.DeepEqual(part.Tracks, f.tracks) {
-			t.Errorf("segment %d has the tracks %+v, and the header %+v", i, part.Tracks, f.tracks)
+		if !reflect.DeepEqual(part.Tracks, f.tracks) || part.Start != f.start {
+			t.Errorf("segment %d has the tracks %+v from %v, and the header %+v from %v", i, part.Tracks, part.Start, f.tracks, f.start)
 		}
 		if part.Cut {
 			f.found.add(fmt.Sprintf("segment %d", i), "cut short")
@@ -270,21 +271,34 @@ func compare(want, got []shown) []string {
 	return found
 }
 
-// seen leaves out the pictures that the original hides. They are there for the decoder, and the next
-// one comes before anybody can see them. The first one that is left is shown from the start of those.
+// seen leaves out the pictures that the original hides at the start. They are there for the decoder, within
+// the first millisecond or 4 microseconds for each, and the first one that is not hidden comes a millisecond
+// after that.
 func seen(all, original []shown) []shown {
-	if !slices.ContainsFunc(original, func(s shown) bool { return s.hidden }) {
+	first := math.Inf(1)
+	for _, s := range original {
+		if !s.hidden {
+			first = min(first, s.ms)
+		}
+	}
+	hidden := 0
+	for _, s := range original {
+		if s.hidden && s.ms < first {
+			hidden++
+		}
+	}
+	span := max(1, 0.004*float64(hidden+1))
+	after := func(s shown) bool { return math.Abs(s.ms-first-span-1) < 0.02 }
+	if hidden == 0 || !slices.ContainsFunc(all, after) {
 		return all
 	}
-	all = slices.Clone(all)
-	slices.SortStableFunc(all, func(a, b shown) int { return cmp.Compare(a.ms, b.ms) })
 	var left []shown
-	for i, s := range all {
-		if i+1 < len(all) && all[i+1].ms-s.ms < 2.1 {
+	for _, s := range all {
+		if s.ms > first-0.01 && s.ms < first+span+0.01 {
 			continue
 		}
-		if len(left) == 0 && s.ms-all[0].ms < 2.1 {
-			s.ms = all[0].ms
+		if after(s) {
+			s.ms = first
 		}
 		left = append(left, s)
 	}
@@ -366,6 +380,30 @@ func canDecode(s mediabox.Stream, count int) bool {
 	return s.Codec != "av1" && count < 100_000 && count*s.Video.Width*s.Video.Height < 1<<30
 }
 
+// checkPlaces compares the time at which each segment begins with its place in a playlist. If they
+// differ, a player that begins in the middle moves the film. In Matroska, a picture is decoded up to
+// its delay before the time of the list.
+func (f *film) checkPlaces(t *testing.T, tr *track, delayed bool) {
+	t.Helper()
+	last := 0
+	// Hidden pictures at the start are closer together than in the file, but the first one is at 0. There
+	// can be others before the first key frame, which are left out.
+	begins, listed := tr.ms(tr.samples[0].decoded), milliseconds(f.keys.Frames[0].Start-f.start)
+	if f.start < 0 && begins != 0 && math.Abs(begins-listed) > 0.1 {
+		t.Errorf("the film begins at %.3f ms, and its first key frame is at %.3f ms", begins, listed)
+	}
+	for _, s := range tr.samples {
+		if s.segment == last {
+			continue
+		}
+		last = s.segment
+		off := tr.ms(s.decoded) - milliseconds(f.keys.Frames[f.cuts[last]].Start-f.start)
+		if off > 1.1 || off < -1.1 && !delayed || off < -500 {
+			f.found.add(fmt.Sprintf("segment %d", last), fmt.Sprintf("begins %.0f ms behind its place in a playlist", off))
+		}
+	}
+}
+
 func (f *film) compare(t *testing.T, m medium, facts *mediabox.Facts) {
 	t.Helper()
 	all := readHeader(t, f.header)
@@ -377,6 +415,7 @@ func (f *film) compare(t *testing.T, m medium, facts *mediabox.Facts) {
 		origin = *facts.Start
 	}
 	stream := *f.tracks.Film
+	f.checkPlaces(t, all.tracks[uint32(stream+1)], isMatroska(facts))
 	original := packetsOf(t, m, facts)
 	whole := f.file(t, f.segments...)
 	decode := canDecode(facts.Streams[stream], len(original[stream]))

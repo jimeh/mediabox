@@ -171,15 +171,14 @@ func TestSegmentReadsLittle(t *testing.T) {
 	}
 }
 
-// One sound is stored 7 s late, and the other one has no more packets. A segment waits for the
-// first and does not look for the second up to the end of the file.
+// One sound has no more packets. A segment waits 30 s for it, and not up to the end of the file.
 func TestSegmentWhoseSoundHasEnded(t *testing.T) {
 	m := find(t, "segments", "sound-stored-very-late-and-ends.mkv")
 	keys, _ := keyFrames(t, m, mediabox.Native, nil)
 	at := func(start time.Duration) int {
 		return slices.IndexFunc(keys.Frames, func(k mediabox.KeyFrame) bool { return k.Start >= start })
 	}
-	from, to, behind := at(40*time.Second), at(46*time.Second), at(62*time.Second)
+	from, to, behind := at(30*time.Second), at(36*time.Second), at(69*time.Second)
 	if from < 0 || to < 0 || behind < 0 {
 		t.Fatalf("the film has only %d key frames", len(keys.Frames))
 	}
