@@ -1,7 +1,7 @@
 #!/bin/bash
 # make.sh [--missing] <folder> [name or group...]: makes the test files in the
-# folder. The groups are files, long, hostile and keys. Without a name it makes the
-# first one. With --missing, files that are there already stay as they are.
+# folder. The groups are files, long, hostile, keys and segments. Without a name it
+# makes the first one. With --missing, files that are there already stay as they are.
 # Needs Docker.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)

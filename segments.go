@@ -1,0 +1,206 @@
+package mediabox
+
+import (
+	"context"
+	"errors"
+	"io"
+	"time"
+
+	"github.com/jimeh/mediabox/internal/wire"
+)
+
+// Tracks are the streams that a part of a film has.
+type Tracks struct {
+	// Film is the number of the film. If it is nil, it is the one that FFmpeg finds
+	// best, which is not a cover.
+	Film *int
+	// Sound has the numbers of the audio streams, or nothing for a part without sound.
+	Sound []int
+}
+
+// Part says what Engine.WriteHeader or Engine.WriteSegment has written.
+type Part struct {
+	// Tracks are the tracks that the part can have, with the number of the film. Sound
+	// that MP4 cannot store is not in it, and in a header no sound of which the module
+	// found no packet, if it needs one to describe it. The ID of a track in the MP4 is
+	// the number of its stream plus 1.
+	Tracks Tracks
+	// Refused counts packets of a segment that the muxer did not take, such as those
+	// with a time that cannot be right. The segment lacks them.
+	Refused int
+	// Cut means that reading ended before the end of the segment, because the file is
+	// damaged or cut off. What comes after that is missing.
+	Cut bool
+}
+
+// HeaderOptions are the options of Engine.WriteHeader.
+type HeaderOptions struct {
+	// Limits are those of DefaultLimits where they are zero.
+	Limits Limits
+	// Tracks are those that the segments shall have.
+	Tracks Tracks
+}
+
+// SegmentOptions are the options of Engine.WriteSegment.
+type SegmentOptions struct {
+	// Limits are those of DefaultSegmentLimits for the size of the file where they are
+	// zero.
+	Limits Limits
+	// Tracks have to be the Part.Tracks of the header. Otherwise a segment can have a
+	// track that the header does not describe. Film can also be nil, and is the one of
+	// Keys then.
+	Tracks Tracks
+	// Keys is the whole list of Engine.KeyFrames for the same file, made by the same
+	// module.
+	Keys *KeyFrames
+	// From and To are indexes of Keys.Frames. The segment has the pictures from the
+	// first one up to the second one, which is in the next segment. If To is the number
+	// of key frames, the segment goes on to the end of the file.
+	From, To int
+	// SoundWait is how much later than its picture the sound can be stored in the file.
+	// Sound that comes even later is missing in the segment. 0 is 3 seconds.
+	SoundWait time.Duration
+}
+
+const (
+	// defaultSoundWait is for SegmentOptions.SoundWait.
+	defaultSoundWait = 3 * time.Second
+	// soundLead is how much earlier than its picture sound can be stored.
+	soundLead = time.Second
+	// fragmentsEach leaves room for the numbers of the fragments of each segment, so
+	// that they grow from one segment to the next.
+	fragmentsEach = 1024
+)
+
+// WriteHeader writes the one header that fits all segments of a film with the same
+// tracks. In a playlist for HLS, it is the EXT-X-MAP. It has no pictures or sound. The
+// module reads the start of the file, until it can describe each track.
+//
+// The same file, options and module always give the same bytes. A header and segments
+// only fit if the same module made them, see Version.ModuleSHA256.
+//
+// The error is an *Error, unless an argument is wrong, and then the Part is nil and
+// nothing that was written can be used. The Report is always set. A run never waits for
+// w longer than its limits allow. If w does not return then, its goroutine and the bytes
+// that it got stay until it does, so w must stay usable until then.
+//
+// The package checks the outer boxes, but not what is in them. docs/segments.md says
+// what to do before a browser gets them.
+func (e *Engine) WriteHeader(ctx context.Context, source Source, w io.Writer, options HeaderOptions) (*Part, Report, error) {
+	numbers, err := options.Tracks.numbers()
+	if err != nil {
+		return nil, e.report(options.Limits), err
+	}
+	return e.writePart(ctx, source, w, options.Limits, DefaultLimits(), newPartRecords(wire.JobHeader, options.Tracks, numbers))
+}
+
+// WriteSegment writes a part of a film between two key frames as fragments of MP4, which
+// play behind the header of WriteHeader. Pictures and sound are copied and not
+// converted. Each packet of the file is in exactly one segment, so segments that were
+// made in any order and on different machines fit together.
+//
+// It has the sound that starts between the times of the two key frames. Times count from
+// the start of the file, as in Facts.
+//
+// The module goes to the place that Keys has, and does not read the file from its start.
+// If the list does not belong to the file, the run ends with ReasonInvalid, or the
+// segment has wrong pictures. Everything else is as with WriteHeader. A segment can come
+// without an error and still lack something, which Part says.
+func (e *Engine) WriteSegment(ctx context.Context, source Source, w io.Writer, options SegmentOptions) (*Part, Report, error) {
+	records, err := newSegmentRecords(options)
+	if err != nil {
+		return nil, e.report(options.Limits), err
+	}
+	return e.writePart(ctx, source, w, options.Limits, DefaultSegmentLimits(source.Size), records)
+}
+
+func (e *Engine) writePart(
+	ctx context.Context, source Source, w io.Writer, limits, defaults Limits, records *records,
+) (*Part, Report, error) {
+	if w == nil {
+		return nil, e.report(limits), errors.New("mediabox: the io.Writer is nil")
+	}
+	records.writer = w
+	report, err := e.do(ctx, source, limits, defaults, records)
+	if err != nil {
+		return nil, report, err
+	}
+	return records.part, report, nil
+}
+
+// numbers returns the parameters that both jobs have.
+func (t Tracks) numbers() ([]int64, error) {
+	numbers := make([]int64, 1+wire.SoundSets)
+	numbers[0] = wire.NotSet
+	if t.Film != nil {
+		if *t.Film < 0 || *t.Film >= wire.MaxStreams {
+			return nil, errors.New("mediabox: Tracks.Film is not the number of a stream")
+		}
+		numbers[0] = int64(*t.Film)
+	}
+	for _, stream := range t.Sound {
+		if stream < 0 || stream >= wire.MaxStreams {
+			return nil, errors.New("mediabox: Tracks.Sound has what is not the number of a stream")
+		}
+		numbers[1+stream/64] |= 1 << (stream % 64)
+	}
+	return numbers, nil
+}
+
+func newPartRecords(job wire.Job, tracks Tracks, numbers []int64) *records {
+	r := newRecords(job, 0)
+	r.wanted, r.parameters = tracks, numbers
+	r.boxes.header = job == wire.JobHeader
+	return r
+}
+
+func newSegmentRecords(options SegmentOptions) (*records, error) {
+	keys, tracks := options.Keys, options.Tracks
+	if keys == nil || options.From < 0 || options.From >= options.To || options.To > len(keys.Frames) {
+		return nil, errors.New("mediabox: SegmentOptions.From and To are not two places of Keys, the first before the second")
+	}
+	if tracks.Film != nil && *tracks.Film != keys.Stream {
+		return nil, errors.New("mediabox: SegmentOptions.Keys are those of another film than Tracks.Film")
+	}
+	tracks.Film = new(keys.Stream)
+	if options.SoundWait < 0 {
+		return nil, errors.New("mediabox: SegmentOptions.SoundWait is negative")
+	}
+	wait := options.SoundWait
+	if wait == 0 {
+		wait = defaultSoundWait
+	}
+	numbers, err := tracks.numbers()
+	if err != nil {
+		return nil, err
+	}
+	from := keys.Frames[options.From]
+	// The first segment also has the sound before its key frame, and the last one that
+	// after the last picture.
+	soundFrom, toTime, soundTo := int64(wire.NotSet), int64(wire.NotSet), int64(wire.NotSet)
+	if options.From > 0 {
+		soundFrom = from.Start.Microseconds()
+	}
+	if options.To < len(keys.Frames) {
+		to := keys.Frames[options.To]
+		toTime, soundTo = to.Time, to.Start.Microseconds()
+	}
+	numbers = append(numbers, keys.begin(options.From)...)
+	numbers = append(numbers,
+		from.Time, from.Position, soundFrom, toTime, soundTo, wait.Microseconds(),
+		int64(options.From)*fragmentsEach+1)
+	return newPartRecords(wire.JobSegment, tracks, numbers), nil
+}
+
+// begin returns where to start reading for a segment from a key frame: an earlier one,
+// because sound can be stored before its picture. Without one, that is the start of the
+// file.
+func (k *KeyFrames) begin(from int) []int64 {
+	for i := from - 1; i >= 0; i-- {
+		frame := k.Frames[i]
+		if frame.Position >= 0 && frame.Start <= k.Frames[from].Start-soundLead {
+			return []int64{frame.Time, frame.Position, frame.Fragment}
+		}
+	}
+	return []int64{wire.NotSet, wire.NotSet, wire.NotSet}
+}

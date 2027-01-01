@@ -33,6 +33,12 @@ enum {
 // The value of a parameter that the caller did not set.
 #define NOT_SET INT64_MIN
 
+// The host refuses times that are further from the start of the file, in microseconds.
+#define MOMENT_MAX (INT64_MAX / 1000 / 2)
+
+// Later than any time in a file, but not where FFmpeg keeps its own marks.
+#define LATE (INT64_MAX / 4)
+
 // What a job is asked for beside the facts.
 enum Flag {
     FLAG_TAGS = 1,
@@ -51,6 +57,9 @@ enum RecordKind {
     RECORD_CODEC_HEADER = 9,
     RECORD_KEY_FRAMES_FROM = 10,
     RECORD_KEY_FRAMES = 11,
+    RECORD_PART = 12,
+    RECORD_MEDIA = 13,
+    RECORD_PART_END = 14,
 };
 
 // What is known about a stream beside FFmpeg's AVStream. The times are in ticks of the stream,
@@ -74,6 +83,9 @@ int probe_run(uint64_t extension, int flags);
 int packets_run(uint64_t extension);
 // The film that is wanted is the number of a stream, or NOT_SET for the best one.
 int keys_run(uint64_t extension, int64_t wanted);
+// The numbers of these two are described in segment.c.
+int header_run(uint64_t extension, const int64_t *numbers);
+int segment_run(uint64_t extension, const int64_t *numbers);
 
 // --- packets.c ---
 
@@ -124,6 +136,20 @@ const uint8_t *input_load(int64_t offset, int length);
 const uint8_t *input_peek(int64_t offset, int length);
 // How many requests there were.
 int64_t input_requests(void);
+// From here on, each read is as large as it can be, because the file is read on for long.
+void input_expect_much(void);
+
+// --- film.c ---
+
+// Gives the film with this number, or the best one for NOT_SET. NULL if there is none.
+AVStream *film_choose(AVFormatContext *ic, int64_t wanted);
+// Gives the start of the file in microseconds, which the times of the host count from.
+int64_t film_origin(const AVFormatContext *ic);
+// Gives the time of a key frame as the list of key frames has it, which is that of the index of the
+// format.
+int64_t film_key_time(const AVFormatContext *ic, const AVPacket *packet);
+// Makes FFmpeg forget its index, so that afterwards it only has what is read from here on.
+void film_empty_index(AVStream *st);
 
 // --- picture.c ---
 
@@ -163,6 +189,21 @@ SampleTable fragments_sample_table(const AVFormatContext *ic, const AVStream *st
 // of the fragments. It has to seek before it gives the next packet.
 bool fragments_read_heads(AVFormatContext *ic, const AVStream *st, AVPacket *packet, int *err);
 
+// Gives the place of the fragment whose data has this position, or -1 if FFmpeg has read none
+// there.
+int64_t fragments_place(const AVFormatContext *ic, int64_t position);
+typedef enum FragmentJump {
+    JUMP_DONE,
+    JUMP_NOT_NEEDED,   // FFmpeg has read this fragment when it opened the file
+    JUMP_NOWHERE,      // there is no fragment
+    JUMP_WITHOUT_TIME, // its times follow from all fragments before it
+} FragmentJump;
+// Makes FFmpeg go on with the fragment at this place. Then the next packet comes from there, and
+// FFmpeg forgets the samples that it knows.
+FragmentJump fragments_go_to(AVFormatContext *ic, int64_t place);
+// Gives the time for a seek in an MP4 file that ends at the sample which is decoded at this time.
+int64_t fragments_seek_time(const AVStream *st, int64_t decoded);
+
 typedef enum FragmentSource {
     FRAGMENTS_UNKNOWN, // the limits ended the search, or a fragment does not say its time
     FRAGMENTS_NONE,    // the file has none after all
@@ -171,6 +212,51 @@ typedef enum FragmentSource {
 } FragmentSource;
 // Finds the end of each track and stores it in end_us. The result says what led to it.
 FragmentSource fragments_read_end(const AVFormatContext *ic, StreamFacts *facts);
+
+// --- seek.c ---
+
+// A key frame of the list that the host gets from keys_run() and gives back. It can be wrong, or
+// belong to another file.
+typedef struct KeyPlace {
+    int64_t time;     // in units of the film, or NOT_SET if there is none
+    int64_t position; // negative if it is not known
+    int64_t fragment; // of an MP4 file, negative if it is in none
+} KeyPlace;
+
+// Goes to a key frame of the film, or further back, so that the packets of all tracks come from
+// there. Begin is an earlier one, for files in which the sound of a picture can be stored before
+// it. If that is not set, the packets come from the start of the file. This can open the file
+// again, and then the streams have the same numbers and are discarded as before.
+int seek_to(AVFormatContext **ic, uint64_t extension, int film, KeyPlace begin, KeyPlace from);
+
+// --- sets.c ---
+
+// Copies the parameter sets of HEVC from a picture into the header of the film, if that has none.
+int sets_complete(AVCodecParameters *par, const AVPacket *picture);
+// Whether each part of the film needs the note of an old x264 that is only in its first picture.
+bool sets_need_note(const AVCodecParameters *par);
+// Gives a copy of that note, or NULL if the picture has none.
+int sets_find_note(const AVCodecParameters *par, const AVPacket *picture, AVPacket **note);
+int sets_add_note(AVPacket *picture, const AVPacket *note);
+
+// --- output.c ---
+
+enum { FRAGMENT_PACKETS = 1 << 15 }; // that output_fragment() can write at once
+
+// Makes a muxer for MP4 whose result goes to the host. Its tracks have to be added before
+// output_begin_header() or output_begin_fragments().
+int output_open(AVFormatContext **oc);
+// Begins the header that fits all segments, without fragments.
+int output_begin_header(AVFormatContext *oc);
+// Adds an edit list for a track whose times are written later than they are, by this much in its
+// own units. The header is the same then for a track that has packets and for one without.
+void output_set_lead(AVStream *out, int64_t lead);
+// Writes the header, after the packets that describe the tracks.
+int output_header(AVFormatContext *oc);
+// Begins with fragments alone. The first one has this number.
+int output_begin_fragments(AVFormatContext *oc, int64_t number);
+// Writes what the muxer holds as a fragment.
+int output_fragment(AVFormatContext *oc);
 
 // --- json.c ---
 

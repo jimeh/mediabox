@@ -346,8 +346,8 @@ pin() {
   replace NOTICE '^- FFmpeg [0-9.]+,' "- FFmpeg $ffmpeg,"
   replace NOTICE '^- zlib [0-9.]+,' "- zlib $zlib,"
   # The tests compare the facts with those of the same version.
-  replace testmedia/ffprobe.Dockerfile 'https://ffmpeg\.org/releases/ffmpeg-[0-9.]+\.tar\.xz' "$url"
-  replace testmedia/ffprobe.Dockerfile '"[0-9a-f]{64}  ffmpeg\.tar\.xz"' "\"$ffmpeg_sum  ffmpeg.tar.xz\""
+  replace testmedia/ffmpeg.Dockerfile 'https://ffmpeg\.org/releases/ffmpeg-[0-9.]+\.tar\.xz' "$url"
+  replace testmedia/ffmpeg.Dockerfile '"[0-9a-f]{64}  ffmpeg\.tar\.xz"' "\"$ffmpeg_sum  ffmpeg.tar.xz\""
 }
 
 # Makes a commit on HEAD with everything that changed in the folder, and sets commit to it.

@@ -172,7 +172,7 @@ begin() {
   git -C "$HUB/repository.git" config uploadpack.allowAnySHA1InWant true
   (
     cd "$root"
-    cp --parents build/sources.txt NOTICE mediabox.go testmedia/ffprobe.Dockerfile \
+    cp --parents build/sources.txt NOTICE mediabox.go testmedia/ffmpeg.Dockerfile \
       internal/embedded/SHA256SUMS scripts/update-sources.sh "$work/seed"
     cd "$work/seed"
     cp "$base"/keys/{ffmpeg,zlib}.asc scripts/keys
@@ -262,7 +262,7 @@ test_one_pull_request_for_both_which_the_next_run_leaves_alone() {
   expect versions "$(pinned)" "9.1.10 1.5"
   expect title "$(pull 1 .title)" "fix: update FFmpeg to 9.1.10 and zlib to 1.5"
   expect "changed files" "$(git -C "$HUB/repository.git" diff --name-only main update-sources | xargs)" \
-    "NOTICE build/sources.txt internal/embedded/SHA256SUMS mediabox.go testmedia/ffprobe.Dockerfile"
+    "NOTICE build/sources.txt internal/embedded/SHA256SUMS mediabox.go testmedia/ffmpeg.Dockerfile"
   expect "old versions" "$(git -C "$HUB/repository.git" grep -cE 'ffmpeg-9\.1\.tar|FFmpeg 9\.1,|"9\.1"|zlib 1\.4|1{64}' update-sources -- ':!scripts' || true)" ""
   must run
   expect action "$action" none

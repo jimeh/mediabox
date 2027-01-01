@@ -1,6 +1,8 @@
 // The one file that the host offers, as FFmpeg's input. All reads go through one window, so that
-// looking at the boxes of a file and opening it need no more requests than opening it. A search
-// through the file has a second range, because its reads in between would replace the window.
+// looking at the boxes of a file and opening it need no more requests than opening it. There is a
+// second range. A search through the file uses it, because its reads in between would replace the
+// window. Reading on for long keeps the window before the current one there, because the pictures
+// and the sound of a fragment are in two places, and FFmpeg goes from one to the other.
 #include <string.h>
 
 #include <libavformat/avio_internal.h>
@@ -24,6 +26,7 @@ static struct {
     bool over;        // the host has ended the run
     bool extra;       // stop before a limit would end the run
     bool complete;    // no extra read has failed
+    bool much;        // read on for long
     int normal;       // how much a normal read asks for
     Range window, loaded;
 } input;
@@ -50,6 +53,10 @@ void input_expect_jumps(AVFormatContext *ic) {
     // The buffer itself stays as large as it is, with what is in it.
     ic->pb->buffer_size = io->orig_buffer_size = READ_NORMAL;
     io->short_seek_threshold = READ_NORMAL / 2;
+}
+
+void input_expect_much(void) {
+    input.much = true;
 }
 
 bool input_complete(void) {
@@ -103,6 +110,8 @@ static int bytes_at(const Range *range, int64_t offset) {
 static int normal_length(int64_t offset) {
     bool goes_on = input.window.length && offset == input.window.start + input.window.length;
     int longer = FFMIN(2 * input.normal, READ_MAX);
+    if (input.much && input.left_bytes >= READ_MAX)
+        return READ_MAX;
     return goes_on && longer <= input.left_bytes ? longer : READ_NORMAL;
 }
 
@@ -110,6 +119,11 @@ static int normal_length(int64_t offset) {
 static int fill_window(int64_t offset, int length) {
     input.normal = normal_length(offset);
     int least = input.extra ? READ_MAX : input.normal;
+    if (input.much && input.window.length) {
+        input.loaded.start = input.window.start;
+        input.loaded.length = input.window.length;
+        memcpy(input.loaded.bytes, input.window.bytes, input.window.length);
+    }
     input.window.length = 0;
     int read = request(offset, input.window.bytes, FFMAX(least, FFMIN(length, READ_MAX)));
     if (read > 0) {
@@ -149,14 +163,20 @@ const uint8_t *input_peek(int64_t offset, int length) {
 
 static int read_packet(void *opaque, uint8_t *buffer, int length) {
     (void)opaque;
-    int ready = bytes_at(&input.window, input.position);
+    const Range *from = &input.window;
+    int ready = bytes_at(from, input.position);
+    if (!ready && input.much) {
+        from = &input.loaded;
+        ready = bytes_at(from, input.position);
+    }
     if (!ready) {
+        from = &input.window;
         ready = fill_window(input.position, length);
         if (ready <= 0)
             return ready ? ready : AVERROR_EOF;
     }
     length = FFMIN(length, ready);
-    memcpy(buffer, input.window.bytes + (input.position - input.window.start), length);
+    memcpy(buffer, from->bytes + (input.position - from->start), length);
     input.position += length;
     return length;
 }

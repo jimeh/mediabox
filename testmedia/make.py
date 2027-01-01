@@ -14,7 +14,7 @@ from containers import *
 
 OUT, DOWNLOADS = sys.argv[1], sys.argv[2]
 RATE = "24000/1001"
-GROUPS = {"files": {}, "long": {}, "hostile": {}, "keys": {}}
+GROUPS = {"files": {}, "long": {}, "hostile": {}, "keys": {}, "segments": {}}
 RECIPES = GROUPS["files"]
 
 
@@ -1350,6 +1350,155 @@ def mp4_cut_off_behind_the_keys():
     last = max(i for i, (_, _, flags) in enumerate(packets) if "K" in flags)
     size, at, _ = packets[last + 5]
     store("mp4-cut-off-behind-the-keys.mp4", d[: int(at) + int(size) // 2])
+
+
+# --- Segments: what the other groups do not have ---
+
+OPEN_GROUPS = x265("bframes=3:open-gop=1")
+
+
+@group("segments")
+def av1_opus():
+    """The same packets in both containers."""
+    video = ["-c:v", "libsvtav1", "-preset", 12, "-crf", 40, "-g", 48, "-svtav1-params", "lp=1:asm=c"]
+    ff(*picture(20, "320x180"), *sound(20, 6), *video, "-c:a", "libopus", "-b:a", "256k", out("av1-opus.mkv"))
+    ff("-i", out("av1-opus.mkv"), "-c", "copy", out("av1-opus.mp4"))
+
+
+@group("segments")
+def vp9_vorbis():
+    video = ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", 8, "-b:v", "300k", "-g", 48]
+    ff(*picture(20, "320x180"), *sound(20), *video, "-c:a", "libvorbis", out("vp9-vorbis.webm"))
+
+
+@group("segments")
+def hevc_eac3():
+    """Open groups of pictures in each container, and sound whose header FFmpeg makes from its packets."""
+    audio = ["-c:a", "eac3", "-b:a", "448k"]
+    ff(*picture(20), *sound(20, 6), *OPEN_GROUPS, *audio, out("hevc-eac3.mkv"))
+    ff("-i", out("hevc-eac3.mkv"), "-c", "copy", "-tag:v", "hvc1", out("hevc-eac3.mp4"))
+    flags = ["-movflags", "frag_keyframe+delay_moov+default_base_moof+skip_trailer"]
+    ff("-i", out("hevc-eac3.mkv"), "-c", "copy", "-tag:v", "hvc1", *flags, out("hevc-eac3-fragments.mp4"))
+
+
+@group("segments")
+def h264_open_groups():
+    ff(*picture(20), *X264, "-bf", 3, "-x264-params", "open-gop=1:scenecut=0", out("h264-open-groups.mkv"))
+    ff("-i", out("h264-open-groups.mkv"), "-c", "copy", out("h264-open-groups.mp4"))
+
+
+def other_sound(name, rate, codec):
+    ff(*picture(20), *sound(20, rate=rate), *X264, "-c:a", codec, out(name + ".mkv"))
+
+
+# The length of a packet of the first two is not a whole number of milliseconds, which is the unit of Matroska.
+for name, rate, codec in [
+    ("h264-ac3-44100", 44100, "ac3"),
+    ("h264-flac-96000", 96000, "flac"),
+    ("h264-mp3", 48000, "libmp3lame"),
+]:
+    GROUPS["segments"][name] = partial(other_sound, name, rate, codec)
+
+
+@group("segments")
+def fine_times():
+    """Its unit of time is 100 ns."""
+    ff(*picture(20), *sound(20), *X264, "-c:a", "aac", "-f", "ismv", out("fine-times.mp4"))
+
+
+@group("segments")
+def eac3_short_packets():
+    """At this rate a packet has only some of the 6 blocks that one in MP4 has to have."""
+    ff(*picture(20), *sound(20, 6), *X264, "-c:a", "eac3", "-b:a", "3000k", out("eac3-short-packets.mkv"))
+
+
+def brief_sounds(name, start, seconds, video):
+    """FFmpeg makes the header of AC-3, E-AC-3 and AAC from their packets. Here they only have some in 2 seconds."""
+    brief = [x for _ in range(3) for x in ("-itsoffset", start, *sound(2))]
+    maps = [x for i in range(5) for x in ("-map", i)]
+    codecs = ["-c:a:0", "flac", "-c:a:1", "ac3", "-c:a:2", "eac3", "-c:a:3", "aac"]
+    ff(*picture(seconds), *sound(seconds), *brief, *maps, *video, *codecs, out(name))
+
+
+@group("segments")
+def sound_only_in_the_middle():
+    brief_sounds("sound-only-in-the-middle.mkv", 13, 30, X264)
+
+
+@group("segments")
+def sound_ends_early():
+    """A segment behind that sound is so large that one which waits for a packet of it needs much memory."""
+    large = ["-c:v", "libx264", "-preset", "ultrafast", "-g", 96, "-sc_threshold", 0, "-b:v", "50M", "-maxrate", "50M"]
+    brief_sounds("sound-ends-early.mkv", 0, 16, [*large, "-bufsize", "50M", "-x264-params", "nal-hrd=cbr"])
+
+
+@group("segments")
+def compressed_tracks():
+    """The pictures are compressed with zlib. The sound has the other method, which leaves out the bytes that all packets
+    start with."""
+    ff(*picture(20), *sound(20), *X264, "-c:a", "ac3", tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    encoded = lambda *method: (
+        0x6D80,
+        [(0x6240, [(0x5031, b"\0"), (0x5032, b"\1"), (0x5033, b"\0"), (0x5034, [*method])])],
+    )
+    m.track(1).append(encoded((0x4254, b"\0")))
+    m.track(2).append(encoded((0x4254, b"\3"), (0x4255, b"\x0b\x77")))
+    for b in m.of(1):
+        b.frames = [zlib.compress(f) for f in b.frames]
+    for b in m.of(2):
+        assert b.frames[0][:2] == b"\x0b\x77"
+        b.frames = [b.frames[0][2:]]
+    m.write(out("compressed-tracks.mkv"))
+
+
+@group("segments")
+def fragments_with_film_without_times():
+    """Only the order of the fragments says when their pictures are shown."""
+    d = fragmented(seconds=20, sound_seconds=20)
+    for _, _, a, b in [x for x in boxes(d) if x[0] == b"moof"]:
+        d[a:b] = d[a:b].replace(b"tfdt", b"free")
+    store("fragments-with-film-without-times.mp4", d)
+
+
+@group("segments")
+def fragments_offsets_below_zero():
+    flags = FRAGMENTS + "+negative_cts_offsets"
+    store("fragments-offsets-below-zero.mp4", fragmented(seconds=20, sound_seconds=20, kind=flags))
+
+
+def units(d):
+    """The NAL units of a picture, each with a length in front."""
+    at = 0
+    while at < len(d):
+        size = int.from_bytes(d[at : at + 4], "big")
+        yield d[at + 4 : at + 4 + size]
+        at += 4 + size
+
+
+@group("segments")
+def dolby_vision_two_layers():
+    """Profile 7: each picture also has those of a second, smaller film and metadata, in units of two kinds that HEVC
+    leaves to others. The metadata here is only filling, because a copy does not read it."""
+    hdr = "bframes=3:repeat-headers=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"
+    hdr += ":master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400"
+    ff(*picture(20), *sound(20), *x265(hdr), "-c:a", "ac3", tmp("base.mkv"))
+    ff(*picture(20, "320x180"), *x265(hdr), tmp("more.mkv"))
+    m, more = Matroska(tmp("base.mkv")), Matroska(tmp("more.mkv"))
+    film, second = m.of(1), more.of(1)
+    assert [b.time for b in film] == [b.time for b in second]
+    wrapped = lambda unit: struct.pack(">I", len(unit)) + unit
+    for i, (b, e) in enumerate(zip(film, second)):
+        b.frames = [
+            b.frames[0]
+            + b"".join(wrapped(b"\x7e\x01" + u) for u in units(e.frames[0]))
+            + wrapped(b"\x7c\x01\x19" + bytes([1 + i % 255]) * 60)
+        ]
+    # Version 1.0, profile 7, level 1, with metadata, a second layer and a base, which is that of a Blu-ray disc.
+    settings = bytes([1, 0, 7 << 1, 1 << 3 | 0b111, 6 << 4]) + bytes(19)
+    mapping = lambda kind, body: (0x41E4, [(0x41E7, kind), (0x41ED, body)])
+    m.track(1).extend([mapping(b"dvcC", settings), mapping(b"hvcE", private(more.track(1)))])
+    m.write(out("dolby-vision-two-layers.mkv"))
 
 
 import hostile  # here, because its recipes need the helpers above

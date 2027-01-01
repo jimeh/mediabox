@@ -112,9 +112,12 @@ func wantKeyFrames(t *testing.T, m medium, facts *mediabox.Facts, all *mediabox.
 	t.Helper()
 	matroska := strings.HasPrefix(facts.Format, "matroska")
 	avi, mp4 := facts.Format == "avi", strings.HasPrefix(facts.Format, "mov")
-	var clusters []int64
+	var clusters, fragments []int64
 	if matroska {
 		clusters = findClusters(t, m)
+	}
+	if mp4 {
+		fragments = findFragments(t, m)
 	}
 	origin := time.Duration(0)
 	if facts.Start != nil {
@@ -129,7 +132,10 @@ func wantKeyFrames(t *testing.T, m medium, facts *mediabox.Facts, all *mediabox.
 		if slices.Contains(cutOff, m.name) && list.FromIndex && p.Flags&mediabox.PacketCorrupt != 0 {
 			continue
 		}
-		k := mediabox.KeyFrame{Time: p.PTS, Position: p.Position}
+		k := mediabox.KeyFrame{Time: p.PTS, Position: p.Position, Fragment: -1}
+		if at, _ := slices.BinarySearch(fragments, k.Position); at > 0 {
+			k.Fragment = fragments[at-1]
+		}
 		if k.Time == mediabox.UnknownTicks || avi || mp4 {
 			k.Time = p.DTS
 		}
@@ -211,6 +217,35 @@ func findClusters(t testing.TB, m medium) []int64 {
 		if kind != segment && size != unknown {
 			at += size
 		}
+	}
+	return found
+}
+
+// findFragments returns where the heads of the fragments of an MP4 file start, from its
+// outer boxes alone.
+func findFragments(t testing.TB, m medium) []int64 {
+	t.Helper()
+	source := m.open(t)
+	var found []int64
+	for at := int64(0); at <= m.size-8; {
+		head := make([]byte, 16)
+		if n, err := source.ReadAt(t.Context(), head, at); n < 8 {
+			t.Fatal(err)
+		}
+		size := int64(binary.BigEndian.Uint32(head))
+		switch size {
+		case 0:
+			size = m.size - at
+		case 1:
+			size = int64(binary.BigEndian.Uint64(head[8:]))
+		}
+		if string(head[4:8]) == "moof" {
+			found = append(found, at)
+		}
+		if size < 8 || size > m.size-at {
+			break // it is cut off
+		}
+		at += size
 	}
 	return found
 }
@@ -586,7 +621,7 @@ func TestKeyFramesOfPart(t *testing.T) {
 		if report.Reason != mediabox.ReasonOutput || list == nil {
 			t.Fatalf("got %v", err)
 		}
-		if got := len(list.Frames); got > output/24 || got < output/24-2*128 || !slices.Equal(list.Frames, all.Frames[:got]) {
+		if got := len(list.Frames); got > output/32 || got < output/32-2*128 || !slices.Equal(list.Frames, all.Frames[:got]) {
 			t.Errorf("got %d key frames", got)
 		}
 	})

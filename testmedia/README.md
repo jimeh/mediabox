@@ -28,7 +28,7 @@ These files make up the recipes:
   on purpose.
 - `Dockerfile` has the programs that make the files. They include GPL parts, and
   nothing of them gets into mediabox.
-- `ffprobe.Dockerfile` builds the `ffprobe` that the facts are compared with.
+- `ffmpeg.Dockerfile` builds the `ffprobe` that the facts are compared with.
 
 The packages from Debian have no fixed version, so files that are made at
 another time may differ in their bytes. The recipes check the property of a file

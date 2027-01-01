@@ -18,13 +18,13 @@ media=${MEDIA:-$PWD/.build/media}
 mkdir -p "$media" .build/found
 media=$(cd "$media" && pwd)
 
-scripts/image.sh mediabox-ffprobe testmedia/ffprobe.Dockerfile
+scripts/image.sh mediabox-ffmpeg testmedia/ffmpeg.Dockerfile
 if [[ ${1:-} == public ]]; then
   shift
   groups=(public)
   testmedia/public.sh "$media/public"
 else
-  groups=(files long hostile keys)
+  groups=(files long hostile keys segments)
   for group in "${groups[@]}"; do
     testmedia/make.sh --missing "$media/$group" "$group"
   done
@@ -66,7 +66,7 @@ run() {
     "${options[@]}" --workdir /testmedia --entrypoint /test/testmedia "$image" "$@"
 }
 
-run mediabox-ffprobe -- -test.timeout=10m "$@"
+run mediabox-ffmpeg -- -test.timeout=10m "$@"
 if [[ ${groups[0]} != public && $facts == ro ]]; then
   # The other image has nothing but ffprobe.
   run mediabox-testmedia -- -test.run='^TestIsolation$' -test.v

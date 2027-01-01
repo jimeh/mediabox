@@ -334,6 +334,71 @@ bool fragments_read_heads(AVFormatContext *ic, const AVStream *st, AVPacket *pac
            read_box(last.end, input_size(), &data) && data.type == BOX('m', 'd', 'a', 't');
 }
 
+// An index of the file can name fragments that were not read.
+static bool has_samples(const MOVFragmentIndexItem *item) {
+    for (int i = 0; i < item->nb_stream_info; i++)
+        if (item->stream_info[i].index_entry >= 0)
+            return true;
+    return false;
+}
+
+int64_t fragments_place(const AVFormatContext *ic, int64_t position) {
+    const MOVContext *mov = ic->priv_data;
+    const MOVFragmentIndexItem *items = mov->frag_index.item;
+    int low = 0, high = mov->frag_index.nb_items;
+    while (low < high) {
+        int middle = low + (high - low) / 2;
+        if (items[middle].moof_offset <= position)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    while (low && !has_samples(&items[low - 1]))
+        low--;
+    return low ? items[low - 1].moof_offset : -1;
+}
+
+static bool visit_time(const Box *box, void *context) {
+    *(bool *)context |= box->type == BOX('t', 'f', 'd', 't');
+    return true;
+}
+
+static bool visit_timed_part(const Box *box, void *context) {
+    (void)context;
+    bool timed = false;
+    return box->type != BOX('t', 'r', 'a', 'f') ||
+           (each_child(box, 0, visit_time, &timed) && timed);
+}
+
+FragmentJump fragments_go_to(AVFormatContext *ic, int64_t place) {
+    MOVContext *mov = ic->priv_data;
+    for (int i = 0; i < mov->frag_index.nb_items; i++)
+        if (mov->frag_index.item[i].moof_offset == place && has_samples(&mov->frag_index.item[i]))
+            return JUMP_NOT_NEEDED;
+    Box box;
+    if (place < 0 || !read_box(place, input_size(), &box) || box.type != BOX('m', 'o', 'o', 'f'))
+        return JUMP_NOWHERE;
+    if (box.cut || !each_child(&box, 0, visit_timed_part, NULL))
+        return JUMP_WITHOUT_TIME;
+    ff_read_frame_flush(ic);
+    for (unsigned i = 0; i < ic->nb_streams; i++) {
+        MOVStreamContext *sc = ic->streams[i]->priv_data;
+        ffstream(ic->streams[i])->nb_index_entries = 0;
+        sc->tts_count = 0;
+        sc->tts_index = sc->tts_sample = 0;
+        sc->current_sample = 0;
+        sc->current_index = 0;
+    }
+    // FFmpeg goes there as soon as it has no more samples.
+    mov->next_root_atom = place;
+    return JUMP_DONE;
+}
+
+int64_t fragments_seek_time(const AVStream *st, int64_t decoded) {
+    const MOVStreamContext *sc = st->priv_data;
+    return av_sat_add64(decoded, sc->min_corrected_pts + sc->dts_shift);
+}
+
 // --- the end of a track ---
 
 static bool is_known(const TrackEnd *end) {

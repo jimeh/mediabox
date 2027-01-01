@@ -27,6 +27,7 @@ type run struct {
 	requests int64
 	bytes    int64
 	output   int64
+	written  int64
 	code     int32
 	peak     int64 // in bytes, -1 if unknown
 	// buffer is what Source.ReadAt writes to. After a read that did not return,
@@ -45,9 +46,10 @@ type run struct {
 	detail     string
 	cause      error
 	started    time.Time
-	waiting    bool // for the storage
+	waiting    *time.Duration // the one below that the run waits for, or nil
 	since      time.Time
 	storage    time.Duration
+	writing    time.Duration
 	total      time.Duration // set by end
 	workTimer  *time.Timer
 	totalTimer *time.Timer
@@ -83,8 +85,8 @@ func (r *run) endLocked(reason Reason, detail string, cause error) {
 		return
 	}
 	now := time.Now()
-	if r.waiting {
-		r.storage += now.Sub(r.since)
+	if r.waiting != nil {
+		*r.waiting += now.Sub(r.since)
 	}
 	r.total = now.Sub(r.started)
 	r.ended, r.reason, r.detail, r.cause = true, reason, detail, cause
@@ -114,14 +116,14 @@ func contextReason(err error) Reason {
 func (r *run) workDone() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.waiting && r.workLeft(time.Now()) <= 0 {
+	if r.waiting == nil && r.workLeft(time.Now()) <= 0 {
 		r.endLocked(ReasonWork, "", nil)
 	}
 }
 
 // workLeft must not be called while the run waits.
 func (r *run) workLeft(now time.Time) time.Duration {
-	return r.limits.Work - (now.Sub(r.started) - r.storage)
+	return r.limits.Work - (now.Sub(r.started) - r.storage - r.writing)
 }
 
 // overdue ends the run if the caller's context or a time is over, and returns the
@@ -135,7 +137,7 @@ func (r *run) overdue() error {
 	case r.ended:
 	case now.Sub(r.started) >= r.limits.Total:
 		r.endLocked(ReasonTime, "", nil)
-	case !r.waiting && r.workLeft(now) <= 0:
+	case r.waiting == nil && r.workLeft(now) <= 0:
 		r.endLocked(ReasonWork, "", nil)
 	}
 	r.mu.Unlock()
@@ -153,15 +155,16 @@ func (r *run) over() error {
 	return &Error{Reason: r.reason, detail: r.detail, cause: r.cause}
 }
 
-// wait stops the clock for work while the storage does something.
-func (r *run) wait() error {
+// wait stops the clock for work while the storage or the writer does something, and
+// counts the time for it.
+func (r *run) wait(who *time.Duration) error {
 	if err := r.overdue(); err != nil {
 		return err
 	}
 	r.mu.Lock()
 	if !r.ended {
 		r.workTimer.Stop()
-		r.waiting, r.since = true, time.Now()
+		r.waiting, r.since = who, time.Now()
 	}
 	r.mu.Unlock()
 	return r.over()
@@ -172,8 +175,8 @@ func (r *run) resume() error {
 	r.mu.Lock()
 	if !r.ended {
 		now := time.Now()
-		r.storage += now.Sub(r.since)
-		r.waiting = false
+		*r.waiting += now.Sub(r.since)
+		r.waiting = nil
 		r.workTimer.Reset(r.workLeft(now))
 	}
 	r.mu.Unlock()
@@ -191,7 +194,7 @@ func (r *run) read(offset int64, length uint32) ([]byte, error) {
 	case size > r.limits.ReadBytes-r.bytes:
 		r.end(ReasonBytes, "", nil)
 	}
-	if err := r.wait(); err != nil {
+	if err := r.wait(&r.storage); err != nil {
 		return nil, err
 	}
 	r.requests++
@@ -233,6 +236,44 @@ func (r *run) read(offset int64, length uint32) ([]byte, error) {
 	return nil, r.over()
 }
 
+// write hands bytes to the caller's writer, which gets one part after another. If the
+// run ends before the writer returns, the bytes belong to the writer from then on.
+func (r *run) write(data []byte) error {
+	if len(data) == 0 {
+		return r.over()
+	}
+	if err := r.wait(&r.writing); err != nil {
+		return err
+	}
+	type result struct {
+		n   int
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		n, err := r.records.writer.Write(data)
+		done <- result{n, err}
+	}()
+	var got result
+	select {
+	case got = <-done:
+	case <-r.ctx.Done():
+	}
+	r.written += int64(min(max(got.n, 0), len(data)))
+	if err := r.resume(); err != nil {
+		return err
+	}
+	switch {
+	case got.n < 0 || got.n > len(data):
+		r.end(ReasonWriter, "it returned an impossible count", got.err)
+	case got.err != nil:
+		r.end(ReasonWriter, "", got.err)
+	case got.n < len(data):
+		r.end(ReasonWriter, "it took too little", io.ErrShortWrite)
+	}
+	return r.over()
+}
+
 // spend counts a frame with this payload as output. It is called before anything
 // is allocated for the payload.
 func (r *run) spend(size int) error {
@@ -251,8 +292,9 @@ func (r *run) spend(size int) error {
 func (r *run) record(kind wire.RecordKind, data []byte) error {
 	if err := r.records.add(kind, data); err != nil {
 		r.end(ReasonProtocol, err.Error(), nil)
+		return r.over()
 	}
-	return r.over()
+	return r.write(r.records.checked())
 }
 
 // outcome is what a runner knows after the module returned.
@@ -297,8 +339,10 @@ func (r *run) fill(report *Report) {
 	report.ReadBytes = r.bytes
 	report.OutputBytes = r.output
 	report.Total = r.total
-	report.Work = r.total - r.storage
+	report.Work = r.total - r.storage - r.writing
 	report.Storage = r.storage
+	report.Writing = r.writing
+	report.WrittenBytes = r.written
 	report.PeakMemory = r.peak
 	report.Warnings = r.warnings.list
 	report.DroppedWarnings = r.warnings.dropped

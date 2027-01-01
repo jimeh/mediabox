@@ -34,10 +34,15 @@ func keyFramesFrom(stream, indexed uint32) entry {
 	return entry{wire.RecordKeyFramesFrom, string(binary.LittleEndian.AppendUint32(b, indexed))}
 }
 
-func keyFrame(us, ticks, position int64) string {
-	b := binary.LittleEndian.AppendUint64(nil, uint64(us))
-	b = binary.LittleEndian.AppendUint64(b, uint64(ticks))
-	return string(binary.LittleEndian.AppendUint64(b, uint64(position)))
+// keyFrame has no fragment.
+func keyFrame(us, ticks, position int64) string { return keyFrameIn(us, ticks, position, -1) }
+
+func keyFrameIn(us, ticks, position, fragment int64) string {
+	var b []byte
+	for _, n := range []int64{us, ticks, position, fragment} {
+		b = binary.LittleEndian.AppendUint64(b, uint64(n))
+	}
+	return string(b)
 }
 
 func keyFrames(frames ...string) entry {
@@ -422,12 +427,13 @@ func TestKeyFrames(t *testing.T) {
 		keyFramesFrom(255, 1),
 		keyFrames(keyFrame(-most, math.MinInt64+1, -1), keyFrame(most, math.MaxInt64, 99)),
 		// Times may go back.
-		keyFrames(keyFrame(1500, 3, 0)),
+		keyFrames(keyFrame(1500, 3, 0), keyFrameIn(0, 0, 99, 98)),
 	})
 	want := &KeyFrames{Stream: 255, FromIndex: true, Frames: []KeyFrame{
-		{Start: -most * time.Microsecond, Time: math.MinInt64 + 1, Position: -1},
-		{Start: most * time.Microsecond, Time: math.MaxInt64, Position: 99},
-		{Start: 1500 * time.Microsecond, Time: 3, Position: 0},
+		{Start: -most * time.Microsecond, Time: math.MinInt64 + 1, Position: -1, Fragment: -1},
+		{Start: most * time.Microsecond, Time: math.MaxInt64, Position: 99, Fragment: -1},
+		{Start: 1500 * time.Microsecond, Time: 3, Position: 0, Fragment: -1},
+		{Position: 99, Fragment: 98},
 	}}
 	if err != nil || !reflect.DeepEqual(r.keyFrames, want) {
 		t.Errorf("got %+v, %v", r.keyFrames, err)
@@ -465,6 +471,8 @@ func TestKeyFramesThatAreRefused(t *testing.T) {
 		{"an unknown time", errContent, []entry{from, keyFrames(keyFrame(0, math.MinInt64, 0))}},
 		{"a position of -2", errContent, []entry{from, keyFrames(keyFrame(0, 0, -2))}},
 		{"a position at the end", errContent, []entry{from, keyFrames(keyFrame(0, 0, 100))}},
+		{"a fragment at -2", errContent, []entry{from, keyFrames(keyFrameIn(0, 0, 5, -2))}},
+		{"a fragment behind its key frame", errContent, []entry{from, keyFrames(keyFrameIn(0, 0, 5, 6))}},
 		{"a bad one after a good one", errContent, []entry{from, keyFrames(one.data, keyFrame(0, 0, 100))}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

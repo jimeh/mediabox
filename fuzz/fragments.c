@@ -27,6 +27,7 @@ typedef struct __attribute__((packed)) Options {
     uint16_t hole_at;    // where it starts
     uint32_t jump;       // where FFmpeg reads, from the start and the end
     uint16_t answer_max; // the most bytes in an answer, 0 is no limit
+    uint32_t go_to;      // where FFmpeg shall go on, and not look for the end, 0 is none
 } Options;
 
 enum {
@@ -46,6 +47,7 @@ enum {
     READ_BLOCK = 16 << 10,
     STREAMS_MAX = MAX_STREAMS + 4,
     SAMPLES = 9, // of the first track, in the fragments that FFmpeg has read
+    START_OF_FRAGMENT = 500,
 };
 
 static Options options;
@@ -154,7 +156,8 @@ static struct {
     MOVContext mov;
     FFIOContext io;
     uint8_t buffer[READ_NORMAL];
-    AVStream streams[STREAMS_MAX], *list[STREAMS_MAX];
+    FFStream streams[STREAMS_MAX];
+    AVStream *list[STREAMS_MAX];
     AVCodecParameters parameters[STREAMS_MAX];
     MOVStreamContext samples; // of all streams
     AVPacket packet;
@@ -272,7 +275,7 @@ int avformat_open_input(AVFormatContext **context, const char *name, const AVInp
     ic->streams = fake.list;
     ic->nb_streams = options.streams == UINT8_MAX ? STREAMS_MAX : options.streams;
     for (unsigned i = 0; i < ic->nb_streams; i++) {
-        AVStream *st = fake.list[i] = &fake.streams[i];
+        AVStream *st = fake.list[i] = &fake.streams[i].pub;
         st->id = (int)i + 1;
         st->priv_data = &fake.samples;
         st->time_base = (AVRational){1, 48000};
@@ -284,7 +287,7 @@ int avformat_open_input(AVFormatContext **context, const char *name, const AVInp
 }
 
 int avformat_index_get_entries_count(const AVStream *st) {
-    check(st == &fake.streams[0], "this is another stream");
+    check(st == &fake.streams[0].pub, "this is another stream");
     return SAMPLES;
 }
 
@@ -341,7 +344,7 @@ static void read_heads(AVFormatContext *ic) {
     }
     ic->streams[0]->discard = AVDISCARD_ALL;
     int err = 0;
-    bool all_read = fragments_read_heads(ic, &fake.streams[0], &fake.packet, &err);
+    bool all_read = fragments_read_heads(ic, &fake.streams[0].pub, &fake.packet, &err);
     check(!fake.sound && err == (options.jump & NO_ERROR ? AVERROR_EOF : AVERROR_INVALIDDATA),
           "it does not say how this ended");
     check(!fake.mov.next_root_atom && !fake.mov.frag_index.complete,
@@ -363,6 +366,36 @@ static void read_heads(AVFormatContext *ic) {
     check(end > last && end <= file_size() - 8, "the file ends inside the last head");
     copy_file(type, end + 4, 4);
     check(!memcmp(type, "mdat", 4), "there is no data behind the last head");
+}
+
+void ff_read_frame_flush(AVFormatContext *ic) {
+    check(ic == &fake.context, "this is another file");
+}
+
+static void go_to_fragment(AVFormatContext *ic) {
+    // FFmpeg has read the first fragment, and an index at the end of the file names another one.
+    MOVFragmentStreamInfo read = {.index_entry = 0}, named = {.index_entry = -1};
+    MOVFragmentIndexItem items[] = {
+        {.moof_offset = START_OF_FRAGMENT, .stream_info = &read, .nb_stream_info = 1},
+        {.moof_offset = 2 * START_OF_FRAGMENT, .stream_info = &named, .nb_stream_info = 1},
+    };
+    fake.mov.frag_index = (MOVFragmentIndex){.item = items, .nb_items = 2};
+    fake.streams[0].nb_index_entries = SAMPLES;
+    int64_t place = (int32_t)options.go_to;
+    FragmentJump jump = fragments_go_to(ic, place);
+    check((jump == JUMP_NOT_NEEDED) == (place == START_OF_FRAGMENT), "it is wrong about the first");
+    check((jump == JUMP_DONE) == !fake.streams[0].nb_index_entries, "it keeps or loses samples");
+    check(fake.mov.next_root_atom == (jump == JUMP_DONE ? place : 0), "FFmpeg goes elsewhere");
+    if (jump == JUMP_DONE) {
+        uint8_t type[4];
+        check(place >= 0 && place <= file_size() - 8, "this is not in the file");
+        copy_file(type, place + 4, 4);
+        check(!memcmp(type, "moof", 4), "there is no fragment");
+    }
+    check(fragments_place(ic, START_OF_FRAGMENT - 1) == -1, "this is in front of all fragments");
+    check(fragments_place(ic, INT64_MAX) == START_OF_FRAGMENT, "FFmpeg has not read this one");
+    fragments_seek_time(ic->streams[0], place);
+    fake.mov.frag_index = (MOVFragmentIndex){0};
 }
 
 static void clear(void) {
@@ -419,7 +452,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
           "this is another format");
     if (!(options.flags & NOT_MOV) && ic->nb_streams) {
         check(fragments_possible(ic) || !fragments_present(ic), "it forgot the fragments");
-        SampleTable table = fragments_sample_table(ic, &fake.streams[0]);
+        SampleTable table = fragments_sample_table(ic, &fake.streams[0].pub);
         bool here = options.jump & SAMPLES_HERE;
         // An empty list makes FFmpeg mark only the first sample, whatever else there is.
         bool marked = options.jump & (HAS_KEYS | ONLY_KEYS) && !(options.jump & EMPTY_LIST);
@@ -442,6 +475,17 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (options.flags & READS_HEADS && !(options.flags & NOT_MOV) && ic->nb_streams)
         read_heads(ic);
 
+    if (options.go_to && !(options.flags & NOT_MOV) && ic->nb_streams) {
+        input_expect_much();
+        // The module copies the window before the current one to there.
+        __asan_unpoison_memory_region(input.loaded.bytes, sizeof input.loaded.bytes);
+        go_to_fragment(ic);
+        // What FFmpeg reads then goes on, and a little back.
+        for (int i = 0; i < 4; i++)
+            read_at((int64_t)(options.go_to & INT32_MAX) + i * READ_MAX - (i & 1) * 999, SEEK_SET,
+                    5000);
+        return 0;
+    }
     input_start_extra();
     if (fragments_present(ic))
         fragments_read_end(ic, facts);

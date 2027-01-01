@@ -5,7 +5,6 @@
 // that.
 #include <limits.h>
 
-#include <libavformat/internal.h>
 #include <libavutil/avutil.h>
 #include <libavutil/intreadwrite.h>
 #include <libavutil/mathematics.h>
@@ -14,16 +13,10 @@
 #include "mediabox.h"
 
 enum {
-    ENTRY_SIZE = 24,
+    ENTRY_SIZE = 32,
     ENTRIES_MAX = 128, // so many are lost if a record is more than the host takes
     CHUNK_HEAD = 8,    // of AVI, in front of the picture
 };
-
-// Later than any time in a file, but not where FFmpeg keeps its own marks.
-#define LATE (INT64_MAX / 4)
-
-// The host refuses times that are further from the start of the file.
-#define MOMENT_MAX (INT64_MAX / 1000 / 2)
 
 // The formats whose index has key frames of the file. The one of the others is made by FFmpeg while
 // it reads.
@@ -88,28 +81,13 @@ static int add(const Film *film, KeyFrame key) {
     AV_WL64(entry, (uint64_t)us);
     AV_WL64(entry + 8, (uint64_t)key.time);
     AV_WL64(entry + 16, known ? (uint64_t)key.position : UINT64_MAX);
+    AV_WL64(entry + 24,
+            (uint64_t)(known && film->format == FORMAT_MP4 ? fragments_place(film->ic, key.position)
+                                                           : -1));
     return ++entry_count == ENTRIES_MAX ? keys_send() : 0;
 }
 
 // --- the film ---
-
-static AVStream *choose_film(AVFormatContext *ic, int64_t wanted) {
-    int count = (int)FFMIN(ic->nb_streams, MAX_STREAMS);
-    int first = 0;
-    if (wanted == NOT_SET)
-        first = av_find_best_stream(ic, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
-    else if (wanted < 0 || wanted >= count)
-        return NULL;
-    else
-        first = (int)wanted;
-    if (first >= 0 && first < count && stream_is_moving(ic->streams[first]))
-        return ic->streams[first];
-    // FFmpeg can prefer a cover.
-    for (int i = 0; wanted == NOT_SET && i < count; i++)
-        if (stream_is_moving(ic->streams[i]))
-            return ic->streams[i];
-    return NULL;
-}
 
 static Format find_format(const AVFormatContext *ic) {
     if (input_is(ic, "matroska"))
@@ -165,11 +143,6 @@ static int copy_index(Format format, AVStream *st, KeyFrames *keys) {
     return 0;
 }
 
-// Makes FFmpeg forget its index, so that afterwards it only has what is read from here on.
-static void empty_index(AVStream *st) {
-    ffstream(st)->nb_index_entries = 0;
-}
-
 // Opens the file and finds the film. The index can be left out, for going through all packets.
 static int open_file(Film *film, bool keep_index) {
     int err = input_open(&film->ic, film->extension);
@@ -185,13 +158,13 @@ static int open_file(Film *film, bool keep_index) {
             err = copy_index(film->format, ic->streams[i], &found[i]);
     // The packets are read from the start, and place_of() must not find what the cues say.
     for (unsigned i = 0; !keep_index && film->format == FORMAT_MATROSKA && i < ic->nb_streams; i++)
-        empty_index(ic->streams[i]);
+        film_empty_index(ic->streams[i]);
     // Otherwise FFmpeg drops every second entry when there are more than about 43,000.
     if (film->format != FORMAT_OTHER)
         ic->max_index_size = INT_MAX;
     if (err >= 0)
         err = avformat_find_stream_info(ic, NULL);
-    film->st = err < 0 ? NULL : choose_film(ic, film->number);
+    film->st = err < 0 ? NULL : film_choose(ic, film->number);
     if (film->st)
         film->index = found[film->st->index];
     for (int i = 0; i < MAX_STREAMS; i++)
@@ -251,9 +224,7 @@ static int open_film(Film *film, AVPacket *packet) {
     if (err < 0)
         return err;
     film->number = film->st->index;
-    // As in the facts, a time that is not known or that no fact can hold counts as 0.
-    int64_t start = film->ic->start_time;
-    film->start = start >= -MOMENT_MAX && start <= MOMENT_MAX ? start : 0;
+    film->start = film_origin(film->ic);
     bool fragments = film->format == FORMAT_MP4 && fragments_possible(film->ic);
     return fragments ? read_heads(film, packet) : 0;
 }
@@ -262,12 +233,6 @@ static int open_film(Film *film, AVPacket *packet) {
 
 static bool is_key(const Film *film, const AVPacket *packet) {
     return packet->stream_index == film->st->index && packet->flags & AV_PKT_FLAG_KEY;
-}
-
-// Gives the time that the index of the format has.
-static int64_t time_of(const Film *film, const AVPacket *packet) {
-    bool shown = film->format != FORMAT_MP4 && film->format != FORMAT_AVI;
-    return shown && packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
 }
 
 // Gives where a key frame is, as the index of the format has it: the head of its chunk in AVI, and
@@ -290,7 +255,7 @@ static int read_on(const Film *film, AVPacket *packet) {
     int err = 0;
     while ((err = av_read_frame(film->ic, packet)) >= 0) {
         if (is_key(film, packet)) {
-            int64_t time = time_of(film, packet);
+            int64_t time = film_key_time(film->ic, packet);
             err = add(film, (KeyFrame){.time = time, .position = place_of(film, packet, time)});
         }
         av_packet_unref(packet);
@@ -328,7 +293,7 @@ static int read_cues(Film *film) {
     // FFmpeg reads an index behind the clusters only when it seeks. Then nothing else may be there.
     bool behind = !film->index.count;
     if (behind)
-        empty_index(st);
+        film_empty_index(st);
     // On a seek to the last entry, FFmpeg reads on to the end to look for later ones. So there is
     // always one more.
     if (av_add_index_entry(st, input_size(), LATE, 0, 0, AVINDEX_KEYFRAME) < 0)
@@ -355,10 +320,10 @@ static int find(const Film *film, KeyFrame wanted, AVPacket *packet) {
     // The entry that is looked up here must not confirm itself. That of AVI is never used for it,
     // and FFmpeg needs it to read on.
     if (film->format == FORMAT_MATROSKA)
-        empty_index(film->st);
+        film_empty_index(film->st);
     while ((err = av_read_frame(film->ic, packet)) >= 0) {
         bool key = is_key(film, packet);
-        int64_t time = time_of(film, packet);
+        int64_t time = film_key_time(film->ic, packet);
         // That of AVI counts from where the index says, so only the place tells if it is right.
         bool here = key && time == wanted.time && place_of(film, packet, time) == wanted.position;
         av_packet_unref(packet);

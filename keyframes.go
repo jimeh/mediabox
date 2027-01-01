@@ -44,6 +44,9 @@ type KeyFrame struct {
 	// known. In Matroska, that is the cluster with the picture, or an earlier one if the
 	// file is damaged.
 	Position int64
+	// Fragment is where the fragment with the key frame begins in an MP4 file, or -1 if
+	// it is in none.
+	Fragment int64
 }
 
 // KeyFrames lists the key frames of a film. If the file has an index, that needs a few

@@ -125,7 +125,7 @@ func acceptable(reason mediabox.Reason) bool {
 		mediabox.ReasonWork, mediabox.ReasonTime:
 		return true
 	case mediabox.ReasonTrap, mediabox.ReasonCrash, mediabox.ReasonProtocol, mediabox.ReasonOutside,
-		mediabox.ReasonStart, mediabox.ReasonStorage, mediabox.ReasonCanceled, mediabox.ReasonClosed:
+		mediabox.ReasonStart, mediabox.ReasonStorage, mediabox.ReasonWriter, mediabox.ReasonCanceled, mediabox.ReasonClosed:
 	}
 	return false
 }

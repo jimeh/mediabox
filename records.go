@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"math"
 	"regexp"
 	"slices"
@@ -47,6 +48,12 @@ type records struct {
 	parameters []int64    // of the job, for the module
 	size       int64      // of the file
 	keyFrames  *KeyFrames // nil until the module said where they come from
+
+	writer io.Writer // of the caller, for a part
+	wanted Tracks    // that a part may have
+	part   *Part     // nil until the module said which tracks it has
+	boxes  boxes     // of the part
+	ended  bool      // the part is complete
 }
 
 // newRecords takes the flags that the module gets for the job.
@@ -80,6 +87,8 @@ func jobOf(kind wire.RecordKind) wire.Job {
 		return wire.JobPackets
 	case wire.RecordKeyFramesFrom, wire.RecordKeyFrames:
 		return wire.JobKeyFrames
+	case wire.RecordPart, wire.RecordMedia, wire.RecordPartEnd:
+		return wire.JobSegment
 	case wire.RecordFile, wire.RecordStream, wire.RecordChapter, wire.RecordFileTags,
 		wire.RecordStreamTags, wire.RecordChapterTags, wire.RecordCodecHeader:
 	}
@@ -89,7 +98,7 @@ func jobOf(kind wire.RecordKind) wire.Job {
 // add takes the next record.
 func (r *records) add(kind wire.RecordKind, data []byte) error {
 	job := jobOf(kind)
-	if r.job != job {
+	if r.job != job && (r.job != wire.JobHeader || job != wire.JobSegment) {
 		return errKind
 	}
 	// The file record ends the codec headers, and comes before everything else.
@@ -115,17 +124,32 @@ func (r *records) add(kind wire.RecordKind, data []byte) error {
 		return r.addKeyFramesFrom(data)
 	case wire.RecordKeyFrames:
 		return r.addKeyFrames(data)
+	case wire.RecordPart:
+		return r.addPart(data)
+	case wire.RecordMedia:
+		return r.addMedia(data)
+	case wire.RecordPartEnd:
+		return r.addPartEnd(data)
 	}
 	return errKind
 }
 
 // complete says if the module may end here.
 func (r *records) complete() error {
-	if r.job == wire.JobKeyFrames && r.keyFrames == nil {
-		return errOrder
-	}
-	if r.job != wire.JobProbe {
+	switch r.job {
+	case wire.JobCheck, wire.JobPackets:
 		return nil
+	case wire.JobKeyFrames:
+		if r.keyFrames == nil {
+			return errOrder
+		}
+		return nil
+	case wire.JobHeader, wire.JobSegment:
+		if !r.ended {
+			return errOrder
+		}
+		return nil
+	case wire.JobProbe:
 	}
 	if !r.started {
 		return errOrder
@@ -650,8 +674,10 @@ func (r *records) addKeyFrames(data []byte) error {
 		frame := KeyFrame{
 			Time:     int64(binary.LittleEndian.Uint64(b[8:])),
 			Position: int64(binary.LittleEndian.Uint64(b[16:])),
+			Fragment: int64(binary.LittleEndian.Uint64(b[24:])),
 		}
-		if start == nil || frame.Time == UnknownTicks || frame.Position < -1 || frame.Position >= r.size {
+		if start == nil || frame.Time == UnknownTicks || frame.Position < -1 || frame.Position >= r.size ||
+			frame.Fragment < -1 || frame.Fragment > frame.Position {
 			return errContent
 		}
 		frame.Start = *start
@@ -659,3 +685,61 @@ func (r *records) addKeyFrames(data []byte) error {
 	}
 	return nil
 }
+
+func (r *records) addPart(data []byte) error {
+	if r.part != nil {
+		return errOrder
+	}
+	if len(data) == 0 || len(data)%wire.PartStreamSize != 0 {
+		return errContent
+	}
+	part, last := &Part{}, -1
+	for b := range slices.Chunk(data, wire.PartStreamSize) {
+		number := binary.LittleEndian.Uint32(b)
+		if number >= wire.MaxStreams {
+			return errContent
+		}
+		stream := int(number)
+		r.boxes.tracks = append(r.boxes.tracks, number+1)
+		if part.Tracks.Film == nil { // which the caller did not have to name
+			if r.wanted.Film != nil && stream != *r.wanted.Film {
+				return errContent
+			}
+			part.Tracks.Film = &stream
+			continue
+		}
+		if stream <= last || stream == *part.Tracks.Film || !slices.Contains(r.wanted.Sound, stream) {
+			return errContent
+		}
+		part.Tracks.Sound, last = append(part.Tracks.Sound, stream), stream
+	}
+	slices.Sort(r.boxes.tracks) // as they are in the header
+	r.part = part
+	return nil
+}
+
+func (r *records) addMedia(data []byte) error {
+	if r.part == nil || r.ended {
+		return errOrder
+	}
+	return r.boxes.add(data)
+}
+
+func (r *records) addPartEnd(data []byte) error {
+	if r.part == nil || r.ended {
+		return errOrder
+	}
+	if len(data) != wire.PartEndSize {
+		return errContent
+	}
+	refused, cut := binary.LittleEndian.Uint64(data), binary.LittleEndian.Uint32(data[8:])
+	if refused > math.MaxInt32 || cut > 1 {
+		return errContent
+	}
+	r.part.Refused, r.part.Cut, r.ended = int(refused), cut == 1, true
+	return r.boxes.end()
+}
+
+// checked returns the bytes of a part that were checked and not returned yet. They are
+// valid until the next record.
+func (r *records) checked() []byte { return r.boxes.take() }
