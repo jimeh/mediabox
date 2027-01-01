@@ -16,7 +16,7 @@ scripts/test-c.sh host -max_total_time=600 seeds/host   # one fuzzer, with flags
 | `host-thread` | The same, for the answers that its two threads share | ThreadSanitizer |
 | `fragments` | `module/fragments.c` and `module/io.c`, with a file from memory in place of the host | AddressSanitizer and UndefinedBehaviorSanitizer, as 32-bit code |
 | `keys` | `module/keys.c` and `module/film.c`, with a list of packets and an index in place of FFmpeg | The same as `fragments` |
-| `segment` | `module/segment.c`, `module/order.c` and `module/sets.c`, with a list of packets and a stand-in for the muxer | The same as `fragments` |
+| `segment` | `module/segment.c`, `module/edits.c`, `module/order.c` and `module/sets.c`, with a list of packets and a stand-in for the muxer | The same as `fragments` |
 
 They run at the same time in the image `mediabox-fuzz`, without a network. `seeds.py` makes
 the inputs that they start with. After that, the test runs all inputs in a build that
@@ -48,8 +48,10 @@ The harnesses also check what a sanitizer cannot see:
   once, with the same times as one segment with the whole film, and the times of decoding have to go
   on from one to the next. The lengths of the sound that the file says can be wrong by one unit, and
   then no small gap may be between two packets. The sound can be stored before its picture or behind it, in each track
-  by another time. In half of the inputs, the film and the numbers of the host can be
-  anything. Then it only checks what goes to the muxer.
+  by another time of up to 25 seconds, and the module may not read on when it has all of it. An edit list
+  can hide pictures at the start and at the end. Then each of these has to be in the first or the last
+  millisecond, and all others have the time of the original. In half of the inputs, the film and the
+  numbers of the host can be anything. Then it only checks what goes to the muxer.
 
 `fragments`, `keys` and `segment` try thousands of inputs in a second. `host` starts a process for each,
 and only tries about 50. In a minute it does little more than the inputs of `seeds.py` and

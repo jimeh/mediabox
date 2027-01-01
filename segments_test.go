@@ -276,18 +276,17 @@ func TestSegmentParameters(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		from, to int
-		wait     time.Duration
 		want     []int64
 	}{
-		{"the first one has the sound before it", 0, 2, 0, []int64{none, none, none, 10, 100, 0, none, 2910, 2_900_000, 3_000_000, 1}},
-		{"reading starts where the place is known", 3, 4, time.Second, []int64{10, 100, 90, 3110, 400, 1, 3_100_000, 3911, 3_901_000, 1_000_000, 3073}},
-		{"reading starts more than a second before", 4, 5, 0, []int64{2910, 300, 250, 3911, 500, 0, 3_901_000, 4110, 4_100_000, 3_000_000, 4097}},
-		{"exactly a second is not enough", 5, 6, 0, []int64{2910, 300, 250, 4110, 600, 0, 4_100_000, 3110, 3_100_000, 3_000_000, 5121}},
-		{"its time comes again, and the last one goes to the end of the file", 6, 7, 0, []int64{10, 100, 90, 3110, 700, 1, 3_100_000, none, none, 3_000_000, 6145}},
+		{"the first one has the sound before it", 0, 2, []int64{none, none, none, 10, 100, 0, none, 2910, 2_900_000, 1}},
+		{"reading starts where the place is known", 3, 4, []int64{10, 100, 90, 3110, 400, 1, 3_100_000, 3911, 3_901_000, 3073}},
+		{"reading starts more than a second before", 4, 5, []int64{2910, 300, 250, 3911, 500, 0, 3_901_000, 4110, 4_100_000, 4097}},
+		{"exactly a second is not enough", 5, 6, []int64{2910, 300, 250, 4110, 600, 0, 4_100_000, 3110, 3_100_000, 5121}},
+		{"its time comes again, and the last one goes to the end of the file", 6, 7, []int64{10, 100, 90, 3110, 700, 1, 3_100_000, none, none, 6145}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r, err := newSegmentRecords(SegmentOptions{
-				Tracks: Tracks{Sound: []int{0, 63, 254}}, Keys: keys, From: test.from, To: test.to, SoundWait: test.wait,
+				Tracks: Tracks{Sound: []int{0, 63, 254}}, Keys: keys, From: test.from, To: test.to,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -324,7 +323,6 @@ func TestPartArguments(t *testing.T) {
 		"nothing":             {Keys: filmKeys, From: 1, To: 1},
 		"an end too far":      {Keys: filmKeys, To: 4},
 		"another film":        {Keys: filmKeys, To: 1, Tracks: Tracks{Film: new(1)}},
-		"a wait below 0":      {Keys: filmKeys, To: 1, SoundWait: -1},
 		"a sound of 256":      {Keys: filmKeys, To: 1, Tracks: Tracks{Sound: []int{wire.MaxStreams}}},
 		"a list of no stream": {Keys: &KeyFrames{Stream: -1, Frames: filmKeys.Frames}, To: 1},
 	} {

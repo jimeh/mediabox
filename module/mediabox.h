@@ -233,6 +233,19 @@ typedef enum FragmentSource {
 // Finds the end of each track and stores it in end_us. The result says what led to it.
 FragmentSource fragments_read_end(const AVFormatContext *ic, StreamFacts *facts);
 
+// --- edits.c ---
+
+// What the edit list of a track does, in units of the stream.
+typedef struct Edits {
+    bool hides;   // some packets are only there for the decoder, and have AV_PKT_FLAG_DISCARD
+    bool unclear; // it has several parts that do not simply follow each other
+    // The first time of a hidden packet, the first of another one, and the first of a hidden one
+    // that is behind all others. INT64_MAX if there is none.
+    int64_t hidden_from, shown_from, shown_to;
+} Edits;
+// Without an edit list that FFmpeg has applied to all packets, nothing is hidden or unclear.
+Edits edits_read(const AVFormatContext *ic, AVStream *st);
+
 // --- seek.c ---
 
 // A key frame of the list that the host gets from keys_run() and gives back. It can be wrong, or

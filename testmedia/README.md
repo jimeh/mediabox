@@ -202,6 +202,9 @@ not recorded.
 | `sound-with-a-long-gap.mkv` | The sound has a gap of 6 s with so many bytes of pictures that a segment gets several fragments |
 | `h264-444-old-x264-short-groups.mkv` | As `h264-444-old-x264.mkv`, with a key frame each half a second and some of its sound in front of the first picture |
 | `eac3-short-packets.mkv` | Packets of E-AC-3 with less than the 6 blocks that one in MP4 has to have |
+| `sound-stored-very-late-and-ends.mkv` | Two sounds are stored 7 s after their pictures, and the second one ends after 20 s |
+| `mp4-hidden-end.mp4` | An edit list hides the pictures from 5 s on, and one of them is needed to decode those before it |
+| `mp4-edit-list-in-parts.mp4`, `mp4-edit-list-of-sound-in-parts.mp4` | An edit list leaves something out in the middle of the film, or shows a part of the sound twice |
 | `sound-only-in-the-middle.mkv` | One sound exists for only a part of the film |
 | `sound-ends-early.mkv` | 100 MB in which a sound ends at the start. A segment that waits for its packets holds all others |
 | `compressed-tracks.mkv` | Pictures that are compressed with zlib, and sound without the bytes that all packets start with |

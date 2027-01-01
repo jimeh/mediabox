@@ -14,7 +14,7 @@ func TestPlaylist(t *testing.T) {
 	for _, start := range []float64{0.5, 2, 4.5, 4.5, 1, 6.5, 8.5, 11} {
 		frames = append(frames, mediabox.KeyFrame{Start: time.Duration(start * float64(time.Second))})
 	}
-	got := playlist(frames, cuts(frames, 4*time.Second), 12*time.Second)
+	got := playlist(frames, cuts(frames, 4*time.Second, 12*time.Second), 12*time.Second)
 	want := `#EXTM3U
 #EXT-X-VERSION:7
 #EXT-X-TARGETDURATION:5

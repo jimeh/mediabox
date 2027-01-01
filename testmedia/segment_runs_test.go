@@ -42,6 +42,9 @@ func TestSegmentsOfBothRunners(t *testing.T) {
 			if !isMP4(&probed.Facts) && !isMatroska(&probed.Facts) {
 				return // segments are not promised for it
 			}
+			if report.Reason == mediabox.ReasonUnsupported && reportAgain.Reason == report.Reason {
+				return // TestSegments knows these files
+			}
 			t.Fatalf("there is no header: %v, and with wazero %v", err, errAgain)
 		}
 		keys, _ := keyFrames(t, m, mediabox.Native, nil)
@@ -165,6 +168,33 @@ func TestSegmentReadsLittle(t *testing.T) {
 				t.Errorf("%d bytes were read twice", twice)
 			}
 		})
+	}
+}
+
+// One sound is stored 7 s late, and the other one has no more packets. A segment waits for the
+// first and does not look for the second up to the end of the file.
+func TestSegmentWhoseSoundHasEnded(t *testing.T) {
+	m := find(t, "segments", "sound-stored-very-late-and-ends.mkv")
+	keys, _ := keyFrames(t, m, mediabox.Native, nil)
+	at := func(start time.Duration) int {
+		return slices.IndexFunc(keys.Frames, func(k mediabox.KeyFrame) bool { return k.Start >= start })
+	}
+	from, to, behind := at(40*time.Second), at(46*time.Second), at(62*time.Second)
+	if from < 0 || to < 0 || behind < 0 {
+		t.Fatalf("the film has only %d key frames", len(keys.Frames))
+	}
+	var seen reads
+	_, report, err := engine(t, mediabox.Native).WriteSegment(t.Context(), seen.of(m.open(t)), io.Discard,
+		mediabox.SegmentOptions{Tracks: everySound, Keys: keys, From: from, To: to})
+	if err != nil {
+		t.Fatalf("%v, %+v", err, report)
+	}
+	end := int64(0)
+	for _, x := range seen.ranges {
+		end = max(end, x[1])
+	}
+	if most := keys.Frames[behind].Position + 256<<10; end > most {
+		t.Errorf("it read up to %d of %d bytes, and should need at most %d", end, m.size, most)
 	}
 }
 

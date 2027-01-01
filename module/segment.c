@@ -25,16 +25,20 @@ enum {
     NUMBER_FROM_US,    // where the sound starts
     NUMBER_TO_TIME,    // the same for the key frame behind the segment
     NUMBER_TO_US,
-    NUMBER_WAIT_US,     // how much later than the end a track may be stored
     NUMBER_OF_FRAGMENT, // the first one
 };
 
 enum {
     HEADER_WAIT_US = 3000000,
+    SOUND_WAIT_US = 3000000,      // for sound that is stored later than any that was read
+    SOUND_LATE_MAX_US = 30000000, // more than that is a wrong time
     EARLY_MAX_US = 1000000, // how long before its picture sound can be stored, as for the host
     FRAGMENT_MAX = 8 << 20,
-    DESCRIBED_BY = 8, // a packet of E-AC-3 can have a sixth of what the header describes
-    FIRST_MAX = 512,  // packets before the first picture of a film
+    DESCRIBED_BY = 8,    // a packet of E-AC-3 can have a sixth of what the header describes
+    FIRST_MAX = 512,     // packets before the first picture of a film
+    HIDDEN_US = 1000,    // in which all pictures come that are hidden at the start
+    FINE_UNIT = 1000000, // at least so many in a second
+    HELD_MAX = 16, // pictures that one can be behind for decoding and in front of when it is shown
 };
 
 typedef struct Track {
@@ -44,6 +48,7 @@ typedef struct Track {
     int packets;      // for the header: that say what the track is
     int64_t position; // for a segment: of the last packet, and whether that was taken
     bool taken;
+    bool seen;         // it has a packet
     bool past;         // it has a packet behind the end
     AVPacket *waiting; // until the time of the next one is known
     int64_t length;    // of the packet before that one
@@ -54,6 +59,7 @@ typedef struct Part {
     int film;
     int64_t origin; // the start of the file in microseconds
     bool matroska;
+    Edits edits; // of the film
     Track tracks[MAX_STREAMS];
     int track_count;
 } Part;
@@ -105,6 +111,16 @@ static bool is_wanted(const Part *part, const int64_t *numbers, int index) {
            par->sample_rate > 0;
 }
 
+// Whether each packet of a track has one time at which it is shown. An edit list with several parts
+// can show some packets twice, or jump back in the file. And a film needs a picture that is shown.
+static bool has_clear_times(Part *part, int index) {
+    Edits edits = edits_read(part->ic, part->ic->streams[index]);
+    if (index != part->film)
+        return !edits.unclear;
+    part->edits = edits;
+    return !edits.unclear && (!edits.hides || edits.shown_from != INT64_MAX);
+}
+
 static int choose_tracks(Part *part, const int64_t *numbers) {
     for (int i = 0; i < part->track_count; i++) {
         AVStream *st = part->ic->streams[i];
@@ -115,6 +131,12 @@ static int choose_tracks(Part *part, const int64_t *numbers) {
             if (i == part->film)
                 return AVERROR(ENOTSUP);
             log_warning("A sound track cannot be stored in MP4, so it is left out");
+            continue;
+        }
+        if (!has_clear_times(part, i)) {
+            if (i == part->film)
+                return AVERROR(ENOTSUP);
+            log_warning("A sound track has an edit list with several parts, so it is left out");
             continue;
         }
         st->discard = AVDISCARD_DEFAULT;
@@ -162,6 +184,9 @@ static int add_track(Part *part, int index) {
     if (out->codecpar->codec_id == AV_CODEC_ID_HEVC)
         describe_hevc(out->codecpar);
     out->time_base = in->time_base;
+    // Otherwise several hidden pictures could get the same time.
+    if (index == part->film && part->edits.hides && in->time_base.den < FINE_UNIT)
+        out->time_base.den *= (FINE_UNIT + in->time_base.den - 1) / in->time_base.den;
     out->avg_frame_rate = in->avg_frame_rate;
     out->sample_aspect_ratio = av_guess_sample_aspect_ratio(part->ic, in, NULL);
     out->codecpar->sample_aspect_ratio = out->sample_aspect_ratio;
@@ -261,8 +286,8 @@ static bool is_encrypted(const AVPacket *packet) {
                                    AV_PKT_DATA_ENCRYPTION_INFO) != NULL;
 }
 
-// Hands a packet to the muxer, which does not need it any more after that.
-static int write_packet(const Part *part, const Track *track, AVPacket *packet) {
+// Gives a packet the track and the unit of the muxer.
+static void rescale_packet(const Part *part, const Track *track, AVPacket *packet) {
     const AVStream *in = part->ic->streams[packet->stream_index];
     packet->stream_index = track->out->index;
     int64_t start = packet->dts, end = av_sat_add64(start, packet->duration);
@@ -271,7 +296,6 @@ static int write_packet(const Part *part, const Track *track, AVPacket *packet) 
     if (start != AV_NOPTS_VALUE && packet->duration > 0)
         packet->duration =
             av_sat_sub64(av_rescale_q(end, in->time_base, track->out->time_base), packet->dts);
-    return av_write_frame(part->oc, packet);
 }
 
 // --- the header ---
@@ -447,9 +471,13 @@ int header_run(uint64_t extension, const int64_t *numbers) {
 typedef struct Segment {
     Part part;
     KeyPlace from;
-    int64_t from_us, to_time, to_us, wait_us;
-    bool twice;        // the list has the time of the start more than once
-    bool begun, ended; // the film has reached the start and the end
+    int64_t from_us, to_time, to_us;
+    bool twice;               // the list has the time of the start more than once
+    bool begun, ended;        // the film has reached the start and the end
+    int64_t read_us;          // the latest time of all packets that were read
+    int64_t late_us;          // the most that a packet of sound was stored behind another one
+    AVPacket *held[HELD_MAX]; // pictures that are hidden behind the end of the film
+    int held_count;
     AVPacket *note;
     Order order;
     int64_t bytes; // that the muxer holds, in so many packets
@@ -501,26 +529,47 @@ static Choice choose_sound(const Segment *segment, Track *track, const AVPacket 
         take = track->taken;
     track->position = packet->pos;
     track->taken = take;
+    track->seen = true;
     track->past |= !take && segment->to_us != NOT_SET && us >= segment->to_us;
     return take ? CHOICE_TAKE : CHOICE_LEAVE;
 }
 
+// Notes how much later than the other tracks sound is stored in this file. What is in front of the
+// segment says it too.
+static void measure_lateness(Segment *segment, const AVPacket *packet, int64_t us) {
+    if (us == NOT_SET)
+        return;
+    segment->read_us = FFMAX(segment->read_us, us);
+    if (packet->stream_index != segment->part.film)
+        segment->late_us =
+            av_clip64(av_sat_sub64(segment->read_us, us), segment->late_us, SOUND_LATE_MAX_US);
+}
+
 // Tracks can be stored far apart, and each has to reach the end. But one may have no more packets,
-// so the wait for it is limited. A packet that is stored early says less about how far the others
-// are, so the wait is longer by the most that is expected.
+// so the wait for it is limited. It is longer by as much as the sound of this file is late. A
+// packet that is stored early says less about how far the others are, so it is also longer by the
+// most that is expected of that. If a track has no packet up to a time near the start of the film,
+// its first one can be as late as that.
 static bool is_complete(const Segment *segment, int64_t us) {
     if (!segment->ended)
         return false;
-    bool all_past = true;
-    for (int i = 0; i < segment->part.track_count; i++)
-        if (segment->part.tracks[i].wanted && i != segment->part.film)
-            all_past &= segment->part.tracks[i].past;
-    int64_t enough = av_sat_add64(av_sat_add64(segment->to_us, segment->wait_us), EARLY_MAX_US);
+    bool all_past = true, all_seen = true;
+    for (int i = 0; i < segment->part.track_count; i++) {
+        const Track *track = &segment->part.tracks[i];
+        if (!track->wanted || i == segment->part.film)
+            continue;
+        all_past &= track->past;
+        all_seen &= track->seen;
+    }
+    int64_t enough = av_sat_add64(segment->to_us, segment->late_us + SOUND_WAIT_US + EARLY_MAX_US);
+    if (!all_seen)
+        enough = FFMAX(enough, SOUND_LATE_MAX_US);
     return all_past || (us != NOT_SET && us >= enough);
 }
 
 static Choice choose(Segment *segment, Track *track, const AVPacket *packet) {
     int64_t us = shown_us(segment, packet);
+    measure_lateness(segment, packet, us);
     Choice choice = packet->stream_index == segment->part.film
                         ? choose_picture(segment, packet)
                         : choose_sound(segment, track, packet, us);
@@ -528,6 +577,48 @@ static Choice choose(Segment *segment, Track *track, const AVPacket *packet) {
 }
 
 // --- the way of a packet ---
+
+// Gives how much later the times of a track are in the segment than in the file.
+static int64_t shift_of(const Segment *segment, const Track *track) {
+    const Part *part = &segment->part;
+    AVRational unit = part->ic->streams[track - part->tracks]->time_base;
+    return av_sat_sub64(track->lead, av_rescale_q(part->origin, AV_TIME_BASE_Q, unit));
+}
+
+// Gives a time of the film in the unit of the muxer.
+static int64_t film_time(const Segment *segment, int64_t time) {
+    const Part *part = &segment->part;
+    const Track *film = &part->tracks[part->film];
+    return av_rescale_q(av_sat_add64(time, shift_of(segment, film)),
+                        part->ic->streams[part->film]->time_base, film->out->time_base);
+}
+
+// Gives a picture its time if the edit list hides some. Those can be needed to decode others, but
+// browsers leave out what is shown before 0, and then all up to the next key frame. So the ones at
+// the start are shown within the first HIDDEN_US. The first picture that is not hidden comes at
+// twice that, because Chromium leaves out a picture that is less than 1 ms behind another. Those at
+// the end are shown in the last HIDDEN_US. All stay in the order in which a decoder gives them.
+static void hide(const Segment *segment, AVPacket *packet) {
+    const Edits *edits = &segment->part.edits;
+    int64_t first = film_time(segment, edits->hidden_from);
+    int64_t shown = film_time(segment, edits->shown_from);
+    int64_t end = film_time(segment, edits->shown_to);
+    int64_t span = av_rescale_q(HIDDEN_US, AV_TIME_BASE_Q,
+                                segment->part.tracks[segment->part.film].out->time_base);
+    bool hidden = packet->flags & AV_PKT_FLAG_DISCARD;
+    if (packet->pts == AV_NOPTS_VALUE)
+        return;
+    if (!hidden && packet->pts == shown && first < shown)
+        packet->pts = av_sat_add64(shown, 2 * span);
+    else if (hidden && packet->pts < shown)
+        packet->pts = av_sat_add64(
+            shown, av_rescale(av_sat_sub64(packet->pts, first), span, av_sat_sub64(shown, first)));
+    else if (hidden && packet->pts >= end)
+        packet->pts =
+            FFMAX(packet->dts,
+                  av_sat_sub64(end, span) + FFMIN(av_sat_sub64(packet->pts, end) / 1000, span - 1));
+    packet->flags &= ~AV_PKT_FLAG_DISCARD; // the muxer would leave it out of the lengths
+}
 
 // Writes a packet whose times are those of the segment, and frees it.
 static int mux(Segment *segment, AVPacket **packet) {
@@ -542,7 +633,11 @@ static int mux(Segment *segment, AVPacket **packet) {
     const Track *track = track_of(&segment->part, *packet);
     segment->bytes += (*packet)->size;
     segment->packets++;
-    int err = write_packet(&segment->part, track, *packet);
+    bool picture = (*packet)->stream_index == segment->part.film;
+    rescale_packet(&segment->part, track, *packet);
+    if (picture && segment->part.edits.hides)
+        hide(segment, *packet);
+    int err = av_write_frame(segment->part.oc, *packet);
     av_packet_free(packet);
     if (err == AVERROR_EXIT || err == AVERROR(ENOMEM))
         return err;
@@ -564,13 +659,6 @@ static int mux_ordered(Segment *segment, bool all) {
             err = mux(segment, &next);
     }
     return err;
-}
-
-// Gives how much later the times of a track are in the segment than in the file.
-static int64_t shift_of(const Segment *segment, const Track *track) {
-    const Part *part = &segment->part;
-    AVRational unit = part->ic->streams[track - part->tracks]->time_base;
-    return av_sat_sub64(track->lead, av_rescale_q(part->origin, AV_TIME_BASE_Q, unit));
 }
 
 // Hands the packet that waits to the muxer, when the next one of its track is decoded at this time,
@@ -603,6 +691,33 @@ static int mux_all_waiting(Segment *segment) {
     return err;
 }
 
+// Hands a packet on whose time for decoding is known.
+static int mux_decoded(Segment *segment, Track *track, AVPacket *packet) {
+    int err = mux_waiting(segment, track, packet->dts);
+    track->waiting = packet;
+    return err;
+}
+
+// Keeps a picture that is hidden behind the end of the film. It is only needed if one behind it is
+// not hidden.
+static void hold(Segment *segment, AVPacket *packet) {
+    if (segment->held_count == HELD_MAX) {
+        av_packet_free(&segment->held[0]);
+        memmove((void *)segment->held, (void *)(segment->held + 1),
+                sizeof segment->held - sizeof *segment->held);
+        segment->held_count--;
+    }
+    segment->held[segment->held_count++] = packet;
+}
+
+static int mux_held(Segment *segment, Track *track) {
+    int err = 0;
+    for (int i = 0; i < segment->held_count && err >= 0; i++)
+        err = mux_decoded(segment, track, segment->held[i]);
+    segment->held_count = 0;
+    return err;
+}
+
 static int take_packet(Segment *segment, Track *track, AVPacket *packet) {
     if (is_encrypted(packet))
         return AVERROR(ENOTSUP);
@@ -623,11 +738,17 @@ static int take_packet(Segment *segment, Track *track, AVPacket *packet) {
         if (err < 0)
             return err;
     }
-    if (!picture || !segment->part.matroska || copy->pts == AV_NOPTS_VALUE) {
-        int err = mux_waiting(segment, track, copy->dts);
-        track->waiting = copy;
-        return err;
+    if (picture && segment->part.edits.hides) {
+        if (packet->flags & AV_PKT_FLAG_DISCARD && packet->pts >= segment->part.edits.shown_from) {
+            hold(segment, copy);
+            return 0;
+        }
+        int err = mux_held(segment, track);
+        if (err < 0)
+            return err;
     }
+    if (!picture || !segment->part.matroska || copy->pts == AV_NOPTS_VALUE)
+        return mux_decoded(segment, track, copy);
     order_add(&segment->order, copy);
     return mux_ordered(segment, false);
 }
@@ -722,7 +843,7 @@ static int begin_segment(Segment *segment, uint64_t extension, const int64_t *nu
     segment->from_us = numbers[NUMBER_FROM_US];
     segment->to_time = numbers[NUMBER_TO_TIME];
     segment->to_us = numbers[NUMBER_TO_US];
-    segment->wait_us = numbers[NUMBER_WAIT_US];
+    segment->read_us = NOT_SET;
     segment->order.delay = picture_delay(part->ic->streams[part->film]);
 
     for (int i = 0; i < part->track_count && err >= 0; i++)

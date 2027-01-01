@@ -135,8 +135,7 @@ const (
 	//     time more than once and else 0, and the time in microseconds from which
 	//     there is sound,
 	//   - the time of the key frame behind the segment, and the time in microseconds
-	//     up to which there is sound,
-	//   - how many microseconds later than that sound can be stored, and
+	//     up to which there is sound, and
 	//   - the number of the first fragment.
 	JobSegment
 )

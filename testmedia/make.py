@@ -1677,6 +1677,61 @@ def dolby_vision_two_layers():
     m.write(out("dolby-vision-two-layers.mkv"))
 
 
+def with_edits(name, *parts, track=0, end=None):
+    """20 s whose film or sound has another edit list, of parts with a start and an end in seconds. End is for a film
+    that is cut before its end, and gets the packets in their order."""
+    ff(*picture(20), *sound(20), *X264, "-sc_threshold", 0, "-c:a", "aac", tmp("t.mp4"))
+    if end:
+        times = probe(tmp("t.mp4"), "packet=pts_time", "-select_streams", "v")
+        parts = [(0, end([float(t) for t, *_ in times]))]
+    lists = iter(range(2))
+
+    def change(old):
+        if next(lists) != track:
+            return old
+        scale, lead = (24000, 2002) if track == 0 else (48000, 1024)
+        assert old[:8] == hostile.words(0, 1) and hostile.words(lead) == old[12:16], "the list of FFmpeg is another one"
+        rows = [hostile.words(int((b - a) * 1000), lead + round(a * scale), 0x10000) for a, b in parts]
+        return hostile.words(0, len(rows)) + b"".join(rows)
+
+    Path(out(name)).write_bytes(replaced_boxes(Path(tmp("t.mp4")).read_bytes(), b"elst", change))
+
+
+@group("segments")
+def mp4_hidden_end():
+    """The last picture that is decoded before the end is shown behind it, and two that are shown need it. More are behind
+    these."""
+
+    def end(times):
+        return next(t for t, later in pairwise(times) if t > 5 and later < t)
+
+    with_edits("mp4-hidden-end.mp4", end=end)
+    flags = [
+        ("D" in f, float(t))
+        for t, f, *_ in probe(out("mp4-hidden-end.mp4"), "packet=pts_time,flags", "-select_streams", "v")
+    ]
+    first = [hidden for hidden, _ in flags].index(True)
+    assert [hidden for hidden, _ in flags[first : first + 4]] == [True, False, False, True], flags[first : first + 9]
+
+
+@group("segments")
+def mp4_edit_list_in_parts():
+    with_edits("mp4-edit-list-in-parts.mp4", (0, 5), (10, 15))
+
+
+@group("segments")
+def mp4_edit_list_of_sound_in_parts():
+    with_edits("mp4-edit-list-of-sound-in-parts.mp4", (0, 5), (2, 17), track=1)
+
+
+@group("segments")
+def sound_stored_very_late_and_ends():
+    """Both sounds are 7 s late, and the second one ends after 20 s."""
+    sounds = [*sound(80), *sound(20, lowest=410)]
+    ff(*picture(80), *sounds, "-map", 0, "-map", 1, "-map", 2, *X264, "-c:a", "aac", tmp("t.mkv"))
+    store_apart(tmp("t.mkv"), "sound-stored-very-late-and-ends.mkv", 7, 7)
+
+
 import hostile  # here, because its recipes need the helpers above
 
 hostile.add(group("hostile"), ff, picture, tmp, out)

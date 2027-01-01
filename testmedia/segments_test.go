@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -25,8 +26,9 @@ const ffmpeg = "/ffmpeg"
 // shown is a picture or a packet: its time in milliseconds from the start of the file, and
 // its checksum.
 type shown struct {
-	ms   float64
-	hash string
+	ms     float64
+	hash   string
+	hidden bool // by an edit list, as FFmpeg marks a packet
 }
 
 // film is a file that was made into segments.
@@ -77,11 +79,16 @@ func writeSegment(t testing.TB, m medium, backend mediabox.Backend, options medi
 }
 
 // cutEvery returns the key frames that are at least this far apart, and the end. No segment
-// can start at one with the time of the one before it.
-func cutEvery(keys *mediabox.KeyFrames, distance time.Duration) []int {
+// can start at one with the time of the one before it. None should at one that an edit list hides
+// behind the end of the film.
+func cutEvery(keys *mediabox.KeyFrames, distance time.Duration, facts *mediabox.Facts) []int {
+	behind := time.Duration(math.MaxInt64)
+	if end := facts.Streams[keys.Stream].End; end != nil && facts.Start != nil && isMP4(facts) {
+		behind = *end - *facts.Start - time.Second/10
+	}
 	cuts := []int{0}
 	for i, k := range keys.Frames {
-		if i > 0 && k.Time != keys.Frames[i-1].Time && k.Start-keys.Frames[cuts[len(cuts)-1]].Start >= distance {
+		if i > 0 && k.Start < behind && k.Time != keys.Frames[i-1].Time && k.Start-keys.Frames[cuts[len(cuts)-1]].Start >= distance {
 			cuts = append(cuts, i)
 		}
 	}
@@ -123,7 +130,7 @@ func makeSegments(t *testing.T, m medium, facts *mediabox.Facts) *film {
 	if last := f.keys.Frames[len(f.keys.Frames)-1].Start; last > 10*time.Minute {
 		distance = last / 50
 	}
-	f.cuts = cutEvery(f.keys, distance)
+	f.cuts = cutEvery(f.keys, distance, facts)
 	f.segments = make([][]byte, len(f.cuts)-1)
 	seed := rand.Uint64()
 	refused, bytes, memory := 0, int64(0), int64(0)
@@ -198,7 +205,7 @@ func pictures(t testing.TB, m medium, stream int, origin time.Duration) []shown 
 		if err != nil {
 			t.Fatal(err)
 		}
-		found = append(found, shown{float64(at)/90 - milliseconds(origin), strings.TrimSpace(row[5])})
+		found = append(found, shown{ms: float64(at)/90 - milliseconds(origin), hash: strings.TrimSpace(row[5])})
 	}
 	return found
 }
@@ -213,12 +220,12 @@ func packetsOf(t testing.TB, m medium, facts *mediabox.Facts) map[int][]shown {
 		origin = *facts.Start
 	}
 	found := map[int][]shown{}
-	for _, p := range ask(t, m, "-show_data_hash", "MD5", "-show_entries", "packet=stream_index,pts,dts,data_hash").Packets {
+	for _, p := range ask(t, m, "-show_data_hash", "MD5", "-show_entries", "packet=stream_index,pts,dts,flags,data_hash").Packets {
 		at := p.PTS
 		if at == nil {
 			at = p.DTS
 		}
-		s := shown{ms: -1e9, hash: strings.ToLower(strings.TrimPrefix(p.Hash, "MD5:"))}
+		s := shown{ms: -1e9, hash: strings.ToLower(strings.TrimPrefix(p.Hash, "MD5:")), hidden: strings.Contains(p.Flags, "D")}
 		if base := facts.Streams[p.Stream].TimeBase; at != nil {
 			s.ms = float64(*at)*1000*float64(base.Num)/float64(base.Den) - milliseconds(origin)
 		}
@@ -261,6 +268,27 @@ func compare(want, got []shown) []string {
 		found = append(found, fmt.Sprintf("%d moved, by at most %.1f ms", moved, most))
 	}
 	return found
+}
+
+// seen leaves out the pictures that the original hides. They are there for the decoder, and the next
+// one comes before anybody can see them. The first one that is left is shown from the start of those.
+func seen(all, original []shown) []shown {
+	if !slices.ContainsFunc(original, func(s shown) bool { return s.hidden }) {
+		return all
+	}
+	all = slices.Clone(all)
+	slices.SortStableFunc(all, func(a, b shown) int { return cmp.Compare(a.ms, b.ms) })
+	var left []shown
+	for i, s := range all {
+		if i+1 < len(all) && all[i+1].ms-s.ms < 2.1 {
+			continue
+		}
+		if len(left) == 0 && s.ms-all[0].ms < 2.1 {
+			s.ms = all[0].ms
+		}
+		left = append(left, s)
+	}
+	return left
 }
 
 // among returns the pictures that are shown at the times of those in a segment.
@@ -361,10 +389,10 @@ func (f *film) compare(t *testing.T, m medium, facts *mediabox.Facts) {
 	var right []shown
 	if decode {
 		right = pictures(t, m, stream, origin)
-		f.found.add("pictures", compare(right, pictures(t, whole, place, 0))...)
+		f.found.add("pictures", compare(right, seen(pictures(t, whole, place, 0), original[stream]))...)
 	} else {
-		right = original[stream]
-		f.found.add("pictures", compare(right, all.tracks[uint32(stream+1)].shown())...)
+		right = slices.DeleteFunc(slices.Clone(original[stream]), func(s shown) bool { return s.hidden && isMP4(facts) })
+		f.found.add("pictures", compare(right, seen(all.tracks[uint32(stream+1)].shown(), original[stream]))...)
 	}
 	for id, tr := range all.tracks {
 		name := "pictures"
@@ -389,7 +417,7 @@ func (f *film) compare(t *testing.T, m medium, facts *mediabox.Facts) {
 		if i < 1 || len(f.segments[i]) == 0 {
 			continue
 		}
-		got := pictures(t, f.file(t, f.segments[i]), place, 0)
+		got := seen(pictures(t, f.file(t, f.segments[i]), place, 0), original[stream])
 		f.found.add(fmt.Sprintf("segment %d alone", i), compare(all.tracks[uint32(stream+1)].among(right, i), got)...)
 	}
 }
@@ -397,7 +425,7 @@ func (f *film) compare(t *testing.T, m medium, facts *mediabox.Facts) {
 func (t *track) shown() []shown {
 	var found []shown
 	for _, s := range t.samples {
-		found = append(found, shown{t.ms(s.shown), s.hash})
+		found = append(found, shown{ms: t.ms(s.shown), hash: s.hash})
 	}
 	return found
 }

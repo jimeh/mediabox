@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -229,7 +230,7 @@ func open(ctx context.Context, engine *mediabox.Engine, source mediabox.Source, 
 	if d := probe.Facts.Duration; d != nil {
 		end = max(end, *d)
 	}
-	f.cuts = cuts(f.keys.Frames, length)
+	f.cuts = cuts(f.keys.Frames, length, filmEnd(probe.Facts, f.keys.Stream))
 	f.playlist = playlist(f.keys.Frames, f.cuts, end)
 	for _, i := range f.cuts[:len(f.cuts)-1] {
 		about.Starts = append(about.Starts, startOf(f.keys.Frames, i).Seconds())
@@ -255,12 +256,26 @@ func choose(streams []mediabox.Stream, wanted string) ([]int, error) {
 	return nil, fmt.Errorf("stream %q is no sound", wanted)
 }
 
+// filmEnd returns when the film ends, counted from the start of the file as the key frames are.
+func filmEnd(facts mediabox.Facts, film int) time.Duration {
+	if film >= len(facts.Streams) || facts.Streams[film].End == nil {
+		return math.MaxInt64
+	}
+	end := *facts.Streams[film].End
+	if facts.Start != nil {
+		end -= *facts.Start
+	}
+	return end
+}
+
 // cuts returns the key frames that start a segment, and the number of all key frames. Each
-// segment but the last one has at least the given length.
-func cuts(frames []mediabox.KeyFrame, length time.Duration) []int {
+// segment but the last one has at least the given length. An edit list can hide key frames behind the
+// end of the film, and a segment that starts there would have no picture. Their time can be a bit in
+// front of it, because it is that of decoding.
+func cuts(frames []mediabox.KeyFrame, length, end time.Duration) []int {
 	cuts := []int{0}
 	for i, frame := range frames {
-		if frame.Start-frames[cuts[len(cuts)-1]].Start >= max(length, time.Millisecond) {
+		if frame.Start < end-time.Second/2 && frame.Start-startOf(frames, cuts[len(cuts)-1]) >= max(length, time.Millisecond) {
 			cuts = append(cuts, i)
 		}
 	}
@@ -271,7 +286,7 @@ func cuts(frames []mediabox.KeyFrame, length time.Duration) []int {
 // before its picture, so it starts with the file.
 func startOf(frames []mediabox.KeyFrame, i int) time.Duration {
 	if i == 0 {
-		return min(0, frames[0].Start)
+		return 0
 	}
 	return frames[i].Start
 }
