@@ -33,13 +33,16 @@ the browser makes. Each sample of a sound follows from those before it, and wher
 click. A hole of 1 ms in a tone is enough. The page lists the joints with a click, the films that do not
 play, and what the browser says about it. **Copy the results** puts that into the clipboard.
 
+It also reads the segments, and lists the joints where the sound does not end exactly when that of the next
+segment starts. That works in every browser, and finds what can become a click.
+
 - Each browser treats small gaps in its own way, so test in each. Safari made a click of 1 ms where
   Chromium did not.
 - Keep the page visible, and the computer not too busy. A click only counts if it is there twice.
 - A film can have clicks of its own. The long test files repeat one minute, so their tone jumps after each
   one, which is joint 6, 12 and so on.
-- A browser that plays HLS without hls.js, such as that of an old iPhone, may not give the sound to the
-  page. The result is then silence, and not that all is well.
+- **Safari does not give the sound of such a film to the page**, so there is nothing to listen to. The page
+  says so, and only the gaps in the segments are checked. You hear the test there, and can listen yourself.
 - That each packet of sound lasts until the next one starts is also a part of `mise run test:media`, which
   needs no browser.
 

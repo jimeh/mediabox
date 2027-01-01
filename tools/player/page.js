@@ -1,4 +1,5 @@
 import { findClicks, finds } from "./clicks.js";
+import { findGaps } from "./gaps.js";
 
 const $ = (id) => document.getElementById(id);
 const [video, tested, state, segment, sounds] = ["video", "tested", "state", "segment", "sound"].map($);
@@ -23,7 +24,7 @@ async function load(player, number, sound) {
   const folder = `films/${number}/${sound}/`;
   const answer = await fetch(`${folder}info.json`);
   if (!answer.ok) throw new Error(`No segments: ${(await answer.text()).trim()}`);
-  const film = { number, player, ...(await answer.json()) };
+  const film = { number, player, folder, ...(await answer.json()) };
   if (turn !== turns) throw new Error("Stopped");
   film.failed = new Promise((_, fail) => {
     film.fail = (text) => {
@@ -34,6 +35,12 @@ async function load(player, number, sound) {
   });
   film.failed.catch(() => {});
   film.notes.forEach(say);
+  // A browser can wait forever at the start if the pictures of a film begin later than its sound.
+  player.onprogress = () => {
+    if (!player.buffered.length) return;
+    player.onprogress = null;
+    if (player.currentTime < player.buffered.start(0)) player.currentTime = player.buffered.start(0);
+  };
   player.onerror = () => film.fail(`Error ${player.error.code}: ${player.error.message}`);
   if (window.Hls?.isSupported()) {
     film.hls = new Hls();
@@ -56,7 +63,7 @@ async function load(player, number, sound) {
 function close() {
   if (!now) return;
   now.hls?.destroy();
-  now.player.onerror = null;
+  now.player.onerror = now.player.onprogress = null;
   now.player.removeAttribute("src");
   now.player.load();
   now = null;
@@ -157,7 +164,7 @@ async function listenWell(film, i) {
     if (!heard.near && !heard.elsewhere) return heard;
     before = heard;
   }
-  return before;
+  return null;
 }
 
 // Records the sound around a joint, and says if it has clicks there.
@@ -178,7 +185,7 @@ async function listen(film, i) {
   const rate = context.sampleRate, size = 8192;
   // The times are not exact, but a block that is lost makes a whole one of difference.
   const whole = heard.length > 2 && heard.every((b, k) => !k || Math.abs(b.at - heard[k - 1].at - size / rate) < size / rate / 2);
-  if (!whole) return null;
+  if (!whole || heard.at(-1).end < joint + NEAR) return null;
   const times = [0, 1].flatMap((c) => findClicks(heard.flatMap((b) => [...b.channels[c]]), rate)).map((n) => {
     const block = heard[Math.floor(n / size)];
     return block.end - (size - (n % size)) / rate - joint;
@@ -190,10 +197,23 @@ async function listen(film, i) {
   };
 }
 
+// Looks at the segments themselves, whatever the browser makes of them.
+async function gapsOf(film, joints) {
+  const get = async (name) => {
+    const answer = await fetch(film.folder + name);
+    if (!answer.ok) throw new Error(`No segment: ${(await answer.text()).trim()}`);
+    return answer.arrayBuffer();
+  };
+  const segments = [];
+  for (let i = 0; i < film.starts.length && i <= joints && !stopped; i++) segments.push(await get(`${i}.m4s`));
+  return findGaps(await get("header.mp4"), segments);
+}
+
 // Plays the film around its first joints, and returns what is wrong.
 async function check(number, joints) {
   show(number, tested);
   const film = await load(tested, number, "first");
+  const gaps = film.sound < 0 ? [] : await gapsOf(film, joints);
   await until(() => tested.readyState >= 2, film, 20, "It does not start");
   const clicks = [], elsewhere = [], unclear = [];
   let silent = 0, count = 0;
@@ -209,10 +229,11 @@ async function check(number, joints) {
   }
   const { droppedVideoFrames: dropped } = tested.getVideoPlaybackQuality();
   return [
+    gaps.length && `GAP in the segments: ${gaps.map((g) => `${g.ms.toFixed(2)} ms at ${g.number}`).join(", ")}`,
     !count && "It has only one segment, which plays",
     clicks.length && `CLICK at ${clicks.join(", ")}`,
     elsewhere.length && `Clicks that are not at the joint, and may belong to the film: near ${elsewhere.join(", ")}`,
-    film.sound >= 0 && silent && `Silence, so nothing was checked: ${silent} of them`,
+    film.sound >= 0 && silent && `The browser plays, but gives the page no sound to check: ${silent} of them`,
     unclear.length && `Not recorded well enough: ${unclear.join(", ")}`,
     film.sound < 0 && "No sound",
     ...film.notes,
@@ -237,12 +258,15 @@ async function test(numbers) {
         cell.textContent = await check(number, $("joints").valueAsNumber);
       } catch (err) {
         const unknown = /bufferAddCodecError|bufferIncompatibleCodecsError/.test(err.message);
-        cell.textContent = stopped ? "" : `${unknown ? "Not for this browser" : "FAILED"}. ${err.message}`;
+        const filmless = /no such stream/.test(err.message);
+        const kind = unknown ? "Not for this browser" : filmless ? "Not a film" : "FAILED";
+        cell.textContent = stopped ? "" : `${kind}. ${err.message}`;
       }
       if (stopped) break;
     }
-    const wrong = films.filter((f) => /^(CLICK|FAILED)/.test(f.row.cells[1].textContent)).length;
-    $("progress").textContent = `${stopped ? "Stopped" : "Done"}. Clicks or failures in ${wrong} films`;
+    const having = (words) => films.filter((f) => words.test(f.row.cells[1].textContent)).length;
+    $("progress").textContent = `${stopped ? "Stopped" : "Done"}. Gaps, clicks or failures in ${having(/GAP|CLICK|FAILED/)} films. ` +
+      `Could not listen to ${having(/no sound to check|Not recorded/)} films`;
   } catch (err) {
     $("progress").textContent = err.message;
   }

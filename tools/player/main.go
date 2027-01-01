@@ -25,7 +25,7 @@ import (
 	"github.com/jimeh/mediabox"
 )
 
-//go:embed page.html page.js clicks.js
+//go:embed page.html page.js clicks.js gaps.js
 var static embed.FS
 
 func main() {
@@ -78,13 +78,16 @@ type file struct{ path, name string }
 func find(names []string) ([]file, error) {
 	var files []file
 	for _, name := range names {
-		err := filepath.WalkDir(name, func(path string, d fs.DirEntry, err error) error {
+		real, err := filepath.EvalSymlinks(name)
+		if err != nil {
+			return nil, err
+		}
+		err = filepath.WalkDir(real, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
-			// What the user names can also be a link to a file.
-			if path == name && !d.IsDir() || d.Type().IsRegular() && !strings.HasPrefix(d.Name(), ".") {
-				short, err := filepath.Rel(filepath.Dir(filepath.Clean(name)), path)
+			if d.Type().IsRegular() && (path == real || !strings.HasPrefix(d.Name(), ".")) {
+				short, err := filepath.Rel(filepath.Dir(real), path)
 				files = append(files, file{path, filepath.ToSlash(short)})
 				return err
 			}
@@ -221,7 +224,7 @@ func open(ctx context.Context, engine *mediabox.Engine, source mediabox.Source, 
 	f.cuts = cuts(f.keys.Frames, length)
 	f.playlist = playlist(f.keys.Frames, f.cuts, end)
 	for _, i := range f.cuts[:len(f.cuts)-1] {
-		about.Starts = append(about.Starts, (f.keys.Frames[i].Start - f.keys.Frames[0].Start).Seconds())
+		about.Starts = append(about.Starts, startOf(f.keys.Frames, i).Seconds())
 	}
 	f.info, err = json.Marshal(about)
 	return f, err
@@ -256,6 +259,15 @@ func cuts(frames []mediabox.KeyFrame, length time.Duration) []int {
 	return append(cuts, len(frames))
 }
 
+// startOf returns when a segment starts that begins with this key frame. The first one has all sound
+// before its picture, so it starts with the file.
+func startOf(frames []mediabox.KeyFrame, i int) time.Duration {
+	if i == 0 {
+		return min(0, frames[0].Start)
+	}
+	return frames[i].Start
+}
+
 func playlist(frames []mediabox.KeyFrame, cuts []int, end time.Duration) string {
 	var lines strings.Builder
 	longest := time.Second
@@ -264,7 +276,7 @@ func playlist(frames []mediabox.KeyFrame, cuts []int, end time.Duration) string 
 		if to := cuts[i+1]; to < len(frames) {
 			until = frames[to].Start
 		}
-		length := until - frames[from].Start
+		length := until - startOf(frames, from)
 		longest = max(longest, length)
 		_, _ = fmt.Fprintf(&lines, "#EXTINF:%.6f,\n%d.m4s\n", length.Seconds(), i)
 	}
@@ -281,6 +293,7 @@ func (l *library) handler() http.Handler {
 	fixed("GET /{$}", "text/html; charset=utf-8", "page.html")
 	fixed("GET /page.js", "text/javascript; charset=utf-8", "page.js")
 	fixed("GET /clicks.js", "text/javascript; charset=utf-8", "clicks.js")
+	fixed("GET /gaps.js", "text/javascript; charset=utf-8", "gaps.js")
 	mux.HandleFunc("GET /films.json", func(w http.ResponseWriter, _ *http.Request) {
 		names := make([]string, len(l.files))
 		for i, file := range l.files {
