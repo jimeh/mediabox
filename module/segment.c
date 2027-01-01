@@ -126,16 +126,27 @@ static int choose_tracks(Part *part, const int64_t *numbers) {
     return 0;
 }
 
-// The names under which players look for a film whose parameter sets are in the header.
-static uint32_t mp4_tag(const AVCodecParameters *par) {
-    if (par->codec_id != AV_CODEC_ID_HEVC)
-        return 0;
+// Gives the profile of Dolby Vision, or -1 if the film has none.
+static int dolby_profile(const AVCodecParameters *par) {
     const AVPacketSideData *data = av_packet_side_data_get(
         par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
-    const AVDOVIDecoderConfigurationRecord *dolby = data ? (const void *)data->data : NULL;
-    // A player without Dolby Vision shows this profile in wrong colours, so its name must differ.
-    bool only_dolby = dolby && dolby->dv_profile == 5;
-    return only_dolby ? MKTAG('d', 'v', 'h', '1') : MKTAG('h', 'v', 'c', '1');
+    return data ? ((const AVDOVIDecoderConfigurationRecord *)(const void *)data->data)->dv_profile
+                : -1;
+}
+
+// Chooses how the header describes a film of HEVC, so that players find its parameter sets there.
+static void describe_hevc(AVCodecParameters *par) {
+    int dolby = dolby_profile(par);
+    // A player without Dolby Vision shows profile 5 in wrong colours, so its name must differ.
+    par->codec_tag = dolby == 5 ? MKTAG('d', 'v', 'h', '1') : MKTAG('h', 'v', 'c', '1');
+    // Browsers do not play profile 7, which has a second layer, and refuse the whole film if the
+    // header names it. Without that, they play the first layer, which is HDR10.
+    if (dolby == 7) {
+        av_packet_side_data_remove(par->coded_side_data, &par->nb_coded_side_data,
+                                   AV_PKT_DATA_DOVI_CONF);
+        av_packet_side_data_remove(par->coded_side_data, &par->nb_coded_side_data,
+                                   AV_PKT_DATA_HEVC_CONF);
+    }
 }
 
 static int add_track(Part *part, int index) {
@@ -147,7 +158,9 @@ static int add_track(Part *part, int index) {
     if (err < 0)
         return err;
     out->id = index + 1;
-    out->codecpar->codec_tag = mp4_tag(in->codecpar);
+    out->codecpar->codec_tag = 0;
+    if (out->codecpar->codec_id == AV_CODEC_ID_HEVC)
+        describe_hevc(out->codecpar);
     out->time_base = in->time_base;
     out->avg_frame_rate = in->avg_frame_rate;
     out->sample_aspect_ratio = av_guess_sample_aspect_ratio(part->ic, in, NULL);

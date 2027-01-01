@@ -262,7 +262,7 @@ func TestHeaderOfFilm(t *testing.T) {
 	}{
 		{"h264-open-groups.mkv", []string{"avc1", "avcC"}},
 		{"hevc-eac3.mkv", []string{"hvc1", "hvcC"}},
-		{"dolby-vision-two-layers.mkv", []string{"hvc1", "hvcC", "dvcC", "hvcE", "mdcv", "clli"}},
+		{"dolby-vision-two-layers.mkv", []string{"hvc1", "hvcC", "mdcv", "clli"}}, // is played as HDR10
 		{"av1-opus.mkv", []string{"av01", "av1C"}},
 		{"vp9-vorbis.webm", []string{"vp09", "vpcC"}},
 	} {

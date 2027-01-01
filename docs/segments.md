@@ -56,9 +56,13 @@ with its reason.
 - **Tracks of Matroska that are compressed** with zlib, or without the bytes that all packets start
   with, are unpacked.
 - **HDR10, HLG and Dolby Vision**: the header says what the file says about them, also if only the first
-  picture says it. For AV1, [only the container can say it](probing.md). That includes Dolby Vision with two layers (profile 7). A film of profile 5 has the name `dvh1`, because a player
-  without Dolby Vision would show it in wrong colours. All other HEVC has the name `hvc1`, which
-  players of Apple need.
+  picture says it. For AV1, [only the container can say it](probing.md). A film of profile 5 has the name
+  `dvh1`, because a player without Dolby Vision would show it in wrong colours. All other HEVC has the
+  name `hvc1`, which players of Apple need.
+- **Dolby Vision of profile 7 becomes HDR10.** That is the kind with two layers, which copies of 4K
+  Blu-ray discs have. Safari and Chromium on macOS refuse the whole film if the header names it. So the
+  header does not, and they play the first layer. The second one stays in the pictures, and players
+  ignore it. `Probe` still says that the file has Dolby Vision.
 
 A file needs a film. Without one, both methods end with the reason `no-stream`.
 
@@ -94,8 +98,8 @@ about the same length, such as 6 seconds: go through the list, and start a new s
 has passed.
 
 The time of a segment in a playlist is the difference of `KeyFrame.Start`. The first segment also has
-all sound before its picture, so it starts at 0, where the file does. For MP4, that is the time at
-which the key frames are decoded. The list comes from the file, so expect that it is very long, and
+all sound before its picture, so count it from the start of the file, which is 0. For MP4,
+`KeyFrame.Start` is the time at which a key frame is decoded, and can be slightly below 0. The list comes from the file, so expect that it is very long, and
 that its times go back or are far apart. In a damaged file, neighbouring key frames can have the same `Time`.
 No segment can start or end at the second one, because the module finds its place by the time. `WriteSegment`
 then returns an error that says so, without a run.

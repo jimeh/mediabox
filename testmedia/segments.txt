@@ -27,6 +27,10 @@ dolby-vision-two-layers.mkv | segment 1 alone | 3 of 48 missing | open group of 
 dolby-vision-two-layers.mkv | segment 9 alone | 3 of 51 missing | open group of pictures
 mp4_sample_vvc.mp4 | segment 1 alone | 23 of 24 missing | open group of pictures
 
+# Browsers refuse the whole film if the header has this profile, so the header only says HDR10.
+dolby-vision-two-layers.mkv | description of 0 | dolbyvision is <nil> and not {Profile:7 Level:1 Compatibility:6 RPU:true EL:true BL:true} | played as HDR10
+dolby-vision-two-layers.mkv | header of 0 | dolbyvision is <nil> and not {Profile:7 Level:1 Compatibility:6 RPU:true EL:true BL:true} | played as HDR10
+
 # Edit lists are not applied yet, so pictures that the original hides are shown.
 mp4-hidden-start.mp4 | pictures | 36 added | edit list
 mp4_iibbibb_editlist_videoonly.mp4 | pictures | 1 added | edit list
