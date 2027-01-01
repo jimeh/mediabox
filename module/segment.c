@@ -61,6 +61,7 @@ typedef struct Part {
     int64_t origin; // the start of the file in microseconds
     bool matroska;
     Edits edits; // of the film
+    HiddenTimes hidden;
     // How long all pictures take that are hidden at its start, and how far the first other one is
     // behind them.
     int64_t hidden_us, behind_us;
@@ -140,10 +141,10 @@ static bool make_room(Part *part) {
 // can show some packets twice, or jump back in the file. And a film needs a picture that is shown,
 // and room for what is hidden in front of it.
 static bool has_clear_times(Part *part, int index) {
-    Edits edits = edits_read(part->ic, part->ic->streams[index]);
+    AVStream *st = part->ic->streams[index];
     if (index != part->film)
-        return !edits.unclear;
-    part->edits = edits;
+        return !edits_read(part->ic, st, NULL).unclear;
+    Edits edits = part->edits = edits_read(part->ic, st, &part->hidden);
     bool shows = !edits.hides || edits.shown_from != INT64_MAX;
     return !edits.unclear && shows && make_room(part);
 }
@@ -628,13 +629,15 @@ static int64_t film_ticks(const Segment *segment, int64_t us) {
 // of the lead, which is 0 in the result: browsers leave out what is decoded earlier, and a player
 // can move the film by the difference.
 static int64_t decoding_time(const Segment *segment, int64_t dts) {
-    const Edits *edits = &segment->part.edits;
+    const Part *part = &segment->part;
+    const Edits *edits = &part->edits;
     if (!edits->decoded_before || dts >= edits->decoded_from)
         return film_time(segment, dts);
-    int64_t start = film_time(segment, first_time(&segment->part, segment->part.film));
+    int64_t start = film_time(segment, first_time(part, part->film));
     int64_t span = av_sat_sub64(film_time(segment, edits->decoded_from), start);
-    return av_sat_add64(start,
-                        av_rescale(edits_decoded_before(edits, dts), span, edits->decoded_before));
+    return av_sat_add64(
+        start, av_rescale(edits_count_before(part->hidden.decoded, edits->decoded_before, dts),
+                          span, edits->decoded_before));
 }
 
 // Gives a picture its times if the edit list hides some. Those can be needed to decode others, but
@@ -656,7 +659,8 @@ static void hide(const Segment *segment, AVPacket *packet) {
     if (hidden && pts < edits->shown_from) {
         int64_t span = film_ticks(segment, part->hidden_us);
         packet->pts = av_sat_add64(
-            shown, av_rescale(edits_shown_before(edits, pts), span, edits->shown_before));
+            shown, av_rescale(edits_count_before(part->hidden.shown, edits->shown_before, pts),
+                              span, edits->shown_before));
     } else if (edits->shown_before && pts == edits->shown_from) {
         packet->pts = av_sat_add64(shown, film_ticks(segment, part->hidden_us + part->behind_us));
     } else if (hidden && pts >= edits->shown_to) {

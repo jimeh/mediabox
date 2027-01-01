@@ -27,11 +27,8 @@ static int64_t next_wait(Waits *waits) {
     return (int64_t)sc->dts_shift + run->offset;
 }
 
-// The times of the packets that are hidden at the start, sorted.
-static int64_t decoded[EDITS_HIDDEN_MAX], shown[EDITS_HIDDEN_MAX];
-
 static void add_hidden(int64_t *times, int *count, int64_t time) {
-    if (*count < EDITS_HIDDEN_MAX)
+    if (times && *count < EDITS_HIDDEN_MAX)
         times[*count] = time;
     *count = FFMIN(*count, EDITS_HIDDEN_MAX) + 1;
 }
@@ -40,7 +37,7 @@ static int compare_times(const void *a, const void *b) {
     return FFDIFFSIGN(*(const int64_t *)a, *(const int64_t *)b);
 }
 
-static int count_before(const int64_t *times, int count, int64_t time) {
+int edits_count_before(const int64_t *times, int count, int64_t time) {
     int low = 0, high = FFMIN(count, EDITS_HIDDEN_MAX);
     while (low < high) {
         int middle = (low + high) / 2;
@@ -52,15 +49,7 @@ static int count_before(const int64_t *times, int count, int64_t time) {
     return low;
 }
 
-int edits_decoded_before(const Edits *edits, int64_t time) {
-    return count_before(decoded, edits->decoded_before, time);
-}
-
-int edits_shown_before(const Edits *edits, int64_t time) {
-    return count_before(shown, edits->shown_before, time);
-}
-
-Edits edits_read(const AVFormatContext *ic, AVStream *st) {
+Edits edits_read(const AVFormatContext *ic, AVStream *st, HiddenTimes *times) {
     Edits edits = {.shown_from = INT64_MAX, .shown_next = INT64_MAX, .shown_to = INT64_MAX};
     const MOVStreamContext *sc = input_is(ic, "mov") ? st->priv_data : NULL;
     // Of a file in fragments, FFmpeg only takes the start from the list. Otherwise it has noted
@@ -71,6 +60,7 @@ Edits edits_read(const AVFormatContext *ic, AVStream *st) {
     if (sc->elst_count < 2 && st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO)
         return edits;
     int count = avformat_index_get_entries_count(st);
+    edits.hides = !count; // then the list shows nothing, and FFmpeg has dropped all samples
     bool goes_back = false, begun = false;
     int64_t before = INT64_MIN, last = INT64_MIN;
     Waits waits = {.sc = sc};
@@ -80,7 +70,7 @@ Edits edits_read(const AVFormatContext *ic, AVStream *st) {
         if (entry->flags & AVINDEX_DISCARD_FRAME) {
             edits.hides = true;
             if (!begun)
-                add_hidden(decoded, &edits.decoded_before, entry->timestamp);
+                add_hidden(times ? times->decoded : NULL, &edits.decoded_before, entry->timestamp);
         } else {
             if (!begun)
                 edits.decoded_from = entry->timestamp;
@@ -103,13 +93,15 @@ Edits edits_read(const AVFormatContext *ic, AVStream *st) {
         if (!(entry->flags & AVINDEX_DISCARD_FRAME))
             continue;
         if (time < edits.shown_from)
-            add_hidden(shown, &edits.shown_before, time);
+            add_hidden(times ? times->shown : NULL, &edits.shown_before, time);
         else if (time > last)
             edits.shown_to = FFMIN(edits.shown_to, time);
         else
             hides_between = true;
     }
-    qsort(shown, FFMIN(edits.shown_before, EDITS_HIDDEN_MAX), sizeof *shown, compare_times);
+    if (times)
+        qsort(times->shown, FFMIN(edits.shown_before, EDITS_HIDDEN_MAX), sizeof *times->shown,
+              compare_times);
     bool jumps = sc->index_ranges[0].end && sc->index_ranges[1].end;
     edits.unclear = sc->elst_count > 1 && (goes_back || hides_between || (jumps && edits.hides));
     return edits;

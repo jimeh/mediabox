@@ -51,7 +51,7 @@ enum {
     NOT_FOUND = 16, // FFmpeg ends up somewhere else
     ENDS_EARLY = 32,
     HDR = 64,           // the first picture has facts that the header lacks
-    HIDDEN_SOUND = 128, // the first packet of each sound
+    HIDDEN_SOUND = 128, // the first packet of each sound, or all in front of the film
     CHANGES = 256,      // the sound is only stored late after the first seconds, and first early
     ONE_EARLY = 512,    // with sound that is late, one is always early
     FAST = 1024,        // the pictures of a film with an edit list are closer together
@@ -264,7 +264,9 @@ static void hide_packets(void) {
             packet->hidden = packet->pts < film.shown_from || packet->pts >= film.shown_to ||
                              (film.hides_between && packet->pts == times[between]);
         else
-            packet->hidden = options.flags & HIDDEN_SOUND && !begun[packet->stream];
+            packet->hidden = options.flags & HIDDEN_SOUND &&
+                             (!begun[packet->stream] ||
+                              (options.edits % 4 == 2 && packet->pts < film.shown_from));
         begun[packet->stream] = true;
         film.hides[packet->stream] |= packet->hidden;
     }

@@ -1766,6 +1766,28 @@ def mp4_hidden_uneven():
 
 
 @group("segments")
+def mp4_hidden_start_of_film_and_sound():
+    """The list of the sound has an empty part, and then hides the first 1.6 s."""
+    ff(*picture(30), *sound(30), *X264, "-c:a", "aac", tmp("t.mp4"))
+    ff("-ss", 3.5, "-i", tmp("t.mp4"), "-c", "copy", tmp("cut.mp4"))
+    lists = iter(range(2))
+
+    def change(old):
+        if not next(lists):
+            return old
+        return hostile.words(0, 2, 1, 0xFFFFFFFF, 0x10000, 20000, 76864, 0x10000)
+
+    name = out("mp4-hidden-start-of-film-and-sound.mp4")
+    Path(name).write_bytes(replaced_boxes(Path(tmp("cut.mp4")).read_bytes(), b"elst", change))
+
+
+@group("segments")
+def mp4_hidden_whole():
+    """The edit list only has an empty part."""
+    with_edits("mp4-hidden-whole.mp4", (None, 20))
+
+
+@group("segments")
 def mp4_hidden_fast():
     """More pictures are hidden than have room in front of the second one that is shown."""
     long = ["-c:v", "libx264", "-preset", "veryfast", "-g", 9999, "-keyint_min", 9999, "-sc_threshold", 0]

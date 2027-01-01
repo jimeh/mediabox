@@ -208,6 +208,8 @@ not recorded.
 | `sounds-stored-early-and-very-late.mkv` | One sound is stored 0.9 s before its picture, and the other one starts at 5.8 s and is stored 29.5 s behind it |
 | `mp4-hidden-for-long.mp4` | An edit list hides 70 s, because the film has only one key frame |
 | `mp4-hidden-uneven.mp4` | As `mp4-hidden-start.mp4`, but two of the hidden pictures are decoded 1/24000 s apart |
+| `mp4-hidden-start-of-film-and-sound.mp4` | As `mp4-hidden-start.mp4`, and the sound has an empty part and then also hides its start |
+| `mp4-hidden-whole.mp4` | The edit list of the film only has an empty part, so nothing is shown |
 | `mp4-hidden-fast.mp4` | 5 s are hidden of a film with 240 pictures in a second, so they have no room in front of the second one that is shown |
 | `mp4-edit-list-with-a-gap.mp4` | Only key frames, and an edit list with two parts and 2 s of nothing between them |
 | `mp4-edit-list-hides-between.mp4` | As the one before, but one picture is hidden between two others |

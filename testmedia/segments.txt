@@ -40,6 +40,7 @@ mp4_sample_edit_list.mp4 | pictures | 1 added | others refer to it
 # Fragments cannot say that a part is shown twice or left out.
 mp4-edit-list-in-parts.mp4 | header | unsupported | the edit list has several parts
 mp4-edit-list-hides-between.mp4 | header | unsupported | the edit list has several parts
+mp4-hidden-whole.mp4 | header | unsupported | the edit list shows nothing
 mp4-hidden-fast.mp4 | header | unsupported | no room for 1,200 hidden pictures
 mp4-edit-list-of-sound-in-parts.mp4 | sound 1 | left out | the edit list has several parts
 

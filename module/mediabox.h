@@ -250,13 +250,16 @@ typedef struct Edits {
     // of shown_from, in the order of showing. More than EDITS_HIDDEN_MAX are counted as one more.
     int decoded_before, shown_before;
 } Edits;
+// The times of these packets, sorted.
 enum { EDITS_HIDDEN_MAX = 5000 };
-// Gives how many of these packets are decoded, or shown, before this time. Only for the track that
-// edits_read() had last.
-int edits_decoded_before(const Edits *edits, int64_t time);
-int edits_shown_before(const Edits *edits, int64_t time);
+typedef struct HiddenTimes {
+    int64_t decoded[EDITS_HIDDEN_MAX], shown[EDITS_HIDDEN_MAX];
+} HiddenTimes;
+// Gives how many of the sorted times are before this one.
+int edits_count_before(const int64_t *times, int count, int64_t time);
 // Without an edit list that FFmpeg has applied to all packets, nothing is hidden or unclear.
-Edits edits_read(const AVFormatContext *ic, AVStream *st);
+// The times can be NULL if nobody needs them.
+Edits edits_read(const AVFormatContext *ic, AVStream *st, HiddenTimes *times);
 
 // --- seek.c ---
 

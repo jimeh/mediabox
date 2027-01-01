@@ -612,6 +612,7 @@ SEGMENT = {
     "hidden-start-uneven": part(IN_SAMPLES, hidden=(9, 0), edits=1, flags=UNEVEN),
     "hidden-start-of-a-fast-film": part(IN_SAMPLES, hidden=(9, 9), edits=1, flags=FAST, late=3),
     "hidden-start": part(IN_SAMPLES, hidden=(9, 0), edits=1),
+    "hidden-start-of-film-and-sound": part(IN_SAMPLES, hidden=(9, 0), edits=2, flags=HIDDEN_SOUND),
     "hidden-end": part(IN_SAMPLES, hidden=(0, 9), edits=1, flags=HIDDEN_SOUND),
     "hidden-at-both-ends": part(IN_SAMPLES, hidden=(15, 15), edits=2, cuts=(1, 9), start=-1),
     "edit-list-in-parts": part(IN_SAMPLES, hidden=(3, 2), edits=3),
