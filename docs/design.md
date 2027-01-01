@@ -12,7 +12,7 @@ keeps such a file from doing harm, and what mediabox
 
 The design assumes that a file can take over FFmpeg. The module then still gets no
 more than the bytes of the file that it was given, and can do no more than return
-wrong facts within the limits.
+wrong facts, or [other media](#media-in-the-result), within the limits.
 
 ## The boundary
 
@@ -22,7 +22,7 @@ changes.
 | Import | What it does |
 | --- | --- |
 | `mediabox.read` | Asks for up to 256 KiB of the file |
-| `mediabox.record` | Returns a record: facts, tags, codec headers, packets or key frames |
+| `mediabox.record` | Returns a record: facts, tags, codec headers, packets, key frames or a part of a film |
 | `mediabox.warn` | Returns the constant text of a warning, without the values in it |
 
 The module does not get WASI, the usual system interface of WebAssembly, so it has
@@ -30,14 +30,14 @@ no function for files, sockets, clocks or random numbers. Some containers can as
 FFmpeg to open other files. The module refuses that too.
 
 A record has at most 64 KiB. It is a JSON object, or has a binary form for packets, for key
-frames and for a part of a codec header. The package checks the order and number of the records,
+frames, for a part of a codec header and for media. The package checks the order and number of the records,
 and every value in them.
 An unknown name, an impossible number or a character that no technical name has
 ends the run. A module that was taken over can still return wrong facts that look
 right.
 
-The bytes of a codec header are the only part of a record that the package does not
-look into. It checks their size before it takes memory for them, and only returns them
+The bytes of a codec header and of media are the only parts of a record that the package does not
+look into. Of media it checks [the outer boxes](#media-in-the-result). For a codec header, it checks the size before it takes memory for it, and only returns it
 in `Probe.CodecHeaders`, if the caller asked. The limits for each header and for
 all together are fixed. The package decides by itself which headers have to be left
 out, and refuses a module that decides otherwise.
@@ -65,14 +65,18 @@ every request through the same Go code, so limits and results are the same.
 
 - **The job.** The module gets numbers and no text: the job, the size of the file, its
   extension as a number, two limits, and up to 32 parameters, such as the stream whose key
-  frames are wanted. The module says where in its memory the parameters go. That address
+  frames are wanted, or the places from [the list of key frames](#the-list-of-key-frames). The module
+  says where in its memory the parameters go. That address
   is not trusted, so one outside of the memory ends the run.
 - **Reading.** A range that is not in the file ends the run. The limits for bytes
   and requests are checked before the caller's function is called.
 - **Slow or hanging storage.** `Source.ReadAt` runs on its own goroutine, with its
   own buffer. A run never waits for it longer than its limits allow. A result that
   comes later is dropped. A panic in it ends the caller's program.
-- **Time.** `Work` limits the time without waiting for the storage. `Total` limits
+- **Slow or hanging writers.** The `io.Writer` for a part of a film runs on its own goroutine too,
+  with bytes that nobody else uses until it returns. If the run ends before that, they belong to the
+  writer from then on. What the writer says is only in the error that an `Error` wraps.
+- **Time.** `Work` limits the time without waiting for the storage or the writer. `Total` limits
   the whole time.
 - **Memory.** The module's memory cannot grow above the limit. The native program
   needs a little more around it, and [wazero](#wazero) can need much more.
@@ -86,6 +90,56 @@ before they would reach a limit. The run then succeeds, and that fact is unknown
 `Packets` and `KeyFrames` return a part of their list if a limit ends the run. The module
 therefore hands over what it has before each request for more of the file.
 [Key frames](key-frames.md) describes how much of a file is read for them.
+
+## Media in the result
+
+`WriteHeader` and `WriteSegment` return a part of the film itself. Another program reads that next, so
+this is a larger exception than a codec header.
+
+**Copying a film does not make it safe.** A picture that attacks a decoder goes through a healthy module
+as it is. And a module that was taken over can return any bytes that pass the check below.
+
+What stays as it was: the module has no name, network, environment or clock, each run has a process or
+an instance of its own, and the result counts for `Limits.Output`. So what one file does to the module
+cannot reach the result of another one.
+
+The package looks at the outer boxes of the MP4 before the bytes go to the caller's writer:
+
+| Part | What it can have |
+| --- | --- |
+| Header | One `ftyp` and then one `moov`, whose tracks are exactly those that the module named before. It is only handed over as a whole |
+| Segment | Fragments, each with one `moof` and then one `mdat`. Each track is one of those, and has a time that is not before 0. All runs of samples are inside the `mdat` |
+
+The head of a fragment is checked before its data is handed over. It can have at most 1 MiB, and so can
+each of the two boxes of a header. So the result never begins as HTML or a playlist does. The check does
+not prove that:
+
+- the pictures and the sound are valid, or are those of the file,
+- the description of a track in the header is right, has nothing hidden in it, and names no other file
+  as the place of its samples, or
+- a segment is complete. Only the end of the run without an error says that.
+
+For the caller, that means:
+
+- **Browsers.** A browser expects hostile media and has a sandbox for it. But if it took the bytes for
+  HTML, they would be a script of your site. Serve them with a fixed type, such as `video/mp4`, and with
+  `X-Content-Type-Options: nosniff`.
+- **A native FFmpeg** or another player without a sandbox reads the same hostile pictures as if it had the
+  file. Give it no network, and no file but this one. FFmpeg does not open a file that a header names,
+  unless it is told to with `enable_drefs`.
+- **More of the file can leak.** With facts, a module that was taken over can give away a little. With
+  media, it can hide as much as `Limits.Output` allows. If a viewer may see the film but not its other
+  tracks or its tags, a hostile file could show those. It has nothing of other files that it could show.
+
+### The list of key frames
+
+A segment starts where the list of `KeyFrames` says. The list is output of the module, and the caller
+stores it and gives it back. So it is as untrusted as the file. It can belong to another file, or have
+been changed. The module compares the time of the key frame that it finds with the list, and ends the run
+with `invalid` if that is another one. A wrong list cannot do more than a wrong file: every read still
+goes through the limits and has to be inside the file.
+
+A caller who makes a playlist from the list has to expect many entries, and times that make no sense.
 
 ## The native program
 
@@ -144,12 +198,12 @@ native program is in its own process, and none of it in the caller's.
   it gets into the caller's own process.
 - **Many runs at once.** The caller has to limit how many there are.
 - **Wrong facts.** The package checks the form of facts, not whether they are true.
-- **The caller's own storage function.** One that never returns keeps its
-  goroutine and up to 256 KiB.
+- **Hostile pictures and sound** in the result, see [above](#media-in-the-result).
+- **The caller's own functions.** A storage function or a writer that never returns keeps its
+  goroutine, and up to 256 KiB or the bytes that it was given, at most about 2 MiB.
 
 ## What can come later
 
-mediabox only reads facts, packets and key frames. Another job, such as writing a part
-of a file to another container, would need a job number, a kind of record for its bytes
-and a writer in its Go options. The boundary, the limits and the frames would stay
-as they are.
+mediabox reads facts, packets and key frames, and copies parts of a film. Another job, such as one that
+converts sound, would need a job number, and its parameters and records. The boundary, the limits and the
+frames would stay as they are.

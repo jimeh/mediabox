@@ -15,9 +15,11 @@ program that is made from that module, or in wazero.
 - Both runners send every request through `run`. A limit or a check that only one
   of them has is a mistake.
 - An error text and a `Report` have nothing from the file, no path and no text of
-  the storage. Titles and tags are only in `Tags`, and the bytes of codec headers, which
-  can hold text too, only in `CodecHeaders`. `docs/design.md` has the one exception, a
-  module that was taken over.
+  the storage or the writer. Titles and tags are only in `Tags`, and the bytes of codec
+  headers, which can hold text too, only in `CodecHeaders`. `docs/design.md` has the one
+  exception, a module that was taken over.
+- Media only goes to the caller's `io.Writer`, and only after `boxes.go` has checked its
+  outer boxes. Never say that a result is safe to decode.
 - When the same file can give other facts than before, raise `factsVersion`.
 
 ## Where things are
@@ -31,6 +33,7 @@ program that is made from that module, or in wazero.
 | `cmd/fetch`         | Gets the built files from the release, for projects that use them   |
 | `cmd/mediabox`      | The command line program, and its JSON. `docs/cli.md` describes it  |
 | `internal/testbed`  | Only for tests: small modules, and a native program that is faked   |
+| `tools/player`      | Plays a file from segments in a browser. Only for tests by hand    |
 | `testmedia/`        | Media files, and the tests that read them                           |
 | `module/`, `host/`  | The module and the native program in C                              |
 | `build/`            | Builds both in a container                                          |
@@ -58,6 +61,7 @@ program that is made from that module, or in wazero.
 | `test:c`         | Tests the C code with sanitizers and fuzzing, for a minute. Docker     |
 | `test:media`     | Tests with generated media files, and with changed ones. Docker        |
 | `test:public`    | Tests with files that others published. Docker, downloads 45 files     |
+| `player`         | Plays a file in a browser from segments, to test by hand. Needs built files |
 | `fuzz`           | Runs each fuzz test for 30 seconds                                     |
 | `lint`           | Runs the linters below                                                 |
 | `lint:go`        | Lints the Go code for all six platforms                                |
@@ -107,8 +111,8 @@ program that is made from that module, or in wazero.
 
 - **Opening files and starting processes** is forbidden in every package without
   an exception, also in tests. Only `internal/native` may, and for tests
-  `internal/testbed` and `testmedia`. `cmd/fetch` may open files and is the only one
-  that may use the network. In `cmd/mediabox`, only `open.go` and `main_test.go` may
+  `internal/testbed` and `testmedia`. `cmd/fetch` and `tools/player` may open files, and are the
+  only ones that may use the network. In `cmd/mediabox`, only `open.go` and `main_test.go` may
   open files. The exceptions are in `.golangci.yml`. Never
   use a `nolint` comment for it, which `lint:go` rejects. The linter knows these
   functions by name, so add any that are missing.

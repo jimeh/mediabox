@@ -15,7 +15,8 @@ scripts/test-c.sh host -max_total_time=600 seeds/host   # one fuzzer, with flags
 | `host` | `host/main.c`, in a process of its own for each input, over real pipes. The module in it is the small one of the Go tests | AddressSanitizer and UndefinedBehaviorSanitizer |
 | `host-thread` | The same, for the answers that its two threads share | ThreadSanitizer |
 | `fragments` | `module/fragments.c` and `module/io.c`, with a file from memory in place of the host | AddressSanitizer and UndefinedBehaviorSanitizer, as 32-bit code |
-| `keys` | `module/keys.c`, with a list of packets and an index in place of FFmpeg | The same as `fragments` |
+| `keys` | `module/keys.c` and `module/film.c`, with a list of packets and an index in place of FFmpeg | The same as `fragments` |
+| `segment` | `module/segment.c`, `module/order.c` and `module/sets.c`, with a list of packets and a stand-in for the muxer | The same as `fragments` |
 
 They run at the same time in the image `mediabox-fuzz`, without a network. `seeds.py` makes
 the inputs that they start with. After that, the test runs all inputs in a build that
@@ -28,7 +29,8 @@ The harnesses also check what a sanitizer cannot see:
   ends as it should, that its output has the right frames, and that no thread waits for an
   answer that is there.
 - `fragments.c` checks each request against the file, the limits and the buffer that it is
-  for, and compares what FFmpeg would get with the file.
+  for, and compares what FFmpeg would get with the file. It also jumps to a fragment whose place
+  the input has, as a segment does with a list that the caller gives back.
 - `keys.c` checks that the list has exactly the key frames of the packets if it does not use the
   index, or if the index is right. The index can stop early, have wrong places and times, or name
   pictures behind the end of the file, and times can go back and repeat. The parser can find other
@@ -40,8 +42,12 @@ The harnesses also check what a sanitizer cannot see:
   fail, and then it has to go through the packets from the start. A file may only be opened again if
   its index is refused.
   The index moves in the memory with every call, so a pointer that is used too long is a fault.
+- `segment.c` makes a film into segments. Together they must have each packet of the file exactly
+  once, with the same times as one segment with the whole film, and the times of decoding have to go
+  on from one to the next. In half of the inputs, the film and the numbers of the host can be
+  anything. Then it only checks what goes to the muxer.
 
-`fragments` and `keys` try thousands of inputs in a second. `host` starts a process for each,
+`fragments`, `keys` and `segment` try thousands of inputs in a second. `host` starts a process for each,
 and only tries about 50. In a minute it does little more than the inputs of `seeds.py` and
 their closest changes, so run it for longer after a change of `host/main.c`.
 
@@ -64,7 +70,7 @@ to see what. When the fix is released, add the input to `seeds.py`.
 
 ## What it can miss or make up
 
-The module is really compiled to WebAssembly. `fragments` and `keys` are built as 32-bit code
+The module is really compiled to WebAssembly. `fragments`, `keys` and `segment` are built as 32-bit code
 for x86, where `long`, `size_t` and pointers have 4 bytes and `int64_t` is aligned to 8, as in
 wasm32. So a calculation that overflows only with these sizes does so here too. 64-bit code
 would miss it.
@@ -83,6 +89,9 @@ These differences remain:
   there are. For `keys` it has packets, and an index that it sorts, changes while it reads, and
   follows to wrong places as FFmpeg does for each format. Real FFmpeg could still do some of this
   in another way. `testmedia/keyframes_test.go` compares real files with their packets.
+  For `segment`, seeking ends at the right packet or at another one, and the muxer only looks at what
+  it gets. `module/seek.c` and `module/output.c` mostly call FFmpeg, so no fuzzer has them.
+  `mise run test:media` runs both with changed files.
 - **A wrong result of `fragments` is no fault.** A box that is read past its end, but within
   the bytes that were received, is not found. `testmedia/fragments_test.go` checks the results.
 - **A cast hides a lost part of a number**, because it says that this is wanted.

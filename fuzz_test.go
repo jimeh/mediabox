@@ -1,6 +1,7 @@
 package mediabox
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -89,6 +90,10 @@ func FuzzRecords(f *testing.F) {
 		headerPart(1, 0, ""), headerPart(1, 1<<20, ""), headerPart(1, 2, "ab"), headerPart(1, 1<<18, "a"),
 		headerPart(0, 5, "cde"), headerPart(0, 5, "c"),
 		keyFramesFrom(1, 1), keyFrames(keyFrame(5, 1, 99)), keyFrames(keyFrame(-5, 1, -1), keyFrame(0, 0, 100)),
+		partOf(0, 2),
+		{wire.RecordMedia, string(goodFragment(10))},
+		{wire.RecordMedia, string(movieHeader(1, 3))},
+		partEnd(2, 1),
 	} {
 		f.Add(uint8(e.kind), []byte(e.data))
 	}
@@ -137,6 +142,24 @@ func FuzzRecords(f *testing.F) {
 				if k.Position < -1 || k.Position >= 100 || k.Time == UnknownTicks || k.Start%time.Microsecond != 0 {
 					t.Errorf("accepted %+v", k)
 				}
+			}
+		}
+		// A part that has not begun, and one that has.
+		for _, begun := range []bool{false, true} {
+			segment := newPartRecords(wire.JobSegment, Tracks{Sound: []int{2}}, nil)
+			if part := partOf(0, 2); begun {
+				if err := segment.add(part.kind, []byte(part.data)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if segment.add(wire.RecordKind(kind), data) != nil {
+				continue
+			}
+			if media := segment.checked(); len(media) > 0 && (!begun || !bytes.HasPrefix(data, media)) {
+				t.Errorf("returned %d bytes of media that were not checked", len(media))
+			}
+			if part := segment.part; part != nil && (part.Tracks.Film == nil || part.Refused < 0 || len(part.Tracks.Sound) > 1) {
+				t.Errorf("accepted %+v", part)
 			}
 		}
 	})

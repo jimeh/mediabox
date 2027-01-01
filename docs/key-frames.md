@@ -2,7 +2,7 @@
 
 `Engine.KeyFrames` lists the key frames of a film, which are the places where decoding can
 start. For each one it says when it comes and where it is in the file. With that you can
-plan parts of a film, such as segments for streaming.
+plan parts of a film, and `Engine.WriteSegment` makes [segments for streaming](segments.md) from them.
 
 ```go
 list, _, err := engine.KeyFrames(ctx, source, mediabox.KeyFrameOptions{})
@@ -201,6 +201,10 @@ key frames can have the same time.
 It is -1 if it is not known. In Matroska, that also happens for a key frame that the file does not
 mark as one, and if FFmpeg has already read a later one with the same time.
 
+`Fragment` is where the head (`moof`) of the fragment with the key frame is, in an MP4 file in fragments.
+It is -1 in all other files, and for a key frame that the header of such a file describes.
+`WriteSegment` goes there, and so does not have to read the heads of all fragments again.
+
 ## Limits
 
 Many files have to be read from start to end, so the defaults depend on the size of the file.
@@ -211,7 +215,7 @@ Many files have to be read from start to end, so the defaults depend on the size
 | `Memory` | 256 MiB |
 | `ReadBytes` | 64 MiB and twice the size of the file |
 | `Requests` | One for each 64 KiB of `ReadBytes` |
-| `Output` | 16 MiB, which is enough for nearly 700,000 key frames |
+| `Output` | 20 MiB, which is enough for about 650,000 key frames |
 | `Work` | 30 seconds, and 10 more for each GiB |
 | `Total` | 5 minutes, and 2 more for each GiB |
 
@@ -223,7 +227,7 @@ at most 128.
 
 ## Store a list
 
-Store the list as a whole, together with `Report.Version.ModuleSHA256`, and make it again when
-that has changed. `Version.Facts` is only about the facts of `Probe`. Another version of FFmpeg or
+Store the list as a whole, with every field, together with `Report.Version.ModuleSHA256`, and make it
+again when that has changed. `WriteSegment` needs all of it, also the entries in front of a segment. `Version.Facts` is only about the facts of `Probe`. Another version of FFmpeg or
 of mediabox can find other key frames, for example in a damaged file. So do not join parts of two
 lists.

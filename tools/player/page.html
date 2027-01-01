@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Test of segments</title>
+<style>
+  :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
+  body { max-width: 60rem; margin: 1rem auto; padding: 0 1rem; }
+  video { width: 100%; max-height: 70vh; background: #000; }
+  input, button { font: inherit; }
+  input { width: 6rem; }
+</style>
+<h1>Test of segments</h1>
+<video id="video" controls playsinline aria-label="The film"></video>
+<form id="jump">
+  <label for="segment">Segment</label>
+  <input id="segment" type="number" min="1" value="1" required>
+  <button>Play from 2 seconds before it</button>
+</form>
+<p id="state" role="status">Loading</p>
+<h2 id="messages-title">Messages</h2>
+<ul id="messages" aria-labelledby="messages-title"></ul>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js"
+  integrity="sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4DbM7M2"
+  crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script>
+  const video = document.getElementById("video");
+  const state = document.getElementById("state");
+  const segment = document.getElementById("segment");
+
+  function say(text) {
+    const line = document.createElement("li");
+    line.textContent = `${video.currentTime.toFixed(2)} s: ${text}`;
+    document.getElementById("messages").append(line);
+  }
+
+  let starts = [];
+  async function readPlaylist() {
+    let time = 0;
+    for (const [, length] of (await (await fetch("film.m3u8")).text()).matchAll(/#EXTINF:([\d.]+)/g)) {
+      starts.push(time);
+      time += Number(length);
+    }
+    segment.max = starts.length - 1;
+  }
+  readPlaylist();
+
+  if (window.Hls?.isSupported()) {
+    const hls = new Hls();
+    hls.on(Hls.Events.ERROR, (_, data) => say(`${data.fatal ? "Error" : "Warning"}: ${data.details}`));
+    hls.loadSource("film.m3u8");
+    hls.attachMedia(video);
+    say("Played with hls.js");
+  } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+    video.src = "film.m3u8";
+    say("Played by the browser itself");
+  } else {
+    say("This browser cannot play it, or hls.js could not be loaded");
+  }
+
+  video.addEventListener("error", () => say(`Error ${video.error.code}: ${video.error.message}`));
+  video.addEventListener("waiting", () => say("Waiting for data"));
+  document.getElementById("jump").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const first = video.seekable.length ? video.seekable.start(0) : 0;
+    video.currentTime = first + Math.max(0, starts[segment.valueAsNumber] - 2);
+    video.play();
+  });
+  setInterval(() => {
+    const time = video.currentTime;
+    const now = starts.findLastIndex((start) => start <= time);
+    const { droppedVideoFrames, totalVideoFrames } = video.getVideoPlaybackQuality();
+    state.textContent = `Segment ${Math.max(now, 0)} of 0 to ${starts.length - 1}, ` +
+      `${droppedVideoFrames} of ${totalVideoFrames} pictures dropped`;
+  }, 1000);
+</script>
+</html>
