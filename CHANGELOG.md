@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.0](https://github.com/jimeh/mediabox/compare/v0.3.1...v0.4.0) (2027-01-01)
+
+
+### Features
+
+* list key frames of MP4 files with a fragment index without reading the whole film ([#20](https://github.com/jimeh/mediabox/issues/20)) ([29bbb49](https://github.com/jimeh/mediabox/commit/29bbb49b2a37a928ad0c9fd97c1d4c5bb529894b))
+* list the key frames of a film ([#18](https://github.com/jimeh/mediabox/issues/18)) ([92d43e4](https://github.com/jimeh/mediabox/commit/92d43e4318865641202c160ad6f4afd344f42610))
+* say how many streams were left out, and leave an unknown channel layout empty ([#19](https://github.com/jimeh/mediabox/issues/19)) ([6f7152d](https://github.com/jimeh/mediabox/commit/6f7152d42dbc78dde4541a8fb4724a775587107c))
+
 ## [0.3.1](https://github.com/jimeh/mediabox/compare/v0.3.0...v0.3.1) (2026-12-31)
 
 
