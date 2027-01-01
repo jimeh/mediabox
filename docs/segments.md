@@ -127,10 +127,10 @@ the list has, and reads on in requests of 256 KiB.
 | MP4 in 1,440 fragments | 3 | 0.6 MB | 64 KB |
 | MP4 | 29 | 6.2 MB | 5.7 MB |
 
-- No byte is read twice in the test files, also if the pictures and each sound are far apart in a
-  fragment. The module keeps what FFmpeg needs next in each track. Only files with many tracks are an
-  exception: the end of a request can be in a part that was read long before, which is less than
-  256 KiB and not a request more. With more than 32 tracks, whole requests can be made again.
+- No byte is read twice in files with a few tracks, also if the pictures and each sound are far apart in
+  a fragment. The module keeps what FFmpeg needs next in each track. Some requests can be made again in
+  files with many tracks, above all if their fragments last minutes and you want all of the sounds, and
+  in files with more than about 60 chapters. That costs time, and does not change the result.
 - What is read beside the segment is the start of the file, at least 1 second in front of it, and up
   to `SoundWait` and 1 second more behind it, or until each sound has passed the end.
 - **The header of an MP4 file without fragments describes every picture and every packet of sound.**
@@ -163,7 +163,8 @@ module decodes the first key frame for it, as it does for the facts.
 
 These are far above what most segments need. Only a file whose tracks are compressed can need more
 `Output`, because its unpacked packets can be larger than the file. If you make short segments for a
-viewer who waits, set lower limits.
+viewer who waits, set lower limits, but leave `Memory` far above what your files need. FFmpeg does not
+always say that it got no memory, and a header can then have a wrong start time.
 
 ## Serve the result
 
