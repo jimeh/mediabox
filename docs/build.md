@@ -486,6 +486,8 @@ gh workflow run release-program.yml -f tag=v<version>
 | The job that publishes the built files | Perhaps the tag `built-…`, a draft or the whole release of them, but no version | Delete the draft if there is one, but never a release that is published. Then run release-please, which uses the tag or the release. If GitHub refused the tag, see [below](#when-github-refuses-a-tag) |
 | "Release built files" says that the tag exists at another commit | A tag that another run left, without a release | Delete the tag, then run release-please |
 | "Release built files" has a mistake in a script, which is that of the commit of the version | Nothing | Repair it on `main`. If `SHA256SUMS` is still the same there, start "Release built files" by hand, and then run release-please, which uses that release. Otherwise [skip the version](#skip-a-version) |
+| "Release built files" says that the release exists already | The release of the built files, which another run made, or which could not be downloaded for a moment | Run release-please. To run the failed jobs again does not help, because they do not look for the release again |
+| "release-please" says that the built files are not released, although it did not try to release them | Nothing. The pull request was merged while the run for an earlier push was busy | Nothing. The run for the merge waits behind it and makes the version |
 | The commit of the version cannot be built, or its tests fail each time | Nothing | [Skip the version](#skip-a-version) |
 | "More than one merged pull request has the label" | The label `autorelease: pending` on several of them | Remove it from those whose version is made or is not wanted |
 | "release-please", before it made the draft | Perhaps the tag, but no release | Run release-please |
@@ -521,7 +523,8 @@ merged, also to repair one. The simplest way is to revert that change on `main`,
 release-please, and make the change again after the release.
 
 If that is not possible, because it was a repair, a person can make what was refused. The
-commit is that of the merged pull request:
+commit is that of the merged pull request. `gh` needs the scope `workflow` for this, which
+`gh auth refresh -s workflow` adds:
 
 1. If the tag of the built files was refused, make it, and run release-please:
 
@@ -530,7 +533,8 @@ commit is that of the merged pull request:
    ```
 
 2. If the version was refused, first check that its built files are released. Make the tag
-   and the draft, with the text of the changelog:
+   and the draft, with the text of the changelog. Leave out the first command if the tag is
+   at this commit already:
 
    ```sh
    gh api repos/jimeh/mediabox/git/refs -f ref=refs/tags/v<version> -f sha=<commit>
@@ -549,6 +553,7 @@ This is only possible while the version has no tag:
    version. release-please ignores it once a newer version is made.
 2. Remove the label `autorelease: pending` from the merged pull request. The next version
    then has a higher number, and the changes of both.
+3. Run release-please, which opens the pull request for it.
 
 #### When the job `sign` fails
 
