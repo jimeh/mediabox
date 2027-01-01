@@ -4,8 +4,9 @@
 //
 // The film is made into segments at some of its key frames. Together they must have each packet of
 // the file exactly once, with the same times as one segment with the whole film, and the times for
-// decoding have to go on from one segment to the next. With the flag WILD, the film and the numbers
-// of the host can be anything, and only what goes to the muxer is checked.
+// decoding have to go on from one segment to the next, without a small gap in the sound. With the
+// flag WILD, the film and the numbers of the host can be anything, and only what goes to the muxer
+// is checked.
 #include <stdlib.h>
 #include <string.h>
 
@@ -66,6 +67,11 @@ enum {
     KEYS_MAX = ITEMS_MAX,
     SOUND_EARLY = 900, // the most before and behind its picture, in milliseconds
     SOUND_LATE = 2900,
+    WAIT = 3000, // for sound, in milliseconds
+    // Of a packet with sound, so that 1 is less than that, and that the next one is always
+    // read: the wait and EARLY_MAX_US, without what the sound of other tracks is early.
+    LENGTH_MIN = 4,
+    LENGTH_MAX = WAIT + EARLY_MAX_US / 1000 - SOUND_EARLY - SOUND_LATE,
 };
 
 static Options options;
@@ -73,6 +79,7 @@ static Options options;
 typedef struct Source {
     int stream, size;
     int64_t pts, dts, pos;
+    int64_t duration; // what the file says, which can be wrong by 1
     bool key;
 } Source;
 
@@ -165,6 +172,30 @@ static void add_packet(const Item *item, int stream, int64_t pts, int64_t dts, b
     film.count++;
 }
 
+static const Source *next_of(const Source *packet) {
+    for (const Source *next = packet + 1; next < film.packets + film.count; next++)
+        if (next->stream == packet->stream)
+            return next;
+    return NULL;
+}
+
+// Gives how long a packet with sound really is, or 0 if that is a gap or not known.
+static int64_t length_of(const Source *packet) {
+    const Source *next = next_of(packet);
+    int64_t length = next ? next->dts - packet->dts : 0;
+    return length >= LENGTH_MIN && length <= LENGTH_MAX ? length : 0;
+}
+
+static void set_lengths(void) {
+    for (int i = 0; i < film.count; i++) {
+        Source *packet = &film.packets[i];
+        if (options.flags & WILD)
+            packet->duration = (int64_t)((uint64_t)packet->size << packet->size % 64);
+        else if (packet->stream != film_stream() && length_of(packet))
+            packet->duration = length_of(packet) + packet->size / 16 % 3 - 1;
+    }
+}
+
 static void make_film(const Item *items, int count) {
     // The pictures that were read, and the time that they have taken if they are uneven.
     int64_t pictures = 0, decoded = 0, longer = 0;
@@ -201,6 +232,7 @@ static void make_film(const Item *items, int count) {
         }
         pictures += earlier + 1;
     }
+    set_lengths();
 }
 
 // --- the host ---
@@ -543,6 +575,7 @@ int av_read_frame(AVFormatContext *ic, AVPacket *packet) {
     *packet = (AVPacket){
         .pts = source->pts,
         .dts = source->dts,
+        .duration = source->duration,
         .pos = source->pos,
         .stream_index = source->stream,
         .size = source->size,
@@ -585,6 +618,9 @@ int av_write_frame(AVFormatContext *oc, AVPacket *packet) {
         check(fake.held <= FRAGMENT_PACKETS, "the head of this fragment is too large");
         check(fake.held_bytes - packet->size <= FRAGMENT_MAX, "the muxer holds too much");
         check_times(packet);
+        const Source *source = &film.packets[number];
+        if (is_healthy() && source->stream != film_stream() && length_of(source))
+            check(packet->duration == length_of(source), "the sound does not fit together");
         result->count[number]++;
         result->pts[number] = packet->pts;
         result->dts[number] = packet->dts;
@@ -622,7 +658,7 @@ static void give_numbers(int64_t *numbers, int from, int to) {
     for (int i = 0; i < film.key_count; i++)
         if (i != from && key_time(&film.packets[film.keys[i]]) == key_time(first))
             numbers[NUMBER_FROM_TWICE] = 1;
-    numbers[NUMBER_WAIT_US] = 3000000;
+    numbers[NUMBER_WAIT_US] = WAIT * 1000;
     numbers[NUMBER_OF_FRAGMENT] = 1;
     for (int i = from - 1; i >= 0 && numbers[NUMBER_BEGIN] == NOT_SET; i--)
         if (start_us(i) < start_us(from) - 1000000)

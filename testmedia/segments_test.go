@@ -242,8 +242,8 @@ func compare(want, got []shown) []string {
 			continue
 		}
 		places[s.hash] = at[1:]
-		// Matroska and MP4 both round times, by less than 1 ms together.
-		if off := s.ms - at[0]; max(off, -off) > 1.1 {
+		// The times are those that the file has, and only rounded to the unit of the track.
+		if off := s.ms - at[0]; max(off, -off) > 0.1 {
 			if moved++; max(off, -off) > max(most, -most) {
 				most = off
 			}
@@ -258,7 +258,7 @@ func compare(want, got []shown) []string {
 		found = append(found, fmt.Sprintf("%d added", added))
 	}
 	if moved > 0 {
-		found = append(found, fmt.Sprintf("%d moved, by at most %.0f ms", moved, most))
+		found = append(found, fmt.Sprintf("%d moved, by at most %.1f ms", moved, most))
 	}
 	return found
 }

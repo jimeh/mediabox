@@ -46,7 +46,8 @@ The harnesses also check what a sanitizer cannot see:
   The index moves in the memory with every call, so a pointer that is used too long is a fault.
 - `segment.c` makes a film into segments. Together they must have each packet of the file exactly
   once, with the same times as one segment with the whole film, and the times of decoding have to go
-  on from one to the next. The sound can be stored before its picture or behind it, in each track
+  on from one to the next. The lengths of the sound that the file says can be wrong by one unit, and
+  then no small gap may be between two packets. The sound can be stored before its picture or behind it, in each track
   by another time. In half of the inputs, the film and the numbers of the host can be
   anything. Then it only checks what goes to the muxer.
 

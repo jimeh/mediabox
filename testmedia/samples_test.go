@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"testing"
 )
 
@@ -167,15 +168,23 @@ func (j *joined) fragment(number int, data, body []byte) {
 }
 
 // uneven says where the time for decoding goes back or leaves a hole between two
-// segments, by more than two milliseconds.
+// segments or fragments. Less than a packet cannot be one that is missing, so it is counted
+// alone. In sound, already 1 ms is a click in Safari.
 func (t *track) uneven() []string {
 	var back, hole float64
+	clicks := 0
 	for i := 1; i < len(t.samples); i++ {
 		a, b := t.samples[i-1], t.samples[i]
 		step := t.ms(b.decoded - a.decoded - a.duration)
 		back, hole = max(back, -step), max(hole, step)
+		if step != 0 && math.Abs(step) < t.ms(a.duration) {
+			clicks++
+		}
 	}
 	var found []string
+	if clicks > 0 {
+		found = append(found, fmt.Sprintf("do not fit together in %d places", clicks))
+	}
 	if back > 2 {
 		found = append(found, "goes back by "+about(back))
 	}

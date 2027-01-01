@@ -44,7 +44,9 @@ typedef struct Track {
     int packets;      // for the header: that say what the track is
     int64_t position; // for a segment: of the last packet, and whether that was taken
     bool taken;
-    bool past; // it has a packet behind the end
+    bool past;         // it has a packet behind the end
+    AVPacket *waiting; // until the time of the next one is known
+    int64_t length;    // of the packet before that one
 } Track;
 
 typedef struct Part {
@@ -250,7 +252,12 @@ static bool is_encrypted(const AVPacket *packet) {
 static int write_packet(const Part *part, const Track *track, AVPacket *packet) {
     const AVStream *in = part->ic->streams[packet->stream_index];
     packet->stream_index = track->out->index;
+    int64_t start = packet->dts, end = av_sat_add64(start, packet->duration);
     av_packet_rescale_ts(packet, in->time_base, track->out->time_base);
+    // A length that is rounded alone would not end where the next packet starts.
+    if (start != AV_NOPTS_VALUE && packet->duration > 0)
+        packet->duration =
+            av_sat_sub64(av_rescale_q(end, in->time_base, track->out->time_base), packet->dts);
     return av_write_frame(part->oc, packet);
 }
 
@@ -546,7 +553,44 @@ static int mux_ordered(Segment *segment, bool all) {
     return err;
 }
 
-static int take_packet(Segment *segment, const Track *track, AVPacket *packet) {
+// Gives how much later the times of a track are in the segment than in the file.
+static int64_t shift_of(const Segment *segment, const Track *track) {
+    const Part *part = &segment->part;
+    AVRational unit = part->ic->streams[track - part->tracks]->time_base;
+    return av_sat_sub64(track->lead, av_rescale_q(part->origin, AV_TIME_BASE_Q, unit));
+}
+
+// Hands the packet that waits to the muxer, when the next one of its track is decoded at this time,
+// or is not known. Only inside of a fragment does the muxer take the distance to the next packet.
+// The last one keeps its own length, which in a file with rounded times is up to 1 ms too long or
+// too short, and a player can make a click of that. If a whole packet is missing, that is a gap of
+// the file, and stays. If the file has no lengths, that of the packet before says what a gap is.
+static int mux_waiting(Segment *segment, Track *track, int64_t next) {
+    AVPacket *packet = track->waiting;
+    track->waiting = NULL;
+    if (!packet)
+        return 0;
+    int64_t usual = packet->duration > 0 ? packet->duration : track->length;
+    if (next != AV_NOPTS_VALUE && packet->dts != AV_NOPTS_VALUE) {
+        int64_t length = av_sat_sub64(next, packet->dts);
+        if (length > 0 && av_sat_sub64(length, usual) < usual)
+            packet->duration = length;
+        else if (packet->duration <= 0)
+            packet->duration = usual;
+        if (length > 0)
+            track->length = length;
+    }
+    return mux(segment, &packet);
+}
+
+static int mux_all_waiting(Segment *segment) {
+    int err = 0;
+    for (int i = 0; i < segment->part.track_count && err >= 0; i++)
+        err = mux_waiting(segment, &segment->part.tracks[i], AV_NOPTS_VALUE);
+    return err;
+}
+
+static int take_packet(Segment *segment, Track *track, AVPacket *packet) {
     if (is_encrypted(packet))
         return AVERROR(ENOTSUP);
     bool picture = packet->stream_index == segment->part.film;
@@ -555,9 +599,7 @@ static int take_packet(Segment *segment, const Track *track, AVPacket *packet) {
         return AVERROR(ENOMEM);
     // All segments have the description of the track that is in the header.
     av_packet_side_data_remove(copy->side_data, &copy->side_data_elems, AV_PKT_DATA_NEW_EXTRADATA);
-    AVRational unit = segment->part.ic->streams[packet->stream_index]->time_base;
-    int64_t later =
-        av_sat_sub64(track->lead, av_rescale_q(segment->part.origin, AV_TIME_BASE_Q, unit));
+    int64_t later = shift_of(segment, track);
     if (copy->pts != AV_NOPTS_VALUE)
         copy->pts = av_sat_add64(copy->pts, later);
     if (copy->dts != AV_NOPTS_VALUE)
@@ -568,8 +610,11 @@ static int take_packet(Segment *segment, const Track *track, AVPacket *packet) {
         if (err < 0)
             return err;
     }
-    if (!picture || !segment->part.matroska || copy->pts == AV_NOPTS_VALUE)
-        return mux(segment, &copy);
+    if (!picture || !segment->part.matroska || copy->pts == AV_NOPTS_VALUE) {
+        int err = mux_waiting(segment, track, copy->dts);
+        track->waiting = copy;
+        return err;
+    }
     order_add(&segment->order, copy);
     return mux_ordered(segment, false);
 }
@@ -602,6 +647,8 @@ static int read_segment(Segment *segment, bool *cut) {
             err = take_packet(segment, track, packet);
         else if (choice == CHOICE_WRONG)
             err = AVERROR_INVALIDDATA;
+        else if (track && packet->dts != AV_NOPTS_VALUE) // the one behind the end
+            err = mux_waiting(segment, track, av_sat_add64(packet->dts, shift_of(segment, track)));
         av_packet_unref(packet);
         if (err < 0)
             return err;
@@ -686,6 +733,8 @@ int segment_run(uint64_t extension, const int64_t *numbers) {
         err = read_segment(segment, &cut);
     if (err >= 0)
         err = mux_ordered(segment, true);
+    if (err >= 0)
+        err = mux_all_waiting(segment);
     if (err >= 0)
         err = output_fragment(segment->part.oc);
     return err < 0 ? err : send_end(segment->refused, cut);

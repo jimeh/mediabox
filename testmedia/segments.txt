@@ -48,19 +48,21 @@ mp4_hdr10-video-with-sdr-container.mp4 | header of 0 | mastering is <nil> and no
 # A packet of E-AC-3 in MP4 has 6 blocks, so FFmpeg joins 3 packets of this file. What is left of them at
 # the end of a segment is lost.
 eac3-short-packets.mkv | sound 1 | 1875 of 1875 missing, 620 added | 3 packets are joined into one
-eac3-short-packets.mkv | sound 1, times of decoding | leaves a hole of up to 30 ms | a rest of up to 2 packets is lost between segments
+eac3-short-packets.mkv | sound 1, times of decoding | do not fit together in 8 places, leaves a hole of up to 30 ms | a rest of up to 2 packets is lost between segments
 
 # The header has read on until it found packets of this sound, and the facts of the file have not.
 sound-only-in-the-middle.mkv | description of 2 | layout is stereo and not unknown | the sound starts at 13 s
 sound-only-in-the-middle.mkv | description of 3 | layout is stereo and not unknown | the sound starts at 13 s
 
-# Pictures are shown at the right times. Only the end of the last one is where the file says that it is,
-# which is not where the next one is decoded.
+# Pictures are shown at the right times. But Matroska does not say when they are decoded, and for the
+# first one of a segment, that depends on the pictures after it. So the segment before does not know where
+# its last picture has to end, and takes the length that the file says.
+frame-rate-not-stated.mkv | pictures, times of decoding | do not fit together in 4 places | the length is off by 1 ms
+h264-open-groups.mkv | pictures, times of decoding | do not fit together in 4 places | the length is off by 1 ms
+hevc-reordered-pictures.mkv | pictures, times of decoding | do not fit together in 2 places | the length is off by 1 ms
 pictures-not-evenly-spaced.mkv | pictures, times of decoding | leaves a hole of up to 330 ms | the file says 40 ms for each picture
 cues-in-seconds.mkv | pictures, times of decoding | leaves a hole of up to 1970 ms | the file says 40 ms for each picture
-long-matroska.mkv | pictures, times of decoding | leaves a hole of up to 30 ms | every 5 s a picture is 62 ms after the one before, and the file says 42
-long-mp4.mp4 | pictures, times of decoding | goes back by up to 30 ms | FFmpeg says another length for such a picture than the distance to the next one
-dts-several-packets-in-a-block.mkv | sound 1, times of decoding | leaves a hole of up to 10 ms | 8 packets in a block have one time, and FFmpeg rounds the length of each
+long-matroska.mkv | pictures, times of decoding | do not fit together in 4 places, leaves a hole of up to 30 ms | every 5 s a picture is 62 ms after the one before, and the file says 42
 
 # FFmpeg does not say which channels these are when it reads Opus from MP4. The header only has their number,
 # and the order of Vorbis.
@@ -70,9 +72,9 @@ fragments-sound-in-iamf.mp4 | description of 1 | layout is unknown and not stere
 
 # The file says other times from the middle on. FFmpeg only knows that there when it has read the second
 # half, and then shows all pictures later. A segment of the first half does not read that.
-fragments-times-reordered-later.mp4 | pictures | 1437 moved, by at most -250 ms | the shift of the times changes in the middle
-fragments-times-reordered-later.mp4 | segment 1 alone | 6 of 96 missing, 6 added, 90 moved, by at most -250 ms | the shift of the times changes in the middle
-fragments-times-reordered-later.mp4 | segment 14 alone | 1 of 96 missing, 93 moved, by at most -42 ms | the shift of the times changes in the middle
+fragments-times-reordered-later.mp4 | pictures | 1437 moved, by at most -250.3 ms | the shift of the times changes in the middle
+fragments-times-reordered-later.mp4 | segment 1 alone | 6 of 96 missing, 6 added, 90 moved, by at most -250.3 ms | the shift of the times changes in the middle
+fragments-times-reordered-later.mp4 | segment 14 alone | 1 of 96 missing, 93 moved, by at most -41.7 ms | the shift of the times changes in the middle
 
 # The film does not say which colours it has, and MP4 only has the range together with those.
 mp4_sample_with_fake_auxiliary_tracks_interleaved_with_primary_video_tracks.mp4 | header of 0 | range is unknown and not pc | the colours are not known
@@ -80,8 +82,6 @@ mp4_sample_with_increasing_timestamps.mp4 | header of 0 | range is unknown and n
 mov-only-key-frames.mov | header of 0 | range is unknown and not pc | the colours are not known
 mov-only-key-frames-listed-as-none.mov | header of 0 | range is unknown and not pc | the colours are not known
 
-# The original has no sound there.
-sound-with-a-long-gap.mkv | sound 1, times of decoding | leaves a hole of up to 5990 ms | a gap of 6 s
 
 # Damaged files.
 fragments-cut-off.mp4 | segment 14 | cut short | the file ends there

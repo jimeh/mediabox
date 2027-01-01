@@ -204,13 +204,17 @@ Therefore:
   pictures can then not be decoded.
 - **Packets of E-AC-3 with less than 6 blocks** are joined, because MP4 wants 6. At the end of a segment,
   a rest of up to 27 ms can be lost. Files with such packets are rare.
-- **Pictures that are not evenly spaced in Matroska** are shown at the right times, but there can be a hole
-  between the times at which two segments are decoded.
+- **Pictures in Matroska** are shown at the right times. But if they are not evenly spaced, or those before a
+  key frame are stored behind it, there can be a hole between the times at which two segments are decoded, or
+  a step of 1 ms.
+- **Sound that is stored very late can have a step of 1 ms between two segments.** Matroska rounds times to
+  that, so each packet lasts until the next one starts. A segment does not wait longer than `SoundWait` to
+  find out when that is.
 - **The times in the fragments of an MP4 file can change their offset in the middle.** FFmpeg then moves
   all pictures when it has read that far, and a segment in front of it does not know of it.
 - **Encrypted files** end with the reason `unsupported`.
 
 ## Try it in a browser
 
-[tools/player](../tools/player/README.md) makes a header, segments and a playlist from one local file,
-and serves a page that plays them. It is a tool for tests, and not a part of the package.
+[tools/player](../tools/player/README.md) makes a header, segments and a playlist from local files,
+and serves a page that plays them and looks for clicks between two segments. It is a tool for tests, and not a part of the package.
