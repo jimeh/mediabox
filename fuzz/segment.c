@@ -41,6 +41,8 @@ enum {
     HIGH_444 = 4,   // the profile for which an old x264 is important
     BY_PARTS = 8,   // the file is damaged at the end
     NOT_FOUND = 16, // FFmpeg ends up somewhere else
+    ENDS_EARLY = 32,
+    HDR = 64, // the first picture has facts that the header lacks
 };
 
 typedef struct __attribute__((packed)) Item {
@@ -58,7 +60,13 @@ enum {
     WITHOUT_DTS = 128,
 };
 
-enum { ITEMS_MAX = 400, PACKETS_MAX = 4 * ITEMS_MAX, KEYS_MAX = ITEMS_MAX, SOUND_AWAY = 900 };
+enum {
+    ITEMS_MAX = 400,
+    PACKETS_MAX = 4 * ITEMS_MAX,
+    KEYS_MAX = ITEMS_MAX,
+    SOUND_EARLY = 900, // the most before and behind its picture, in milliseconds
+    SOUND_LATE = 2900,
+};
 
 static Options options;
 
@@ -86,7 +94,9 @@ static struct {
     AVIndexEntry entry;
     int next; // packet
     int written, records, sent_tracks;
-    bool over, ended;
+    bool over, ended, cut;
+    AVPacketSideData facts[2]; // that were added to the header
+    int fact_count;
     int64_t held_bytes;
     int held;
 } fake;
@@ -170,9 +180,10 @@ static void make_film(const Item *items, int count) {
             continue;
         }
         if (stream != film_stream()) {
-            int64_t time = picture_time(pictures) + longer + item->offset % SOUND_AWAY;
+            int64_t now = picture_time(pictures) + longer;
+            int64_t time = now + item->offset % (item->offset > 0 ? SOUND_EARLY : SOUND_LATE);
             time = FFMAX(time, av_sat_add64(sounds[stream], 1));
-            if (film.first < 0 || time >= picture_time(pictures) + longer + SOUND_AWAY)
+            if (time >= now + SOUND_EARLY)
                 continue;
             sounds[stream] = time;
             add_packet(item, stream, time, time, true);
@@ -211,6 +222,7 @@ int32_t mediabox_record(int32_t kind, const void *data, int32_t length) {
         check(AV_RL32(bytes + 8) <= 1 && AV_RL64(bytes) <= (uint64_t)film.count, "it is not valid");
         check(!fake.held, "the muxer still has packets");
         fake.ended = true;
+        fake.cut = AV_RL32(bytes + 8);
     }
     if (options.records && ++fake.records >= options.records) {
         fake.over = true;
@@ -226,6 +238,27 @@ void log_warning(const char *text) {
 }
 
 void input_start_extra(void) {}
+void input_expect_much(void) {}
+
+bool log_ended_early(void) {
+    check(!is_mp4(), "this says nothing about MP4");
+    return options.flags & ENDS_EARLY;
+}
+
+bool fragments_end_early(const AVFormatContext *ic) {
+    (void)ic;
+    check(is_mp4(), "this is no MP4");
+    return options.flags & ENDS_EARLY;
+}
+
+int picture_read(AVStream *st, StreamFacts *facts, const AVPacket *packet) {
+    check(st->index == film_stream() && packet->flags & AV_PKT_FLAG_KEY, "this is no key frame");
+    if (options.flags & HDR) {
+        facts->mastering.has_primaries = facts->mastering.has_luminance = 1;
+        facts->light.MaxCLL = 1000;
+    }
+    return 0;
+}
 
 bool input_is(const AVFormatContext *ic, const char *name) {
     return !strncmp(ic->iformat->name, name, strlen(name));
@@ -258,12 +291,20 @@ int64_t film_key_time(const AVFormatContext *ic, const AVPacket *packet) {
 int seek_to(AVFormatContext **ic, uint64_t extension, int film_, KeyPlace begin, KeyPlace from) {
     (void)ic, (void)extension, (void)from;
     check(film_ == film_stream(), "this is another film");
+    if (begin.time == NOT_SET && !(options.flags & NOT_FOUND))
+        return 0;
     fake.next = 0;
     for (int i = 0; i < film.key_count && begin.time != NOT_SET; i++)
         if (key_time(&film.packets[film.keys[i]]) == begin.time)
             fake.next = film.keys[i];
     if (options.flags & NOT_FOUND)
         fake.next = options.cuts[1] % (film.count + 1);
+    return 1;
+}
+
+int seek_start(AVFormatContext **ic, uint64_t extension) {
+    (void)ic, (void)extension;
+    fake.next = 0;
     return 0;
 }
 
@@ -417,6 +458,15 @@ const AVPacketSideData *av_packet_side_data_get(const AVPacketSideData *list, in
     return list && type == AV_PKT_DATA_ENCRYPTION_INFO ? &encrypted : NULL;
 }
 
+AVPacketSideData *av_packet_side_data_new(AVPacketSideData **list, int *count,
+                                          enum AVPacketSideDataType type, size_t size, int flags) {
+    (void)list, (void)count, (void)flags;
+    check(fake.fact_count < 2, "there are more facts than that");
+    AVPacketSideData *fact = &fake.facts[fake.fact_count++];
+    *fact = (AVPacketSideData){.data = malloc(size), .size = size, .type = type};
+    return fact;
+}
+
 void av_packet_side_data_remove(AVPacketSideData *list, int *count,
                                 enum AVPacketSideDataType type) {
     (void)list, (void)count, (void)type;
@@ -543,6 +593,8 @@ int av_write_frame(AVFormatContext *oc, AVPacket *packet) {
 // --- the jobs ---
 
 static void free_parameters(void) {
+    for (int i = 0; i < fake.fact_count; i++)
+        free(fake.facts[i].data);
     for (int i = 0; i < 4; i++) {
         free(fake.in_parameters[i].extradata);
         free(fake.out_parameters[i].extradata);
@@ -576,7 +628,7 @@ static void give_numbers(int64_t *numbers, int from, int to) {
 
 static void check_header(const AVCodecParameters *par) {
     if (film.first < 0 || par->codec_id != AV_CODEC_ID_HEVC || options.header < HVCC_HEAD ||
-        film.header[0] != 1 || film.header[HVCC_ARRAYS])
+        film.header[0] != 1 || film.header[HVCC_ARRAYS] || !par->extradata[HVCC_ARRAYS])
         return;
     const uint8_t *at = par->extradata + HVCC_HEAD, *end = par->extradata + par->extradata_size;
     for (int i = 0; i < par->extradata[HVCC_ARRAYS]; i++) {
@@ -595,6 +647,8 @@ static void run_header(const int64_t *numbers) {
     int err = header_run(0, numbers);
     check(err <= 0 && (err < 0 || fake.ended || fake.over), "it does not say how it ended");
     check(err < 0 || !fake.over, "it does not end when the host does");
+    bool tells = err >= 0 && options.flags & HDR && is_healthy() && film.first >= 0;
+    check(!tells || fake.fact_count == 2, "the header lacks what the first picture says");
     for (unsigned i = 0; i < fake.out.nb_streams; i++)
         if (err >= 0 && fake.out_list[i]->id == film_stream() + 1)
             check_header(fake.out_list[i]->codecpar);
@@ -604,6 +658,10 @@ static void run_header(const int64_t *numbers) {
 static int run_segment(const int64_t *numbers) {
     memset(&the_segment, 0, sizeof the_segment);
     int err = segment_run(0, numbers);
+    bool last_one = numbers[NUMBER_TO_TIME] == NOT_SET;
+    if (is_healthy() && !err)
+        check(options.flags & ENDS_EARLY ? fake.cut || !last_one : !fake.cut,
+              "it is wrong about the end of the file");
     free_parameters();
     return err;
 }

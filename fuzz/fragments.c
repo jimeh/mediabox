@@ -22,7 +22,7 @@ typedef struct __attribute__((packed)) Options {
     uint8_t missing;     // how many bytes each answer is too short
     uint8_t streams;     // that FFmpeg has found, their numbers start with 1, 255 is too many
     uint8_t sounds;      // a bit for each of the first 8 streams: a sound, and not a film
-    uint8_t flags;
+    uint16_t flags;
     uint8_t hole_bits;   // the file has a hole of 2^n zeros, 0 is none
     uint16_t hole_at;    // where it starts
     uint32_t jump;       // where FFmpeg reads, from the start and the end
@@ -39,6 +39,7 @@ enum {
     KEYS_FAIL = 32,
     READS_HEADS = 64, // FFmpeg has read on to the end, for the heads of all fragments
     OPEN_AGAIN = 128,
+    ENDS = 256, // the whole file was read
 };
 
 enum {
@@ -58,6 +59,7 @@ static struct {
     int64_t requests, bytes; // that are left, as the host counts them
     int answers;
 } file;
+static bool reads_on; // as FFmpeg does, and not the module for itself
 
 static int64_t file_size(void) {
     return file.length + file.hole;
@@ -110,6 +112,9 @@ int32_t mediabox_read(int64_t offset, void *buffer, int32_t length) {
           "the answer can be larger than its buffer");
     // Nothing may look at what the host did not write, and at the rest of an older answer.
     __asan_poison_memory_region(start, end - start);
+    bool again =
+        input.loaded.length && offset < input.loaded.start && input.loaded.start < offset + length;
+    check(!reads_on || !input.much || !again, "it reads again what it still has");
 
     if (--file.requests < 0 || length > file.bytes) {
         check(!input.extra, "an extra read ends the run");
@@ -161,8 +166,9 @@ static struct {
     AVCodecParameters parameters[STREAMS_MAX];
     MOVStreamContext samples; // of all streams
     AVPacket packet;
-    bool failed; // once
-    bool sound;  // the samples are IAMF, and FFmpeg still has what it reads them with
+    bool failed;          // once
+    bool sound;           // the samples are IAMF, and FFmpeg still has what it reads them with
+    AVIndexEntry *sample; // if the module looks at each of them
 } fake;
 
 // What the header says about the samples is in the lowest bits of the jump, and then that the first
@@ -235,6 +241,7 @@ static void read_at(int64_t offset, int whence, int length) {
     check(at < 0 || whence != SEEK_SET || at == offset, "it went to another place");
     // Of the right size, so that reading too much is found.
     uint8_t *bytes = malloc(length);
+    reads_on = true;
     for (int i = 0; at >= 0 && i < 2; i++) {
         int read = fake.io.pub.read_packet(NULL, bytes, length);
         if (read <= 0)
@@ -243,6 +250,7 @@ static void read_at(int64_t offset, int whence, int length) {
         check_bytes(at, bytes, read);
         at += read;
     }
+    reads_on = false;
     free(bytes);
 }
 
@@ -287,8 +295,14 @@ int avformat_open_input(AVFormatContext **context, const char *name, const AVInp
 }
 
 int avformat_index_get_entries_count(const AVStream *st) {
-    check(st == &fake.streams[0].pub, "this is another stream");
+    check(fake.sample || st == &fake.streams[0].pub, "this is another stream");
     return SAMPLES;
+}
+
+const AVIndexEntry *avformat_index_get_entry(AVStream *st, int index) {
+    (void)st;
+    check(fake.sample && index >= 0 && index < SAMPLES, "there is no such sample");
+    return fake.sample;
 }
 
 // --- the job, as far as probe.c does it with a fragmented file, and the part of keys.c ---
@@ -398,6 +412,29 @@ static void go_to_fragment(AVFormatContext *ic) {
     fake.mov.frag_index = (MOVFragmentIndex){0};
 }
 
+// FFmpeg has given all packets, and the samples of the last fragment if its head was complete.
+static void look_at_end(AVFormatContext *ic) {
+    AVIndexEntry sample = {.pos = options.go_to, .size = options.jump % (1 << 20)};
+    int64_t head = options.jump >> HEAD_BITS;
+    fake.sample = &sample;
+    fake.mov.fragment.moof_offset = head;
+    for (unsigned i = 0; i < ic->nb_streams; i++)
+        ic->streams[i]->discard = options.sounds & 1 ? AVDISCARD_ALL : AVDISCARD_DEFAULT;
+    bool early = fragments_end_early(ic);
+    fake.sample = NULL;
+    if (!(options.sounds & 1) && sample.pos + sample.size > file_size()) {
+        check(early, "a sample is behind the end");
+        return;
+    }
+    uint8_t size[4] = {0};
+    if (head <= file_size() - 8)
+        copy_file(size, head, 4);
+    if (head <= sample.pos || !head || head > file_size() - 8)
+        check(!early, "there is nothing that was cut off");
+    else if (AV_RB32(size) != 1 && !input.over) // which stands for a longer one behind it
+        check(early == (head + AV_RB32(size) > file_size()), "it is wrong about the last head");
+}
+
 static void clear(void) {
     memset(&film, 0, sizeof film);
     // The two ranges are large and cannot be read before a request has filled them.
@@ -475,6 +512,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (options.flags & READS_HEADS && !(options.flags & NOT_MOV) && ic->nb_streams)
         read_heads(ic);
 
+    if (options.go_to && options.flags & ENDS && !(options.flags & NOT_MOV) && ic->nb_streams) {
+        look_at_end(ic);
+        return 0;
+    }
     if (options.go_to && !(options.flags & NOT_MOV) && ic->nb_streams) {
         input_expect_much();
         // The module copies the window before the current one to there.

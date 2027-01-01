@@ -108,7 +108,7 @@ The package looks at the outer boxes of the MP4 before the bytes go to the calle
 | Part | What it can have |
 | --- | --- |
 | Header | One `ftyp` and then one `moov`, whose tracks are exactly those that the module named before. It is only handed over as a whole |
-| Segment | Fragments, each with one `moof` and then one `mdat`. Each track is one of those, and has a time that is not before 0. All runs of samples are inside the `mdat` |
+| Segment | Fragments, each with one `moof` and then one `mdat`. Each track is one of those, and has a time that is not before 0. The size of every sample is known, and all runs of samples are inside the `mdat` |
 
 The head of a fragment is checked before its data is handed over. It can have at most 1 MiB, and so can
 each of the two boxes of a header. So the result never begins as HTML or a playlist does. The check does

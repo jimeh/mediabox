@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math"
+	"math/big"
+	"math/bits"
 	"slices"
 	"strings"
 	"testing"
@@ -23,10 +25,25 @@ func numbers(all ...uint32) []byte {
 }
 
 // These make a header with the tracks 1 and 3, and fragments of them.
+func tkhd(track uint32) []byte { return mp4Box("tkhd", numbers(7, 0, 0, track)) }
+
+// movieHeader3 has the track 1, another trak for 3, and this many mvex.
+func movieHeader3(trak []byte, count int) []byte {
+	trex := func(id uint32) []byte { return mp4Box("trex", numbers(0, id, 1, 0, 0, 0)) }
+	var mvex []byte
+	switch count {
+	case 1:
+		mvex = mp4Box("mvex", trex(1), trex(3))
+	case 2:
+		mvex = slices.Concat(mp4Box("mvex", trex(1)), mp4Box("mvex", trex(3)))
+	}
+	return slices.Concat(mp4Box("ftyp"), mp4Box("moov", mp4Box("trak", tkhd(1)), trak, mvex))
+}
+
 func movieHeader(tracks ...uint32) []byte {
 	var traks, extends [][]byte
 	for _, id := range tracks {
-		traks = append(traks, mp4Box("trak", mp4Box("tkhd", numbers(7, 0, 0, id)), mp4Box("mdia")))
+		traks = append(traks, mp4Box("trak", tkhd(id), mp4Box("mdia")))
 		extends = append(extends, mp4Box("trex", numbers(0, id, 1, 0, 0, 0)))
 	}
 	return slices.Concat(
@@ -127,6 +144,10 @@ func TestBoxesThatAreRefused(t *testing.T) {
 		{"a track too few", true, errBoxTrack, movieHeader(1)},
 		{"other tracks", true, errBoxTrack, movieHeader(1, 4)},
 		{"a header cut off", true, errBox, movieHeader(1, 3)[:200]},
+		{"a track without a tkhd", true, errBox, movieHeader3(mp4Box("trak", mp4Box("mdia")), 1)},
+		{"a track with two tkhd", true, errBox, movieHeader3(mp4Box("trak", tkhd(3), tkhd(3)), 1)},
+		{"two boxes for fragments", true, errBox, movieHeader3(mp4Box("trak", tkhd(3)), 2)},
+		{"none of them", true, errBox, movieHeader3(mp4Box("trak", tkhd(3)), 0)},
 		{"a box in a moov that is too long", true, errBox, slices.Concat(mp4Box("ftyp"), mp4Box("moov", numbers(100, 0)))},
 
 		{"a header in a segment", false, errBoxOrder, movieHeader(1, 3)},
@@ -161,6 +182,12 @@ func TestBoxesThatAreRefused(t *testing.T) {
 		{"no place", false, errBox, traf(head, tfdt(0), mp4Box("trun", numbers(0, 2, 0)))},
 		{"no sample", false, errBox, traf(head, tfdt(0), mp4Box("trun", numbers(trunDataOffset, 0, fragmentSize)))},
 		{"four billion samples", false, errBoxData, traf(head, tfdt(0), mp4Box("trun", numbers(trunDataOffset, math.MaxUint32, fragmentSize)))},
+		// The product of both is negative in 64 bits.
+		{"more bytes than a number can have", false, errBoxData, traf(
+			mp4Box("tfhd", numbers(tfhdBaseIsMoof|tfhdSize, 3, 1<<31+1)), tfdt(0),
+			mp4Box("trun", numbers(trunDataOffset, math.MaxUint32, fragmentSize+20)),
+			mp4Box("trun", numbers(trunDataOffset|trunSampleSize, 1, fragmentSize+20, 5)))},
+		{"samples without a size", false, errBox, traf(mp4Box("tfhd", numbers(tfhdBaseIsMoof, 3)), tfdt(0), trun(fragmentSize-8))},
 		{"fewer sizes than samples", false, errBox, traf(head, tfdt(0), mp4Box("trun", numbers(trunDataOffset|trunSampleSize, 2, 88, 5)))},
 		{"an unknown flag", false, errBox, traf(head, tfdt(0), mp4Box("trun", numbers(trunDataOffset|0x10, 2, fragmentSize)))},
 	} {
@@ -182,6 +209,9 @@ func TestBoxesThatAreRefused(t *testing.T) {
 func FuzzBoxes(f *testing.F) {
 	f.Add(movieHeader(1, 3), true, uint8(5))
 	f.Add(slices.Concat(goodFragment(10), goodFragment(30)), false, uint8(40))
+	f.Add(movieFragment(10, mp4Box("traf", mp4Box("tfhd", numbers(tfhdBaseIsMoof|tfhdSize, 3, 1<<31+1)), tfdt(0),
+		mp4Box("trun", numbers(trunDataOffset, math.MaxUint32, fragmentSize+20)),
+		mp4Box("trun", numbers(trunDataOffset|trunSampleSize, 1, fragmentSize+20, 5)))), false, uint8(9))
 	f.Add([]byte(strings.Repeat("\x00", 20)), false, uint8(1))
 	f.Fuzz(func(t *testing.T, part []byte, header bool, piece uint8) {
 		b := boxes{header: header, tracks: []uint32{1, 3}}
@@ -204,5 +234,51 @@ func FuzzBoxes(f *testing.F) {
 		if !bytes.HasPrefix(part, got) || len(got) > 0 && !header && string(got[4:8]) != "moof" {
 			t.Errorf("got %x of %x", got, part)
 		}
+		if !header {
+			checkSamples(t, got)
+		}
 	})
+}
+
+// checkSamples says if a sample in these fragments is outside of its data. It reads the
+// boxes again, with numbers that cannot overflow.
+func checkSamples(t *testing.T, part []byte) {
+	u32 := binary.BigEndian.Uint32
+	// each visits the boxes of a kind, which the check found to be complete.
+	each := func(in []byte, kind string, visit func([]byte)) {
+		for len(in) > 0 {
+			if string(in[4:8]) == kind {
+				visit(in[8:u32(in)])
+			}
+			in = in[u32(in):]
+		}
+	}
+	for len(part) > 0 {
+		moof := part[:u32(part)]
+		data := part[len(moof):]
+		low, high := big.NewInt(int64(len(moof)+8)), big.NewInt(int64(len(moof))+int64(u32(data)))
+		each(moof[8:], "traf", func(traf []byte) {
+			var size uint32
+			each(traf, "tfhd", func(b []byte) {
+				if at := 8 + 4*bits.OnesCount32(u32(b)&0xa); u32(b)&tfhdSize != 0 {
+					size = u32(b[at:])
+				}
+			})
+			each(traf, "trun", func(b []byte) {
+				start := big.NewInt(int64(int32(u32(b[8:]))))
+				end := new(big.Int).Mul(big.NewInt(int64(u32(b[4:]))), big.NewInt(int64(size)))
+				if fields := bits.OnesCount32(u32(b) & 0xf00); u32(b)&trunSampleSize != 0 {
+					end.SetInt64(0)
+					at := 12 + int(u32(b)&trunFirstFlags) + int(u32(b)&trunDurationField)/64
+					for ; at < len(b); at += 4 * fields {
+						end.Add(end, big.NewInt(int64(u32(b[at:]))))
+					}
+				}
+				if end.Add(end, start); start.Cmp(low) < 0 || end.Cmp(high) > 0 {
+					t.Errorf("samples from %v to %v are not in the data from %v to %v", start, end, low, high)
+				}
+			})
+		})
+		part = data[min(int(u32(data)), len(data)):]
+	}
 }

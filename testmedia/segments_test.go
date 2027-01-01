@@ -76,11 +76,12 @@ func writeSegment(t testing.TB, m medium, backend mediabox.Backend, options medi
 	return w.Bytes(), part, report, err
 }
 
-// cutEvery returns the key frames that are at least this far apart, and the end.
+// cutEvery returns the key frames that are at least this far apart, and the end. No segment
+// can start at one with the time of the one before it.
 func cutEvery(keys *mediabox.KeyFrames, distance time.Duration) []int {
 	cuts := []int{0}
 	for i, k := range keys.Frames {
-		if k.Start-keys.Frames[cuts[len(cuts)-1]].Start >= distance {
+		if i > 0 && k.Time != keys.Frames[i-1].Time && k.Start-keys.Frames[cuts[len(cuts)-1]].Start >= distance {
 			cuts = append(cuts, i)
 		}
 	}
@@ -116,6 +117,9 @@ func makeSegments(t *testing.T, m medium, facts *mediabox.Facts) *film {
 		return f
 	}
 	distance := 4 * time.Second
+	if m.group == "segments" {
+		distance = 0 // at every key frame
+	}
 	if last := f.keys.Frames[len(f.keys.Frames)-1].Start; last > 10*time.Minute {
 		distance = last / 50
 	}
@@ -180,6 +184,9 @@ func pictures(t testing.TB, m medium, stream int, origin time.Duration) []shown 
 	out, err := command.Output()
 	if err != nil {
 		t.Logf("ffmpeg: %v: %.200s", err, complaints.String())
+	}
+	if !bytes.Contains(out, []byte("\n0,")) {
+		t.Errorf("ffmpeg decodes no picture of %s: %.200s", m.name, complaints.String())
 	}
 	var found []shown
 	for line := range strings.Lines(string(out)) {
@@ -366,14 +373,20 @@ func (f *film) compare(t *testing.T, m medium, facts *mediabox.Facts) {
 			f.found.add(name, compare(original[int(id-1)], tr.shown())...)
 		}
 		f.found.add(name+", times of decoding", tr.uneven()...)
+		// That of MP4 can be long, because of its own edit list.
+		if isMatroska(facts) && tr.ms(tr.hidden) > 1000 {
+			f.found.add(name, "the edit list starts at "+about(tr.ms(tr.hidden)))
+		}
 	}
-	f.describes(t, facts, whole)
+	f.describes(t, facts, whole, "description")
+	// A player decides with the header alone what it can show.
+	f.describes(t, facts, f.file(t), "header")
 	if !decode {
 		return
 	}
 	// The second and the last one, as when a player jumps.
 	for _, i := range slices.Compact([]int{min(1, len(f.segments)-1), len(f.segments) - 1}) {
-		if i < 1 {
+		if i < 1 || len(f.segments[i]) == 0 {
 			continue
 		}
 		got := pictures(t, f.file(t, f.segments[i]), place, 0)
@@ -389,11 +402,17 @@ func (t *track) shown() []shown {
 	return found
 }
 
-// describes compares the facts of the segments with those of the original, such as the
-// colours and the size of the picture.
-func (f *film) describes(t *testing.T, facts *mediabox.Facts, whole medium) {
+// inHeader are the facts that FFmpeg finds without any packet.
+var inHeader = []string{
+	"codec", "width", "height", "sampleaspectratio", "rotation", "range", "matrix", "primaries", "transfer",
+	"mastering", "light", "dolbyvision", "samplerate", "channels",
+}
+
+// describes compares the facts of a file that was made with those of the original, such as
+// the colours and the size of the picture.
+func (f *film) describes(t *testing.T, facts *mediabox.Facts, made medium, what string) {
 	t.Helper()
-	probed, _ := probe(t, whole, mediabox.Native)
+	probed, _ := probe(t, made, mediabox.Native)
 	numbers := append([]int{*f.tracks.Film}, f.tracks.Sound...)
 	slices.Sort(numbers)
 	if len(numbers) != len(probed.Facts.Streams) {
@@ -402,7 +421,7 @@ func (f *film) describes(t *testing.T, facts *mediabox.Facts, whole medium) {
 	}
 	for i, number := range numbers {
 		want, got := facts.Streams[number], probed.Facts.Streams[i]
-		name := "description of " + strconv.Itoa(number)
+		name := what + " of " + strconv.Itoa(number)
 		one, other := factsText(want), factsText(got)
 		keys := make([]string, 0, len(one))
 		for key := range one {
@@ -416,6 +435,8 @@ func (f *film) describes(t *testing.T, facts *mediabox.Facts, whole medium) {
 			case key == "range" && one[key] == "tv" && other[key] == "": // which means the same
 				continue
 			case key == "profile" && other[key] == "": // FFmpeg only finds that of AAC in a packet
+				continue
+			case what == "header" && !slices.Contains(inHeader, key):
 				continue
 			}
 			if one[key] != other[key] {

@@ -75,7 +75,7 @@ HOST = {
 
 # --- fragments.c: an MP4 file, and its Options ---
 
-NOT_MOV, HAS_DEFAULTS, NO_TIMES, LAST_TIMES, KEYS_FAIL, READS_HEADS, OPEN_AGAIN = 1, 2, 4, 8, 32, 64, 128
+NOT_MOV, HAS_DEFAULTS, NO_TIMES, LAST_TIMES, KEYS_FAIL, READS_HEADS, OPEN_AGAIN, ENDS = 1, 2, 4, 8, 32, 64, 128, 256
 
 
 def options(
@@ -93,7 +93,7 @@ def options(
     go_to=0,
 ):
     return struct.pack(
-        "<8BHIHI",
+        "<6BHBHIHI",
         requests,
         blocks,
         last_answer,
@@ -324,6 +324,10 @@ FRAGMENTS = {
     + b"".join(fragments(3, timed=lambda n: n == 0))
     + options(go_to=len(START + b"".join(fragments(1)))),
     "goes-to-a-fragment-that-was-read": THREE + options(go_to=500),
+    "ends": THREE + options(flags=ENDS, go_to=LAST, jump=LAST << 6),
+    "ends-behind-the-last-sample": THREE + options(flags=ENDS, go_to=LAST - 1, jump=LAST << 6),
+    "ends-in-a-head": THREE[: LAST + 40] + options(flags=ENDS, go_to=LAST - 1, jump=LAST << 6),
+    "ends-in-a-sample": THREE + options(flags=ENDS, go_to=LAST, jump=LAST << 6 | 1000),
     "goes-to-no-fragment": THREE + options(go_to=LAST + 1),
     "goes-behind-the-end": THREE + options(go_to=1 << 30),
     "goes-in-front-of-the-start": THREE + options(go_to=1 << 31),
@@ -524,7 +528,7 @@ KEYS = {
 
 # --- segment.c: its Options, its Items, and then the header of the film and its first picture ---
 
-WILD, UNEVEN, HIGH_444, DAMAGED_END, NOT_FOUND = 1, 2, 4, 8, 16
+WILD, UNEVEN, HIGH_444, DAMAGED_END, NOT_FOUND, ENDS_EARLY, HDR = 1, 2, 4, 8, 16, 32, 64
 IN_MATROSKA, IN_SAMPLES, IN_FRAGMENTS, IN_ANOTHER = range(4)
 H264, HEVC, AV1 = range(3)
 AAC, AC3, EAC3, FLAC, TRUEHD = range(5)
@@ -544,14 +548,18 @@ def thing(kind, length=0, offset=0, size=20):
     return struct.pack("<BBhH", kind, length, offset, size)
 
 
-def film_and_sound(groups=10, size=20, first=0, offset=300):
+def film_and_sound(groups=10, size=20, first=0, offset=300, later=None):
     """Key frames with 2 pictures that are shown before them, a few more behind them, and sound."""
     done = b""
     for _ in range(groups):
         done += thing(first | KEY_PICTURE | 2 * EARLIER_ONES, 9, size=size)
         for stream in range(4):
             if stream != first:
-                done += thing(stream, 0, offset) + thing(stream | SAME_BLOCK, 0, offset) + thing(stream, 0, -offset)
+                done += (
+                    thing(stream, 0, offset)
+                    + thing(stream | SAME_BLOCK, 0, offset)
+                    + thing(stream, 0, -(later or offset))
+                )
         done += thing(first | EARLIER_ONES, 3, size=size) * 7
     return done
 
@@ -576,6 +584,14 @@ SEGMENT = {
     "without-sound": part(wanted=0),
     "sound-that-is-left-out": part(codecs=(AV1, TRUEHD, AAC, FLAC)),
     "sound-stored-early": part(items=film_and_sound(offset=899)),
+    "sounds-stored-apart": part(
+        items=b"".join(
+            thing(KEY_PICTURE) + thing(1, 0, 850) + thing(2, 0, -2800) + thing(3, 0, -10) + thing(0) * 7
+            for _ in range(20)
+        )
+    ),
+    "file-ends-early": part(flags=ENDS_EARLY),
+    "hdr": part(codecs=(HEVC, AAC, AC3, EAC3), flags=HDR),
     "sound-without-a-packet": part(items=thing(KEY_PICTURE) * 90),
     "uneven": part(flags=UNEVEN),
     "large": part(items=film_and_sound(size=30000)),
@@ -583,6 +599,13 @@ SEGMENT = {
     "sets-missing": part(codecs=(HEVC, AAC, AC3, EAC3), head=HEVC_HEAD, picture=unit(b"\2picture")),
     "sets-cut-off": part(codecs=(HEVC, AAC, AC3, EAC3), head=HEVC_HEAD, picture=HEVC_SETS[:-30]),
     "note-of-x264": part(flags=HIGH_444, head=AVC_HEAD, picture=X264_NOTE),
+    "note-behind-sound": part(
+        flags=HIGH_444,
+        head=AVC_HEAD,
+        picture=X264_NOTE,
+        cuts=(1, 3),
+        items=b"".join(thing(1, 0, 850) + thing(2, 0, 700) + thing(KEY_PICTURE) + thing(0) * 7 for _ in range(12)),
+    ),
     "note-cut-off": part(flags=HIGH_444, head=AVC_HEAD, picture=X264_NOTE[:20]),
     "encrypted": part(special=40),
     "muxer-refuses": part(fails_at=20),

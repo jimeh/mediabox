@@ -29,7 +29,8 @@ type Part struct {
 	// with a time that cannot be right. The segment lacks them.
 	Refused int
 	// Cut means that reading ended before the end of the segment, because the file is
-	// damaged or cut off. What comes after that is missing.
+	// damaged or cut off. What comes after that is missing. It is not set if the file does
+	// not tell that there was more.
 	Cut bool
 }
 
@@ -55,7 +56,9 @@ type SegmentOptions struct {
 	Keys *KeyFrames
 	// From and To are indexes of Keys.Frames. The segment has the pictures from the
 	// first one up to the second one, which is in the next segment. If To is the number
-	// of key frames, the segment goes on to the end of the file.
+	// of key frames, the segment goes on to the end of the file. In a damaged file, a key
+	// frame can have the same Time as the one before it. Then no segment can start or end
+	// there.
 	From, To int
 	// SoundWait is how much later than its picture the sound can be stored in the file.
 	// Sound that comes even later is missing in the segment. 0 is 3 seconds.
@@ -158,6 +161,11 @@ func newSegmentRecords(options SegmentOptions) (*records, error) {
 	keys, tracks := options.Keys, options.Tracks
 	if keys == nil || options.From < 0 || options.From >= options.To || options.To > len(keys.Frames) {
 		return nil, errors.New("mediabox: SegmentOptions.From and To are not two places of Keys, the first before the second")
+	}
+	for _, i := range []int{options.From, options.To} {
+		if i > 0 && i < len(keys.Frames) && keys.Frames[i].Time == keys.Frames[i-1].Time {
+			return nil, errors.New("mediabox: SegmentOptions.From or To is a key frame with the same Time as the one before it")
+		}
 	}
 	if tracks.Film != nil && *tracks.Film != keys.Stream {
 		return nil, errors.New("mediabox: SegmentOptions.Keys are those of another film than Tracks.Film")

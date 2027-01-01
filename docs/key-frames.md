@@ -215,7 +215,7 @@ Many files have to be read from start to end, so the defaults depend on the size
 | `Memory` | 256 MiB |
 | `ReadBytes` | 64 MiB and twice the size of the file |
 | `Requests` | One for each 64 KiB of `ReadBytes` |
-| `Output` | 20 MiB, which is enough for about 650,000 key frames |
+| `Output` | 22 MiB, which is enough for about 720,000 key frames |
 | `Work` | 30 seconds, and 10 more for each GiB |
 | `Total` | 5 minutes, and 2 more for each GiB |
 

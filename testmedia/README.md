@@ -196,6 +196,11 @@ not recorded.
 | `h264-open-groups.mkv`, `h264-open-groups.mp4` | Open groups of pictures in H.264 |
 | `h264-ac3-44100.mkv`, `h264-flac-96000.mkv`, `h264-mp3.mkv` | Packets whose length is no whole number of milliseconds, so Matroska rounds their times |
 | `fine-times.mp4` | The unit of its times is 100 ns |
+| `ac3-finer-clock.mp4` | The unit of time of its AC-3 is shorter than a sample |
+| `av1-opus-starts-late.mkv` | The times start at 30 s |
+| `sounds-stored-apart.mkv` | One sound is stored 0.8 s before its picture, and another one 2.6 s after it |
+| `sound-with-a-long-gap.mkv` | The sound has a gap of 6 s with so many bytes of pictures that a segment gets several fragments |
+| `h264-444-old-x264-short-groups.mkv` | As `h264-444-old-x264.mkv`, with a key frame each half a second and some of its sound in front of the first picture |
 | `eac3-short-packets.mkv` | Packets of E-AC-3 with less than the 6 blocks that one in MP4 has to have |
 | `sound-only-in-the-middle.mkv` | One sound exists for only a part of the film |
 | `sound-ends-early.mkv` | 100 MB in which a sound ends at the start. A segment that waits for its packets holds all others |

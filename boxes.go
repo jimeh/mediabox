@@ -171,24 +171,15 @@ func children(body []byte, visit func(kind string, body []byte) error) error {
 // fragments.
 func (b *boxes) film(body []byte) error {
 	var tracks, extended []uint32
+	extensions := 0
 	err := children(body, func(kind string, body []byte) error {
 		switch kind {
 		case "trak":
-			return children(body, func(kind string, body []byte) error {
-				if kind != "tkhd" {
-					return nil
-				}
-				at := 12 // behind the flags and two times
-				if len(body) > 0 && body[0] == 1 {
-					at = 20
-				}
-				if len(body) < at+4 {
-					return errBox
-				}
-				tracks = append(tracks, binary.BigEndian.Uint32(body[at:]))
-				return nil
-			})
+			id, err := trackID(body)
+			tracks = append(tracks, id)
+			return err
 		case "mvex":
+			extensions++
 			return children(body, func(kind string, body []byte) error {
 				if kind != "trex" {
 					return nil
@@ -205,10 +196,38 @@ func (b *boxes) film(body []byte) error {
 	if err != nil {
 		return err
 	}
+	if extensions != 1 {
+		return errBox
+	}
 	if !slices.Equal(tracks, b.tracks) || !slices.Equal(extended, b.tracks) {
 		return errBoxTrack
 	}
 	return nil
+}
+
+// trackID returns the ID that a trak has in its one tkhd.
+func trackID(body []byte) (uint32, error) {
+	var id uint32
+	found := 0
+	err := children(body, func(kind string, body []byte) error {
+		if kind != "tkhd" {
+			return nil
+		}
+		found++
+		at := 12 // behind the flags and two times
+		if len(body) > 0 && body[0] == 1 {
+			at = 20
+		}
+		if len(body) < at+4 {
+			return errBox
+		}
+		id = binary.BigEndian.Uint32(body[at:])
+		return nil
+	})
+	if err == nil && found != 1 {
+		err = errBox
+	}
+	return id, err
 }
 
 // fragment checks a moof, and finds where its samples are.
@@ -259,7 +278,8 @@ const (
 
 // trackFragment returns the ID of the track.
 func (b *boxes) trackFragment(body []byte) (uint32, error) {
-	var track, size uint32
+	var track uint32
+	size := int64(-1) // of each sample, if the track says it
 	timed := false
 	err := children(body, func(kind string, body []byte) error {
 		if len(body) < 8 {
@@ -282,7 +302,7 @@ func (b *boxes) trackFragment(body []byte) (uint32, error) {
 					return errBox
 				}
 				if field == tfhdSize {
-					size = binary.BigEndian.Uint32(body[at:])
+					size = int64(binary.BigEndian.Uint32(body[at:]))
 				}
 				at += 4
 			}
@@ -308,8 +328,9 @@ func (b *boxes) trackFragment(body []byte) (uint32, error) {
 	return track, err
 }
 
-// run adds the samples of a trun, whose size is the given one unless the trun says it.
-func (b *boxes) run(body []byte, flags, size uint32) error {
+// run adds the samples of a trun, whose size is the given one unless the trun says it. That
+// one is negative if it is not known, because then the header has it, which is not here.
+func (b *boxes) run(body []byte, flags uint32, size int64) error {
 	if flags&trunDataOffset == 0 || flags&^(trunDataOffset|trunFirstFlags|trunSampleFields) != 0 || len(body) < 12 {
 		return errBox
 	}
@@ -332,7 +353,14 @@ func (b *boxes) run(body []byte, flags, size uint32) error {
 	}
 	end := start
 	if flags&trunSampleSize == 0 {
-		end += int64(count) * int64(size)
+		if size < 0 {
+			return errBox
+		}
+		// An mdat has less than 4 GiB. The product of both can be too large for an int64.
+		if size > 0 && int64(count) > math.MaxUint32/size {
+			return errBoxData
+		}
+		end += int64(count) * size
 	} else {
 		at := 0
 		if flags&trunDurationField != 0 {
@@ -342,7 +370,7 @@ func (b *boxes) run(body []byte, flags, size uint32) error {
 			end += int64(binary.BigEndian.Uint32(body[at:]))
 		}
 	}
-	// Both numbers have at most 32 bits, so the end cannot overflow.
+	// The sizes come from a head of at most maxHead bytes, so their sum cannot overflow.
 	b.runs.start, b.runs.end = min(b.runs.start, start), max(b.runs.end, end)
 	return nil
 }

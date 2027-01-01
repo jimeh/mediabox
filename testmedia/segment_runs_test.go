@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -105,21 +106,21 @@ func (r *reads) twice() int64 {
 func TestSegmentReadsLittle(t *testing.T) {
 	const request = 256 << 10
 	for _, c := range []struct {
-		name string
-		// What is read besides the segment, with up to 1 s before and 3 s after it.
+		group, name string
+		// What is read besides the segment, with up to 1 s before and 4 s after it.
 		requests, bytes, twice int64
 	}{
-		{"fragments.mp4", 3, 1 << 20, 0},
-		{"fragments-with-index.mp4", 3, 1 << 20, 0},
-		{"fragments-with-index-in-front.mp4", 3, 1 << 20, 0},
-		{"long-matroska.mkv", 3, 1 << 20, 0},
+		{"long", "fragments.mp4", 3, 1 << 20, 0},
+		{"long", "fragments-with-index.mp4", 3, 1 << 20, 0},
+		{"long", "fragments-with-index-in-front.mp4", 3, 1 << 20, 0},
+		{"long", "long-matroska.mkv", 3, 1 << 20, 0},
 		// Its table has each picture and each packet of sound, and FFmpeg needs all of it. To
 		// see that it has one, the module looks at a few places before FFmpeg does.
-		{"long-mp4.mp4", 32, 7 << 20, 4*64<<10 + 64},
+		{"long", "long-mp4.mp4", 32, 7 << 20, 4*64<<10 + 64},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			m := find(t, "long", c.name)
+			m := find(t, c.group, c.name)
 			keys, _ := keyFrames(t, m, mediabox.Native, nil)
 			from := len(keys.Frames) / 2
 			to := from + 1
@@ -130,7 +131,7 @@ func TestSegmentReadsLittle(t *testing.T) {
 			for keys.Frames[from].Start-keys.Frames[early].Start < time.Second {
 				early--
 			}
-			for keys.Frames[late].Start-keys.Frames[to].Start < 3*time.Second {
+			for keys.Frames[late].Start-keys.Frames[to].Start < 4*time.Second {
 				late++
 			}
 			span := keys.Frames[late].Position - keys.Frames[early].Position
@@ -154,15 +155,114 @@ func TestSegmentReadsLittle(t *testing.T) {
 	}
 }
 
+// The pictures and the sound of a fragment are in two places, and no segment reads any of
+// it twice.
+func TestSegmentReadsNothingTwice(t *testing.T) {
+	m := find(t, "segments", "hevc-eac3-fragments.mp4")
+	keys, _ := keyFrames(t, m, mediabox.Native, nil)
+	for from := range keys.Frames {
+		for to := from + 1; to <= len(keys.Frames); to++ {
+			var seen reads
+			_, report, err := engine(t, mediabox.Native).WriteSegment(t.Context(), seen.of(m.open(t)), io.Discard,
+				mediabox.SegmentOptions{Tracks: everySound, Keys: keys, From: from, To: to})
+			if err != nil {
+				t.Fatalf("%v, %+v", err, report)
+			}
+			if twice := seen.twice(); twice > 0 {
+				t.Errorf("from %d to %d: %d bytes of %d were read twice, in %d requests", from, to, twice, report.ReadBytes, report.Requests)
+			}
+		}
+	}
+}
+
+// The film has the names and the boxes that players look for.
+func TestHeaderOfFilm(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		want []string
+	}{
+		{"h264-open-groups.mkv", []string{"avc1", "avcC"}},
+		{"hevc-eac3.mkv", []string{"hvc1", "hvcC"}},
+		{"dolby-vision-two-layers.mkv", []string{"hvc1", "hvcC", "dvcC", "hvcE", "mdcv", "clli"}},
+		{"av1-opus.mkv", []string{"av01", "av1C"}},
+		{"vp9-vorbis.webm", []string{"vp09", "vpcC"}},
+	} {
+		header, _, _, err := writeHeader(t, find(t, "segments", c.name), mediabox.Native, mediabox.Tracks{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found []string
+		for _, kind := range []string{"avc1", "avcC", "hvc1", "hev1", "hvcC", "dvh1", "dvcC", "dvvC", "hvcE", "av01", "av1C", "vp09", "vpcC", "mdcv", "clli"} {
+			if bytes.Contains(header, []byte(kind)) {
+				found = append(found, kind)
+			}
+		}
+		slices.Sort(c.want)
+		slices.Sort(found)
+		if !slices.Equal(found, c.want) {
+			t.Errorf("%s: the header has %v, want %v", c.name, found, c.want)
+		}
+	}
+}
+
+// The last segment of a file that ends too early says so, wherever that is.
+func TestSegmentOfAFileThatWasCut(t *testing.T) {
+	for _, c := range []struct{ group, name string }{
+		{"long", "fragments-start-late.mp4"},
+		{"segments", "hevc-eac3-fragments.mp4"},
+		{"segments", "hevc-eac3.mkv"},
+		{"segments", "vp9-vorbis.webm"},
+		{"keys", "mp4-cut-off-behind-the-keys.mp4"}, // already ends early
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			m := find(t, c.group, c.name)
+			data, err := os.ReadFile(m.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			size := int64(len(data))
+			last := func(size int64) bool {
+				source := mediabox.FromReaderAt(bytes.NewReader(data[:size]), size)
+				source.Extension = filepath.Ext(m.name)
+				e := engine(t, mediabox.Native)
+				keys, _, err := e.KeyFrames(t.Context(), source, mediabox.KeyFrameOptions{})
+				if err != nil && (keys == nil || len(keys.Frames) == 0) {
+					t.Fatal(err)
+				}
+				count := len(keys.Frames)
+				part, report, err := e.WriteSegment(t.Context(), source, io.Discard,
+					mediabox.SegmentOptions{Tracks: everySound, Keys: keys, From: count - 1, To: count})
+				if report.Reason == mediabox.ReasonInvalid {
+					return true // not even its first picture is there
+				}
+				if err != nil {
+					t.Fatalf("%d bytes: %v, %+v", size, err, report)
+				}
+				return part.Cut
+			}
+			if whole := last(size); whole != (c.group == "keys") {
+				t.Errorf("the file as it is: Cut is %v", whole)
+			}
+			// The index at the end of Matroska is not missed.
+			for i := range int64(12) {
+				if at := size - 1 - (i+1)*size/40; !last(at) {
+					t.Errorf("cut off at %d of %d: Cut is not set", at, size)
+				}
+			}
+		})
+	}
+}
+
 // A large segment does not stay in the memory, also if a track has no packet in it from
 // which FFmpeg could make its description.
 func TestSegmentMemory(t *testing.T) {
 	for _, c := range []struct {
-		group, name string
-		from        int
+		group, name  string
+		from, sounds int
 	}{
-		{"files", "large-segment.mkv", 0},
-		{"segments", "sound-ends-early.mkv", 1},
+		{"files", "large-segment.mkv", 0, 1},
+		{"segments", "sound-ends-early.mkv", 1, 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m := find(t, c.group, c.name)
@@ -174,6 +274,9 @@ func TestSegmentMemory(t *testing.T) {
 				t.Fatalf("%v, %+v", err, report)
 			}
 			t.Logf("%d MiB with %d tracks of sound in %d MiB of memory", len(data)>>20, len(part.Tracks.Sound), report.PeakMemory>>20)
+			if len(part.Tracks.Sound) != c.sounds {
+				t.Errorf("the part has the sound %v", part.Tracks.Sound)
+			}
 			if len(data) < 60<<20 {
 				t.Fatalf("the segment has only %d bytes", len(data))
 			}

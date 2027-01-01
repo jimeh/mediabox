@@ -50,10 +50,10 @@ func DefaultLimits() Limits {
 // DefaultKeyFrameLimits returns limits that are enough to list the key frames of
 // nearly every file of this size, also if it has to be read from start to end:
 // 256 MiB of memory, 64 MiB and twice the size of the file in requests of 64 KiB,
-// 20 MiB of output, 30 seconds of work and 10 more for each GiB, and in all 5
+// 22 MiB of output, 30 seconds of work and 10 more for each GiB, and in all 5
 // minutes and 2 more for each GiB.
 func DefaultKeyFrameLimits(size int64) Limits {
-	return limitsFor(size, 20<<20)
+	return limitsFor(size, 22<<20)
 }
 
 // DefaultSegmentLimits returns limits that are enough to make any segment of nearly

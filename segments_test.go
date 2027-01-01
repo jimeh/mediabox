@@ -311,8 +311,11 @@ func TestPartArguments(t *testing.T) {
 		part, report, err := e.WriteHeader(t.Context(), scriptSource(nil), io.Discard, HeaderOptions{Tracks: tracks})
 		wrong(name, part, report, err)
 	}
+	repeated := &KeyFrames{Frames: []KeyFrame{{Time: 0}, {Time: 40}, {Time: 40}, {Time: 80}}}
 	for name, options := range map[string]SegmentOptions{
 		"no list":             {To: 1},
+		"a time again":        {Keys: repeated, From: 2, To: 3},
+		"an end at it":        {Keys: repeated, To: 2},
 		"a start below 0":     {Keys: filmKeys, From: -1, To: 1},
 		"nothing":             {Keys: filmKeys, From: 1, To: 1},
 		"an end too far":      {Keys: filmKeys, To: 4},

@@ -100,12 +100,15 @@ int output_begin_fragments(AVFormatContext *oc, int64_t number) {
 }
 
 int output_fragment(AVFormatContext *oc) {
-    const MOVMuxContext *mov = oc->priv_data;
+    MOVMuxContext *mov = oc->priv_data;
     // The muxer keeps the data of each track here, and does not say if there was no memory for it.
     for (int i = 0; i < mov->nb_tracks; i++)
         if (mov->tracks[i].mdat_buf && mov->tracks[i].mdat_buf->error < 0)
             return mov->tracks[i].mdat_buf->error;
     int err = av_write_frame(oc, NULL);
+    // Otherwise the next fragment of a track starts where this one ended, also after a gap.
+    for (int i = 0; i < mov->nb_tracks; i++)
+        mov->tracks[i].frag_discont = 1;
     avio_flush(oc->pb);
     return err < 0 ? err : oc->pb->error;
 }

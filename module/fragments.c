@@ -399,6 +399,31 @@ int64_t fragments_seek_time(const AVStream *st, int64_t decoded) {
     return av_sat_add64(decoded, sc->min_corrected_pts + sc->dts_shift);
 }
 
+// --- the end of the file ---
+
+static bool is_behind(const AVIndexEntry *entry) {
+    return entry->pos > input_size() - FFMAX(entry->size, 0);
+}
+
+bool fragments_end_early(const AVFormatContext *ic) {
+    int64_t last = -1;
+    for (unsigned i = 0; i < ic->nb_streams; i++) {
+        AVStream *st = ic->streams[i];
+        int count = avformat_index_get_entries_count(st);
+        for (int k = 0; k < count; k++) {
+            const AVIndexEntry *entry = avformat_index_get_entry(st, k);
+            if (st->discard != AVDISCARD_ALL && is_behind(entry))
+                return true;
+            last = FFMAX(last, entry->pos);
+        }
+    }
+    // FFmpeg does not give the samples of a fragment if the file ends in its head.
+    const MOVContext *mov = ic->priv_data;
+    int64_t head = (int64_t)mov->fragment.moof_offset;
+    Box box;
+    return head > last && head > 0 && read_box(head, input_size(), &box) && box.cut;
+}
+
 // --- the end of a track ---
 
 static bool is_known(const TrackEnd *end) {

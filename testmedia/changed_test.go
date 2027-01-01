@@ -124,6 +124,10 @@ func (c *changes) try(number uint64) {
 	job := "probe"
 	var report mediabox.Report
 	var err error
+	var options mediabox.SegmentOptions
+	if number%6 == 3 {
+		options = someSegment(c, e, random, source, limits) // in a run of its own
+	}
 	start := time.Now()
 	switch number % 6 {
 	case 0:
@@ -137,7 +141,7 @@ func (c *changes) try(number uint64) {
 		_, report, err = e.WriteHeader(c.Context(), source, io.Discard, mediabox.HeaderOptions{Limits: limits, Tracks: everySound})
 	case 3:
 		job = "segment"
-		_, report, err = e.WriteSegment(c.Context(), source, io.Discard, someSegment(c, e, random, source, limits))
+		_, report, err = e.WriteSegment(c.Context(), source, io.Discard, options)
 	default:
 		_, report, err = e.Probe(c.Context(), source, mediabox.ProbeOptions{Limits: limits, Tags: true, CodecHeaders: true})
 	}

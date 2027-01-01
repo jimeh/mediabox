@@ -30,7 +30,8 @@ The harnesses also check what a sanitizer cannot see:
   answer that is there.
 - `fragments.c` checks each request against the file, the limits and the buffer that it is
   for, and compares what FFmpeg would get with the file. It also jumps to a fragment whose place
-  the input has, as a segment does with a list that the caller gives back.
+  the input has, as a segment does with a list that the caller gives back. Then nothing that the
+  module still has may be read again. At the end, it has to be right about a file that was cut off.
 - `keys.c` checks that the list has exactly the key frames of the packets if it does not use the
   index, or if the index is right. The index can stop early, have wrong places and times, or name
   pictures behind the end of the file, and times can go back and repeat. The parser can find other
@@ -44,7 +45,8 @@ The harnesses also check what a sanitizer cannot see:
   The index moves in the memory with every call, so a pointer that is used too long is a fault.
 - `segment.c` makes a film into segments. Together they must have each packet of the file exactly
   once, with the same times as one segment with the whole film, and the times of decoding have to go
-  on from one to the next. In half of the inputs, the film and the numbers of the host can be
+  on from one to the next. The sound can be stored before its picture or behind it, in each track
+  by another time. In half of the inputs, the film and the numbers of the host can be
   anything. Then it only checks what goes to the muxer.
 
 `fragments`, `keys` and `segment` try thousands of inputs in a second. `host` starts a process for each,

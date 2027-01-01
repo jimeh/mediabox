@@ -29,8 +29,7 @@ static int seek_sample(AVFormatContext *ic, int film, KeyPlace key) {
     return seek(ic, film, fragments_seek_time(ic->streams[film], key.time));
 }
 
-// Reads the heads of all fragments, as for the list of key frames.
-static int seek_all_fragments(AVFormatContext **ic, uint64_t extension, int film, KeyPlace key) {
+int seek_start(AVFormatContext **ic, uint64_t extension) {
     enum AVDiscard discard[MAX_STREAMS];
     unsigned count = FFMIN((*ic)->nb_streams, MAX_STREAMS);
     for (unsigned i = 0; i < count; i++)
@@ -41,8 +40,21 @@ static int seek_all_fragments(AVFormatContext **ic, uint64_t extension, int film
         err = avformat_find_stream_info(*ic, NULL);
     if (err < 0)
         return err;
-    if (film >= (int)(*ic)->nb_streams)
-        return AVERROR_INVALIDDATA;
+    for (unsigned i = 0; i < (*ic)->nb_streams; i++)
+        (*ic)->streams[i]->discard = i < count ? discard[i] : AVDISCARD_ALL;
+    // The caller has more about each of them.
+    return (*ic)->nb_streams < count ? AVERROR_INVALIDDATA : 0;
+}
+
+// Reads the heads of all fragments, as for the list of key frames.
+static int seek_all_fragments(AVFormatContext **ic, uint64_t extension, int film, KeyPlace key) {
+    int err = seek_start(ic, extension);
+    if (err < 0)
+        return err;
+    enum AVDiscard discard[MAX_STREAMS];
+    unsigned count = FFMIN((*ic)->nb_streams, MAX_STREAMS);
+    for (unsigned i = 0; i < count; i++)
+        discard[i] = (*ic)->streams[i]->discard;
     input_expect_jumps(*ic);
     (*ic)->max_index_size = INT_MAX;
     for (unsigned i = 0; i < (*ic)->nb_streams; i++)
@@ -52,20 +64,23 @@ static int seek_all_fragments(AVFormatContext **ic, uint64_t extension, int film
         return AVERROR(ENOMEM);
     bool all = fragments_read_heads(*ic, (*ic)->streams[film], packet, &err);
     av_packet_free(&packet);
-    for (unsigned i = 0; i < count && i < (*ic)->nb_streams; i++)
+    for (unsigned i = 0; i < count; i++)
         (*ic)->streams[i]->discard = discard[i];
     if (!all)
         return err == AVERROR(ENOMEM) ? err : AVERROR_INVALIDDATA;
     return seek_sample(*ic, film, key);
 }
 
-static int seek_fragment(AVFormatContext **ic, uint64_t extension, int film, KeyPlace key) {
+static int seek_fragment(AVFormatContext **ic, uint64_t extension, int film, KeyPlace key,
+                         bool *moved) {
     // The header of the film can have the first samples.
     if (key.fragment < 0)
         return seek_sample(*ic, film, key);
     switch (fragments_go_to(*ic, key.fragment)) {
-    case JUMP_DONE:
     case JUMP_NOT_NEEDED:
+        *moved = false;
+        return 0;
+    case JUMP_DONE:
         return 0;
     case JUMP_WITHOUT_TIME:
         return seek_all_fragments(ic, extension, film, key);
@@ -75,21 +90,25 @@ static int seek_fragment(AVFormatContext **ic, uint64_t extension, int film, Key
     return AVERROR_INVALIDDATA;
 }
 
-int seek_to(AVFormatContext **ic, uint64_t extension, int film, KeyPlace begin, KeyPlace from) {
-    bool mp4 = input_is(*ic, "mov");
-    // The header has the place of every sample, so the sound is found wherever it is.
-    bool sampled = mp4 && !fragments_possible(*ic);
-    if (!is_set(sampled ? from : begin))
-        return 0;
-    input_expect_much();
-    if (sampled)
-        return seek_sample(*ic, film, from);
-    if (mp4)
-        return seek_fragment(ic, extension, film, begin);
+static int seek_known(AVFormatContext **ic, uint64_t extension, int film, KeyPlace key,
+                      bool *moved) {
+    if (input_is(*ic, "mov"))
+        return seek_fragment(ic, extension, film, key, moved);
     if (input_is(*ic, "matroska"))
-        return seek_cluster(*ic, film, begin);
+        return seek_cluster(*ic, film, key);
     // The clock of these can start again, so a time alone is no place.
     if ((*ic)->iformat->flags & (AVFMT_TS_DISCONT | AVFMT_GENERIC_INDEX))
-        return av_seek_frame(*ic, film, begin.position, AVSEEK_FLAG_BYTE);
-    return seek(*ic, film, begin.time);
+        return av_seek_frame(*ic, film, key.position, AVSEEK_FLAG_BYTE);
+    return seek(*ic, film, key.time);
+}
+
+int seek_to(AVFormatContext **ic, uint64_t extension, int film, KeyPlace begin, KeyPlace from) {
+    // The header has the place of every sample, so the sound is found wherever it is.
+    bool sampled = input_is(*ic, "mov") && !fragments_possible(*ic);
+    if (!is_set(sampled ? from : begin))
+        return 0;
+    bool moved = true;
+    int err =
+        sampled ? seek_sample(*ic, film, from) : seek_known(ic, extension, film, begin, &moved);
+    return err < 0 ? err : moved;
 }

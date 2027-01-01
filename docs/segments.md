@@ -55,8 +55,8 @@ with its reason.
   does not matter in front of it.
 - **Tracks of Matroska that are compressed** with zlib, or without the bytes that all packets start
   with, are unpacked.
-- **HDR10, HLG and Dolby Vision**: the header says what the file says about them. That includes Dolby
-  Vision with two layers (profile 7). A film of profile 5 has the name `dvh1`, because a player
+- **HDR10, HLG and Dolby Vision**: the header says what the file says about them, also if only the first
+  picture says it. That includes Dolby Vision with two layers (profile 7). A film of profile 5 has the name `dvh1`, because a player
   without Dolby Vision would show it in wrong colours. All other HEVC has the name `hvc1`, which
   players of Apple need.
 
@@ -76,7 +76,8 @@ A track of sound that you asked for can be missing in it:
 
 `Part.Refused` counts packets that the muxer did not take, mostly because of a time that cannot be
 right. `Part.Cut` says that the file ended or was damaged in front of the end of the segment. In both
-cases there is no error, because the rest of the segment can be used.
+cases there is no error, because the rest of the segment can be used. A file that was cut off does not
+always tell. If one in fragments ends exactly between two of them, `Part.Cut` is not set.
 
 With an error, the `Part` is nil and nothing that was written can be used. A segment goes to your
 `io.Writer` while it is made, so write it to a place where you can throw it away. If the writer fails
@@ -92,7 +93,9 @@ has passed.
 
 The time of a segment in a playlist is the difference of `KeyFrame.Start`. For MP4, that is the time at
 which the key frames are decoded. The list comes from the file, so expect that it is very long, and
-that its times go back or are far apart.
+that its times go back or are far apart. In a damaged file, neighbouring key frames can have the same `Time`.
+No segment can start or end at the second one, because the module finds its place by the time. `WriteSegment`
+then returns an error that says so, without a run.
 
 Store the list as a whole with `Report.Version.ModuleSHA256`, as
 [its page says](key-frames.md#store-a-list), and make all segments and the header with the same module.
@@ -123,8 +126,8 @@ the list has, and reads on in requests of 256 KiB.
 | MP4 | 31 | 6.5 MB | 6.0 MB |
 
 - No byte of the segment is read twice. What is read beside it is the start of the file, at least 1
-  second in front of the segment, and up to `SoundWait` behind it, or until each sound has passed the
-  end.
+  second in front of the segment, and up to `SoundWait` and 1 second more behind it, or until each sound
+  has passed the end.
 - **The header of an MP4 file without fragments describes every picture and every packet of sound.**
   FFmpeg needs all of it each time, so a long film costs some megabytes for each segment. If your
   storage is far away, keep the start and the end of the file in a cache.
@@ -139,7 +142,8 @@ The module never holds a whole segment. A fragment ends after about 8 MiB, so a 
 ## Limits
 
 `WriteHeader` has the defaults of `DefaultLimits`, as `Probe` has. A header needs little more than
-opening the file, and usually is smaller than 10 KB.
+opening the file, and usually is smaller than 10 KB. Of HEVC, and of H.264 in the colours of HDR, the
+module decodes the first key frame for it, as it does for the facts.
 
 `WriteSegment` has those of `DefaultSegmentLimits`, which depend on the size of the file:
 
@@ -152,8 +156,9 @@ opening the file, and usually is smaller than 10 KB.
 | `Work` | 30 seconds, and 10 more for each GiB | |
 | `Total` | 5 minutes, and 2 more for each GiB | |
 
-These never stop a segment of a healthy file, and are therefore far above what most need. If you
-make short segments for a viewer who waits, set lower ones.
+These are far above what most segments need. Only a file whose tracks are compressed can need more
+`Output`, because its unpacked packets can be larger than the file. If you make short segments for a
+viewer who waits, set lower limits.
 
 ## Serve the result
 

@@ -7,6 +7,7 @@
 #include <libavformat/internal.h>
 #include <libavutil/dovi_meta.h>
 #include <libavutil/intreadwrite.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/mem.h>
 
 #include "mediabox.h"
@@ -29,6 +30,7 @@ enum {
 
 enum {
     HEADER_WAIT_US = 3000000,
+    EARLY_MAX_US = 1000000, // how long before its picture sound can be stored, as for the host
     FRAGMENT_MAX = 8 << 20,
     DESCRIBED_BY = 8, // a packet of E-AC-3 can have a sixth of what the header describes
     FIRST_MAX = 512,  // packets before the first picture of a film
@@ -178,9 +180,9 @@ static int64_t first_time(const Part *part, int index) {
     int64_t start = av_rescale_q(part->origin, AV_TIME_BASE_Q, st->time_base);
     if (index == part->film)
         return av_sat_sub64(start, picture_delay(st));
-    return -av_rescale_q_rnd(st->codecpar->initial_padding,
-                             (AVRational){1, st->codecpar->sample_rate}, st->time_base,
-                             AV_ROUND_UP);
+    AVRational sample = {1, st->codecpar->sample_rate};
+    return av_sat_sub64(
+        start, av_rescale_q_rnd(st->codecpar->initial_padding, sample, st->time_base, AV_ROUND_UP));
 }
 
 // A fragment cannot start before 0. So the times of such a track are written later than they are,
@@ -198,6 +200,12 @@ static void find_leads(Part *part) {
         int64_t most = av_rescale_q(60, (AVRational){1, 1}, unit);
         part->tracks[i].lead = av_clip64(lead, 0, most);
     }
+}
+
+// Gives the lead of a track in the unit of the muxer.
+static int64_t lead_of(const Part *part, const Track *track) {
+    const AVStream *in = part->ic->streams[track - part->tracks];
+    return av_rescale_q(track->lead, in->time_base, track->out->time_base);
 }
 
 // --- both jobs ---
@@ -247,16 +255,19 @@ static int write_packet(const Part *part, const Track *track, AVPacket *packet) 
 
 // --- the header ---
 
-// Whether a packet describes a track of AC-3. A program stream can begin in the middle of one, and
-// the muxer drops what has no header.
-static bool describes(const AVCodecParameters *par, const AVPacket *packet) {
+// Whether a packet describes its track. A file can begin in the middle of a group of pictures, and
+// a program stream in the middle of a packet of AC-3, of which the muxer drops what has no header.
+static bool describes(const Part *part, const AVPacket *packet) {
+    const AVCodecParameters *par = part->ic->streams[packet->stream_index]->codecpar;
     uint8_t id = 0;
     uint16_t size = 0;
+    if (packet->stream_index == part->film)
+        return packet->flags & AV_PKT_FLAG_KEY;
     return !is_ac3(par) || av_ac3_parse_header(packet->data, packet->size, &id, &size) >= 0;
 }
 
-// Gives how many packets the muxer needs to describe a track. Of the film it needs the first
-// picture, because some facts are only there.
+// Gives how many packets are needed to describe a track. Of the film it is the first key frame,
+// because some facts are only there.
 static int packets_needed(const Part *part, int index) {
     const AVCodecParameters *par = part->ic->streams[index]->codecpar;
     if (is_ac3(par))
@@ -300,14 +311,12 @@ static int read_describing(Part *part, Kept *kept) {
             av_packet_free(&packet);
             return AVERROR(ENOTSUP);
         }
-        if (track && track->packets < packets_needed(part, index)) {
-            track->packets += describes(st->codecpar, packet);
-            if (kept->count < (int)FF_ARRAY_ELEMS(kept->list)) {
-                AVPacket *copy = av_packet_clone(packet);
-                if (!copy)
-                    return AVERROR(ENOMEM);
-                kept->list[kept->count++] = copy;
-            }
+        if (track && track->packets < packets_needed(part, index) && describes(part, packet)) {
+            AVPacket *copy = av_packet_clone(packet);
+            if (!copy)
+                return AVERROR(ENOMEM);
+            kept->list[kept->count++] = copy;
+            track->packets++;
         }
         av_packet_unref(packet);
         // A track that is described by several packets can have only a few.
@@ -318,22 +327,59 @@ static int read_describing(Part *part, Kept *kept) {
     return err == AVERROR(ENOMEM) ? err : 0;
 }
 
+static int add_fact(AVCodecParameters *par, enum AVPacketSideDataType type, const void *fact,
+                    size_t size) {
+    if (av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, type))
+        return 0; // the file has it in its header
+    AVPacketSideData *added =
+        av_packet_side_data_new(&par->coded_side_data, &par->nb_coded_side_data, type, size, 0);
+    if (!added)
+        return AVERROR(ENOMEM);
+    memcpy(added->data, fact, size);
+    return 0;
+}
+
+// Adds the film with what only its first key frame says. A player looks for that in the header, for
+// example to choose how it shows HDR.
+static int add_film(Part *part, const AVPacket *key) {
+    AVStream *in = part->ic->streams[part->film];
+    StreamFacts facts = {0};
+    int err = key ? picture_read(in, &facts, key) : 0;
+    if (err >= 0)
+        err = add_track(part, part->film);
+    if (err < 0 || !key)
+        return err;
+    AVCodecParameters *par = part->tracks[part->film].out->codecpar;
+    err = sets_complete(par, key);
+    if (err >= 0 && facts.mastering.has_primaries && facts.mastering.has_luminance)
+        err = add_fact(par, AV_PKT_DATA_MASTERING_DISPLAY_METADATA, &facts.mastering,
+                       sizeof facts.mastering);
+    if (err >= 0 && (facts.light.MaxCLL || facts.light.MaxFALL))
+        err = add_fact(par, AV_PKT_DATA_CONTENT_LIGHT_LEVEL, &facts.light, sizeof facts.light);
+    return err;
+}
+
+static const AVPacket *first_of(const Kept *kept, int index) {
+    for (int i = 0; i < kept->count; i++)
+        if (kept->list[i]->stream_index == index)
+            return kept->list[i];
+    return NULL;
+}
+
 static int add_described(Part *part, const Kept *kept) {
     int err = 0;
     for (int i = 0; i < part->track_count && err >= 0; i++) {
         Track *track = &part->tracks[i];
         if (!track->wanted)
             continue;
-        bool described = track->packets || !packets_needed(part, i);
-        if (!described && i != part->film) {
+        if (i == part->film) {
+            err = add_film(part, first_of(kept, i));
+        } else if (track->packets || !packets_needed(part, i)) {
+            err = add_track(part, i);
+        } else {
             log_warning("A sound track has no packet that was read, so it is left out");
             track->wanted = false;
-            continue;
         }
-        err = add_track(part, i);
-        for (int k = 0; i == part->film && k < kept->count && err >= 0; k++)
-            if (kept->list[k]->stream_index == i)
-                err = sets_complete(track->out->codecpar, kept->list[k]);
     }
     return err;
 }
@@ -355,21 +401,20 @@ int header_run(uint64_t extension, const int64_t *numbers) {
         err = send_tracks(part);
     if (err >= 0)
         err = output_begin_header(part->oc);
-    for (int i = 0; i < part->track_count && err >= 0; i++) {
-        const Track *track = &part->tracks[i];
-        if (track->out)
-            output_set_lead(track->out, av_rescale_q(track->lead, part->ic->streams[i]->time_base,
-                                                     track->out->time_base));
-    }
+    for (int i = 0; i < part->track_count && err >= 0; i++)
+        if (part->tracks[i].out)
+            output_set_lead(part->tracks[i].out, lead_of(part, &part->tracks[i]));
     for (int i = 0; i < kept->count && err >= 0; i++) {
         AVPacket *packet = kept->list[i];
         const Track *track = track_of(part, packet);
-        if (!track)
+        if (!track || !track->out)
             continue;
-        // Only what a packet says about its track gets into the header, and not its time.
-        packet->pts = packet->dts = i - track->lead;
+        // Only what a packet says about its track gets into the header, and not its time. The unit
+        // is that of the muxer, which can be longer than that of the file.
+        packet->pts = packet->dts = i - lead_of(part, track);
         packet->duration = 1;
-        err = write_packet(part, track, packet);
+        packet->stream_index = track->out->index;
+        err = av_write_frame(part->oc, packet);
     }
     if (err >= 0)
         err = output_header(part->oc);
@@ -436,7 +481,8 @@ static Choice choose_sound(const Segment *segment, Track *track, const AVPacket 
 }
 
 // Tracks can be stored far apart, and each has to reach the end. But one may have no more packets,
-// so the wait for it is limited.
+// so the wait for it is limited. A packet that is stored early says less about how far the others
+// are, so the wait is longer by the most that is expected.
 static bool is_complete(const Segment *segment, int64_t us) {
     if (!segment->ended)
         return false;
@@ -444,7 +490,8 @@ static bool is_complete(const Segment *segment, int64_t us) {
     for (int i = 0; i < segment->part.track_count; i++)
         if (segment->part.tracks[i].wanted && i != segment->part.film)
             all_past &= segment->part.tracks[i].past;
-    return all_past || (us != NOT_SET && us >= av_sat_add64(segment->to_us, segment->wait_us));
+    int64_t enough = av_sat_add64(av_sat_add64(segment->to_us, segment->wait_us), EARLY_MAX_US);
+    return all_past || (us != NOT_SET && us >= enough);
 }
 
 static Choice choose(Segment *segment, Track *track, const AVPacket *packet) {
@@ -522,6 +569,11 @@ static int take_packet(Segment *segment, const Track *track, AVPacket *packet) {
     return mux_ordered(segment, false);
 }
 
+// Whether the file ends before it should, as far as it says where that is.
+static bool ends_early(const Part *part) {
+    return input_is(part->ic, "mov") ? fragments_end_early(part->ic) : log_ended_early();
+}
+
 static int read_segment(Segment *segment, bool *cut) {
     Part *part = &segment->part;
     AVPacket *packet = av_packet_alloc();
@@ -543,7 +595,8 @@ static int read_segment(Segment *segment, bool *cut) {
     av_packet_free(&packet);
     if (!segment->begun)
         return AVERROR_INVALIDDATA;
-    *cut = err < 0 && (err != AVERROR_EOF || (segment->to_time != NOT_SET && !segment->ended));
+    *cut = err < 0 && (err != AVERROR_EOF || (segment->to_time != NOT_SET && !segment->ended) ||
+                       ends_early(part));
     return err == AVERROR(ENOMEM) ? err : 0;
 }
 
@@ -553,8 +606,6 @@ static int read_segment(Segment *segment, bool *cut) {
 static int find_note(Segment *segment) {
     const Part *part = &segment->part;
     const AVCodecParameters *par = part->ic->streams[part->film]->codecpar;
-    if (segment->from_us == NOT_SET || !sets_need_note(par))
-        return 0;
     AVPacket *packet = av_packet_alloc();
     if (!packet)
         return AVERROR(ENOMEM);
@@ -568,6 +619,22 @@ static int find_note(Segment *segment) {
     }
     av_packet_free(&packet);
     return err;
+}
+
+// Goes to where the packets of the segment begin. The first one has what comes before its key frame
+// too, such as the start of the sound, so it has to begin at the start of the file.
+static int go_to_start(Segment *segment, uint64_t extension, KeyPlace begin) {
+    Part *part = &segment->part;
+    input_expect_much();
+    if (segment->from_us == NOT_SET)
+        return 0;
+    bool looks = sets_need_note(part->ic->streams[part->film]->codecpar);
+    int err = looks ? find_note(segment) : 0;
+    if (err < 0)
+        return err;
+    int moved = seek_to(&part->ic, extension, part->film, begin, segment->from);
+    // Then the packets in front of the first picture are not read again.
+    return looks && !moved ? seek_start(&part->ic, extension) : moved;
 }
 
 static int begin_segment(Segment *segment, uint64_t extension, const int64_t *numbers) {
@@ -585,13 +652,9 @@ static int begin_segment(Segment *segment, uint64_t extension, const int64_t *nu
     for (int i = 0; i < part->track_count && err >= 0; i++)
         if (part->tracks[i].wanted)
             err = add_track(part, i);
-    if (err >= 0)
-        err = find_note(segment);
     const int64_t *begin = numbers + NUMBER_BEGIN;
-    // The first segment has what comes before its key frame, such as the start of the sound.
-    if (err >= 0 && segment->from_us != NOT_SET)
-        err = seek_to(&part->ic, extension, part->film, (KeyPlace){begin[0], begin[1], begin[2]},
-                      segment->from);
+    if (err >= 0)
+        err = go_to_start(segment, extension, (KeyPlace){begin[0], begin[1], begin[2]});
     if (err >= 0)
         err = send_tracks(part);
     return err < 0 ? err : output_begin_fragments(part->oc, numbers[NUMBER_OF_FRAGMENT]);

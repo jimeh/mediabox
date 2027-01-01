@@ -127,7 +127,11 @@ def hevc_sets_only_in_pictures():
 
 @recipe
 def h264_444_old_x264():
-    run("ffmpeg", "-v", "error", "-y", *picture(20), "-pix_fmt", "yuv444p", "-strict", -1, tmp("t.y4m"))
+    old_x264("h264-444-old-x264.mkv", 20, 48)
+
+
+def old_x264(name, seconds, keyint):
+    run("ffmpeg", "-v", "error", "-y", *picture(seconds), "-pix_fmt", "yuv444p", "-strict", -1, tmp("t.y4m"))
     run(
         "x264-148",
         "--quiet",
@@ -136,7 +140,7 @@ def h264_444_old_x264():
         "--preset",
         "veryfast",
         "--keyint",
-        48,
+        keyint,
         "--output-csp",
         "i444",
         "-o",
@@ -144,7 +148,7 @@ def h264_444_old_x264():
         tmp("t.y4m"),
     )
     assert b"x264 - core 148" in Path(tmp("t.mkv")).read_bytes()
-    ff("-i", tmp("t.mkv"), *sound(20), "-c:v", "copy", "-c:a", "aac", out("h264-444-old-x264.mkv"))
+    ff("-i", tmp("t.mkv"), *sound(seconds), "-c:v", "copy", "-c:a", "aac", out(name))
 
 
 @recipe
@@ -268,15 +272,22 @@ def large_segment():
     ff(*picture(15), *sound(15), *big, "-c:a", "aac", out("large-segment.mkv"))
 
 
-def moved(name, seconds):
-    """Stores the sound so much later than its picture. The times stay right."""
-    ff(*picture(30), *sound(30), *X264, "-c:a", "ac3", tmp("t.mkv"))
-    m = Matroska(tmp("t.mkv"))
+def moved(name, *seconds, length=30):
+    """Stores each sound so much later than its picture. The times stay right."""
+    sounds = [x for i in range(len(seconds)) for x in sound(length, lowest=110 + 300 * i)]
+    maps = [x for i in range(len(seconds) + 1) for x in ("-map", i)]
+    ff(*picture(length), *sounds, *maps, *X264, "-c:a", "ac3", tmp("t.mkv"))
+    store_apart(tmp("t.mkv"), name, *seconds)
+
+
+def store_apart(path, name, *seconds):
+    m = Matroska(path)
     pictures, latest = m.of(1), 0
     for b in pictures:  # they stay in their order, which is not that of their times
         b.place = latest = max(latest, b.time)
-    for b in m.of(2):
-        b.place = b.time + seconds * 1000
+    for i, later in enumerate(seconds):
+        for b in m.of(2 + i):
+            b.place = b.time + later * 1000
     m.blocks.sort(key=lambda b: b.place)
     m.write(out(name))
 
@@ -1363,6 +1374,7 @@ def av1_opus():
     video = ["-c:v", "libsvtav1", "-preset", 12, "-crf", 40, "-g", 48, "-svtav1-params", "lp=1:asm=c"]
     ff(*picture(20, "320x180"), *sound(20, 6), *video, "-c:a", "libopus", "-b:a", "256k", out("av1-opus.mkv"))
     ff("-i", out("av1-opus.mkv"), "-c", "copy", out("av1-opus.mp4"))
+    ff("-i", out("av1-opus.mkv"), "-c", "copy", "-output_ts_offset", 30, out("av1-opus-starts-late.mkv"))
 
 
 @group("segments")
@@ -1404,6 +1416,53 @@ for name, rate, codec in [
 def fine_times():
     """Its unit of time is 100 ns."""
     ff(*picture(20), *sound(20), *X264, "-c:a", "aac", "-f", "ismv", out("fine-times.mp4"))
+
+
+@group("segments")
+def ac3_finer_clock():
+    """The unit of time of its sound is shorter than a sample."""
+    ff(*picture(10), *sound(10), *X264, "-c:a", "ac3", tmp("t.mp4"))
+    d = bytearray(Path(tmp("t.mp4")).read_bytes())
+    sound_at = d.index(b"soun")
+    old, new = 48000, 90000
+
+    def convert(at):
+        value = int.from_bytes(d[at : at + 4], "big") * new
+        assert value % old == 0
+        d[at : at + 4] = (value // old).to_bytes(4, "big")
+
+    header = d.rindex(b"mdhd", 0, sound_at) + 4
+    assert d[header] == 0 and int.from_bytes(d[header + 12 : header + 16], "big") == old
+    convert(header + 12)
+    convert(header + 16)
+    times = d.index(b"stts", sound_at) + 4
+    for i in range(int.from_bytes(d[times + 4 : times + 8], "big")):
+        convert(times + 12 + 8 * i)
+    store("ac3-finer-clock.mp4", bytes(d))
+
+
+@group("segments")
+def sounds_stored_apart():
+    """One sound is stored early and the other one late, so the first says little about how far the second is."""
+    moved("sounds-stored-apart.mkv", -0.8, 2.6, length=16)
+
+
+@group("segments")
+def sound_with_a_long_gap():
+    """The pictures in the gap are more than a fragment has."""
+    large = ["-c:v", "libx264", "-preset", "ultrafast", "-g", 240, "-b:v", "24M", "-maxrate", "24M", "-bufsize", "24M"]
+    ff(*picture(10), *sound(10), *large, "-x264-params", "nal-hrd=cbr", "-c:a", "ac3", tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    m.blocks = [b for b in m.blocks if b not in m.of(2) or not 2000 < b.time < 8000]
+    m.write(out("sound-with-a-long-gap.mkv"))
+
+
+@group("segments")
+def h264_444_old_x264_short_groups():
+    """The second key frame comes after half a second, and some of its sound is stored before the first picture."""
+    name = "h264-444-old-x264-short-groups.mkv"
+    old_x264(name, 4, 12)
+    store_apart(out(name), name, -0.8)
 
 
 @group("segments")

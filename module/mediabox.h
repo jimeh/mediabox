@@ -105,6 +105,8 @@ void log_warning(const char *text);
 // Reports that reading on for more facts ended because of a packet's size. FFmpeg says "not enough
 // memory" for one that is too large, and also for one that is negative.
 void log_read_error(int err);
+// Whether FFmpeg has said that the file ends too early. It only does so for Matroska.
+bool log_ended_early(void);
 
 // --- io.c ---
 
@@ -157,6 +159,8 @@ void film_empty_index(AVStream *st);
 bool stream_is_moving(const AVStream *st);
 // Reads from the start until each film has a size, a key frame and the facts of its first picture.
 int pictures_read(AVFormatContext *ic, StreamFacts *facts, bool *read_to_end);
+// Finds the facts of a film that only this key frame has. Without any, nothing changes.
+int picture_read(AVStream *st, StreamFacts *facts, const AVPacket *packet);
 
 // --- ending.c ---
 
@@ -203,6 +207,9 @@ typedef enum FragmentJump {
 FragmentJump fragments_go_to(AVFormatContext *ic, int64_t place);
 // Gives the time for a seek in an MP4 file that ends at the sample which is decoded at this time.
 int64_t fragments_seek_time(const AVStream *st, int64_t decoded);
+// Whether an MP4 file that was read to its end, with fragments or without, ends before the last
+// sample of a stream that is not discarded, or in the head of a fragment.
+bool fragments_end_early(const AVFormatContext *ic);
 
 typedef enum FragmentSource {
     FRAGMENTS_UNKNOWN, // the limits ended the search, or a fragment does not say its time
@@ -225,9 +232,12 @@ typedef struct KeyPlace {
 
 // Goes to a key frame of the film, or further back, so that the packets of all tracks come from
 // there. Begin is an earlier one, for files in which the sound of a picture can be stored before
-// it. If that is not set, the packets come from the start of the file. This can open the file
-// again, and then the streams have the same numbers and are discarded as before.
+// it. If that is not set, the packets go on where they are. Gives 1 if it has moved, 0 if that is
+// not needed, or an error. This can open the file again, and then the streams have the same numbers
+// and are discarded as before.
 int seek_to(AVFormatContext **ic, uint64_t extension, int film, KeyPlace begin, KeyPlace from);
+// Goes back to the start of the file by opening it again, in the same way.
+int seek_start(AVFormatContext **ic, uint64_t extension);
 
 // --- sets.c ---
 

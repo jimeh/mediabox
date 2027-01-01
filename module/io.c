@@ -115,17 +115,21 @@ static int normal_length(int64_t offset) {
     return goes_on && longer <= input.left_bytes ? longer : READ_NORMAL;
 }
 
-// Moves the window to an offset. Gives the bytes in it, 0 at the end of the file, or an error.
-static int fill_window(int64_t offset, int length) {
+// Moves the window to an offset, with at least so many bytes if the file has them, and perhaps with
+// as many as are wanted. Gives the bytes in it, 0 at the end of the file, or an error.
+static int fill_window(int64_t offset, int least, int wanted) {
     input.normal = normal_length(offset);
-    int least = input.extra ? READ_MAX : input.normal;
+    int length = FFMAX(input.extra ? READ_MAX : input.normal, FFMIN(wanted, READ_MAX));
     if (input.much && input.window.length) {
         input.loaded.start = input.window.start;
         input.loaded.length = input.window.length;
         memcpy(input.loaded.bytes, input.window.bytes, input.window.length);
     }
     input.window.length = 0;
-    int read = request(offset, input.window.bytes, FFMAX(least, FFMIN(length, READ_MAX)));
+    // What the other range has is not read again.
+    if (input.much && input.loaded.length && input.loaded.start >= offset + least)
+        length = (int)FFMIN(length, input.loaded.start - offset);
+    int read = request(offset, input.window.bytes, length);
     if (read > 0) {
         input.window.start = offset;
         input.window.length = read;
@@ -156,7 +160,7 @@ const uint8_t *input_peek(int64_t offset, int length) {
         return NULL;
     if (bytes_at(&input.loaded, offset) >= length)
         return input.loaded.bytes + (offset - input.loaded.start);
-    if (bytes_at(&input.window, offset) < length && fill_window(offset, length) < length)
+    if (bytes_at(&input.window, offset) < length && fill_window(offset, length, length) < length)
         return NULL;
     return input.window.bytes + (offset - input.window.start);
 }
@@ -171,7 +175,7 @@ static int read_packet(void *opaque, uint8_t *buffer, int length) {
     }
     if (!ready) {
         from = &input.window;
-        ready = fill_window(input.position, length);
+        ready = fill_window(input.position, 1, length);
         if (ready <= 0)
             return ready ? ready : AVERROR_EOF;
     }

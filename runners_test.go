@@ -357,7 +357,7 @@ func TestDefaultKeyFrameLimits(t *testing.T) {
 		{math.MaxInt64, math.MaxInt64, math.MaxInt64 >> 16, math.MaxInt64, math.MaxInt64},
 	} {
 		want := Limits{
-			Memory: 256 << 20, ReadBytes: test.bytes, Requests: test.requests, Output: 20 << 20,
+			Memory: 256 << 20, ReadBytes: test.bytes, Requests: test.requests, Output: 22 << 20,
 			Work: test.work, Total: test.total,
 		}
 		if got := DefaultKeyFrameLimits(test.size); got != want {
