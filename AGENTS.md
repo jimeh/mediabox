@@ -33,7 +33,7 @@ program that is made from that module, or in wazero.
 | `cmd/fetch`         | Gets the built files from the release, for projects that use them   |
 | `cmd/mediabox`      | The command line program, and its JSON. `docs/cli.md` describes it  |
 | `internal/testbed`  | Only for tests: small modules, and a native program that is faked   |
-| `tools/player`      | Plays a file from segments in a browser. Only for tests by hand    |
+| `tools/player`      | Plays files from segments in a browser. Only for tests by hand     |
 | `testmedia/`        | Media files, and the tests that read them                           |
 | `module/`, `host/`  | The module and the native program in C                              |
 | `build/`            | Builds both in a container                                          |
@@ -61,7 +61,7 @@ program that is made from that module, or in wazero.
 | `test:c`         | Tests the C code with sanitizers and fuzzing, for a minute. Docker     |
 | `test:media`     | Tests with generated media files, and with changed ones. Docker        |
 | `test:public`    | Tests with files that others published. Docker, downloads 45 files     |
-| `player`         | Plays a file in a browser from segments, to test by hand. Needs built files |
+| `player`         | Plays files in a browser from segments, to test by hand. Needs built files |
 | `fuzz`           | Runs each fuzz test for 30 seconds                                     |
 | `lint`           | Runs the linters below                                                 |
 | `lint:go`        | Lints the Go code for all six platforms                                |

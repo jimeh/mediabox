@@ -1,15 +1,17 @@
-// Command player plays one local file in a browser, from segments that mediabox makes. It
-// is only for tests of the package by hand. README.md describes it.
+// Command player plays local files in a browser, from segments that mediabox makes, and looks for
+// clicks in their sound. It is only for tests of the package by hand. README.md describes it.
 package main
 
 import (
 	"bytes"
 	"context"
-	_ "embed"
+	"embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -17,62 +19,133 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jimeh/mediabox"
 )
 
-//go:embed page.html
-var page []byte
+//go:embed page.html page.js clicks.js
+var static embed.FS
 
 func main() {
 	log.SetFlags(0)
-	listen := flag.String("listen", "localhost:8080", "the `address` to listen on. Everybody who reaches it can watch the film")
+	listen := flag.String("listen", "localhost:8080", "the `address` to listen on. Everybody who reaches it can watch the films")
 	length := flag.Duration("length", 6*time.Second, "the shortest `time` of a segment")
-	sound := flag.String("sound", "", "the `number` of the stream with the sound, or none (default the first one)")
 	files := flag.String("files", "internal/embedded/files", "the `folder` with the built files of this version")
 	flag.Usage = func() {
-		_, _ = fmt.Fprintln(flag.CommandLine.Output(), "Usage: player [flags] FILE")
+		_, _ = fmt.Fprintln(flag.CommandLine.Output(), "Usage: player [flags] FILE_OR_FOLDER...")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if flag.NArg() != 1 {
+	if flag.NArg() == 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := serve(context.Background(), flag.Arg(0), *files, *listen, *sound, *length); err != nil {
+	if err := serve(context.Background(), flag.Args(), *files, *listen, *length); err != nil {
 		log.Fatal("player: ", err)
 	}
 }
 
-func serve(ctx context.Context, name, files, listen, sound string, length time.Duration) error {
-	file, err := os.Open(name)
+func serve(ctx context.Context, names []string, built, listen string, length time.Duration) error {
+	files, err := find(names)
 	if err != nil {
 		return err
 	}
-	info, err := file.Stat()
-	if err != nil {
-		return err
+	if len(files) == 0 {
+		return errors.New("there are no files in it")
 	}
-	source := mediabox.FromReaderAt(file, info.Size())
-	source.Extension = filepath.Ext(name)
-	engine, err := mediabox.New(ctx, mediabox.Config{Files: os.DirFS(files)})
+	engine, err := mediabox.New(ctx, mediabox.Config{Files: os.DirFS(built)})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = engine.Close() }()
-
-	f, err := open(ctx, engine, source, sound, length)
-	if err != nil {
-		return err
-	}
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {
 		return err
 	}
-	log.Printf("%d segments. Open http://%s/ and end with Ctrl-C", len(f.cuts)-1, listener.Addr())
-	server := &http.Server{Handler: f.handler(), ReadHeaderTimeout: 10 * time.Second}
+	log.Printf("%d files. Open http://%s/ and end with Ctrl-C", len(files), listener.Addr())
+	l := &library{engine: engine, files: files, length: length, films: map[string]*entry{}}
+	server := &http.Server{Handler: l.handler(), ReadHeaderTimeout: 10 * time.Second}
 	return server.Serve(listener)
+}
+
+// file is one that the page can play. Its name is for the page, and starts with the folder that the
+// user named.
+type file struct{ path, name string }
+
+// find returns the files, and those in the folders and below.
+func find(names []string) ([]file, error) {
+	var files []file
+	for _, name := range names {
+		err := filepath.WalkDir(name, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			// What the user names can also be a link to a file.
+			if path == name && !d.IsDir() || d.Type().IsRegular() && !strings.HasPrefix(d.Name(), ".") {
+				short, err := filepath.Rel(filepath.Dir(filepath.Clean(name)), path)
+				files = append(files, file{path, filepath.ToSlash(short)})
+				return err
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
+}
+
+// library has all files that the page can play.
+type library struct {
+	engine *mediabox.Engine
+	files  []file
+	length time.Duration
+
+	mu    sync.Mutex
+	films map[string]*entry // by the number of the file and the sound
+}
+
+// entry is a film that is opened when somebody first asks for it.
+type entry struct {
+	mu   sync.Mutex
+	film *film
+}
+
+// open returns a film with one of its sounds. A film that failed is tried again the next time.
+func (l *library) open(ctx context.Context, number int, sound string) (*film, error) {
+	key := fmt.Sprintf("%d/%s", number, sound)
+	l.mu.Lock()
+	e := l.films[key]
+	if e == nil {
+		e = &entry{}
+		l.films[key] = e
+	}
+	l.mu.Unlock()
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.film != nil {
+		return e.film, nil
+	}
+	path := l.files[number].path
+	log.Printf("%s:", path)
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err == nil {
+		source := mediabox.FromReaderAt(file, info.Size())
+		source.Extension = filepath.Ext(path)
+		e.film, err = open(ctx, l.engine, source, sound, l.length)
+	}
+	if err != nil {
+		_ = file.Close()
+		log.Print("It cannot be played: ", err)
+	}
+	return e.film, err
 }
 
 // film is the file, with what all segments need.
@@ -84,9 +157,23 @@ type film struct {
 	header   []byte
 	cuts     []int // where segments start in keys.Frames, and the number of key frames
 	playlist string
+	info     []byte
 }
 
-func open(ctx context.Context, engine *mediabox.Engine, source mediabox.Source, sound string, length time.Duration) (*film, error) {
+// info is what the page has to know about a film.
+type info struct {
+	Starts []float64 `json:"starts"` // of the segments, in seconds
+	Sounds []sound   `json:"sounds"`
+	Sound  int       `json:"sound"` // the one that is played, or -1
+	Notes  []string  `json:"notes"`
+}
+
+type sound struct {
+	Stream int    `json:"stream"`
+	Text   string `json:"text"`
+}
+
+func open(ctx context.Context, engine *mediabox.Engine, source mediabox.Source, wanted string, length time.Duration) (*film, error) {
 	probe, _, err := engine.Probe(ctx, source, mediabox.ProbeOptions{})
 	if err != nil {
 		return nil, err
@@ -102,10 +189,17 @@ func open(ctx context.Context, engine *mediabox.Engine, source mediabox.Source, 
 	}
 
 	f.tracks.Film = &f.keys.Stream
-	if f.tracks.Sound, err = choose(probe.Facts.Streams, sound); err != nil {
+	if f.tracks.Sound, err = choose(probe.Facts.Streams, wanted); err != nil {
 		return nil, err
 	}
-	wanted := len(f.tracks.Sound)
+	about := info{Sound: -1, Sounds: []sound{}, Notes: []string{}}
+	for _, stream := range probe.Facts.Streams {
+		if stream.Kind == mediabox.KindAudio {
+			text := fmt.Sprintf("%d: %s, %d channels, %d Hz", stream.Index, stream.Codec, stream.Audio.Channels, stream.Audio.SampleRate)
+			about.Sounds = append(about.Sounds, sound{stream.Index, text})
+		}
+	}
+	asked := len(f.tracks.Sound)
 	var header bytes.Buffer
 	part, report, err := engine.WriteHeader(ctx, source, &header, mediabox.HeaderOptions{Tracks: f.tracks})
 	if err != nil {
@@ -113,8 +207,11 @@ func open(ctx context.Context, engine *mediabox.Engine, source mediabox.Source, 
 	}
 	f.header, f.tracks = header.Bytes(), part.Tracks
 	log.Printf("Header: %d bytes, %s", header.Len(), cost(report))
-	if len(f.tracks.Sound) < wanted {
-		log.Print("The sound is missing, because MP4 cannot have it or it starts too late")
+	if len(f.tracks.Sound) < asked {
+		about.Notes = append(about.Notes, "The sound is missing, because MP4 cannot have it or it starts too late")
+	}
+	if len(f.tracks.Sound) > 0 {
+		about.Sound = f.tracks.Sound[0]
 	}
 
 	end := f.keys.Frames[len(f.keys.Frames)-1].Start + time.Second
@@ -123,20 +220,25 @@ func open(ctx context.Context, engine *mediabox.Engine, source mediabox.Source, 
 	}
 	f.cuts = cuts(f.keys.Frames, length)
 	f.playlist = playlist(f.keys.Frames, f.cuts, end)
-	return f, nil
+	for _, i := range f.cuts[:len(f.cuts)-1] {
+		about.Starts = append(about.Starts, (f.keys.Frames[i].Start - f.keys.Frames[0].Start).Seconds())
+	}
+	f.info, err = json.Marshal(about)
+	return f, err
 }
 
-// choose returns the stream with the sound that the user wants.
+// choose returns the stream with the sound that the page wants: a number, "first" or "none".
 func choose(streams []mediabox.Stream, wanted string) ([]int, error) {
+	first := wanted == "first"
 	if wanted == "none" {
 		return nil, nil
 	}
 	for _, stream := range streams {
-		if stream.Kind == mediabox.KindAudio && (wanted == "" || wanted == strconv.Itoa(stream.Index)) {
+		if stream.Kind == mediabox.KindAudio && (first || wanted == strconv.Itoa(stream.Index)) {
 			return []int{stream.Index}, nil
 		}
 	}
-	if wanted == "" {
+	if first {
 		return nil, nil
 	}
 	return nil, fmt.Errorf("stream %q is no sound", wanted)
@@ -170,20 +272,52 @@ func playlist(frames []mediabox.KeyFrame, cuts []int, end time.Duration) string 
 		"#EXT-X-MAP:URI=\"header.mp4\"\n%s#EXT-X-ENDLIST\n", int64(longest.Round(time.Second).Seconds()), &lines)
 }
 
-func (f *film) handler() http.Handler {
+func (l *library) handler() http.Handler {
 	mux := http.NewServeMux()
-	fixed := func(pattern, kind string, body []byte) {
-		mux.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) { send(w, kind, body) })
+	fixed := func(pattern, kind, name string) {
+		body, err := static.ReadFile(name)
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) { answer(w, kind, body, err) })
 	}
-	fixed("GET /{$}", "text/html; charset=utf-8", page)
-	fixed("GET /film.m3u8", "application/vnd.apple.mpegurl", []byte(f.playlist))
-	fixed("GET /header.mp4", "video/mp4", f.header)
-	mux.HandleFunc("GET /{segment}", f.segment)
+	fixed("GET /{$}", "text/html; charset=utf-8", "page.html")
+	fixed("GET /page.js", "text/javascript; charset=utf-8", "page.js")
+	fixed("GET /clicks.js", "text/javascript; charset=utf-8", "clicks.js")
+	mux.HandleFunc("GET /films.json", func(w http.ResponseWriter, _ *http.Request) {
+		names := make([]string, len(l.files))
+		for i, file := range l.files {
+			names[i] = file.name
+		}
+		body, err := json.Marshal(names)
+		answer(w, "application/json", body, err)
+	})
+	mux.HandleFunc("GET /films/{film}/{sound}/{name}", l.film)
 	return mux
 }
 
+func (l *library) film(w http.ResponseWriter, r *http.Request) {
+	number, err := strconv.Atoi(r.PathValue("film"))
+	if err != nil || number < 0 || number >= len(l.files) {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := l.open(r.Context(), number, r.PathValue("sound"))
+	if err != nil {
+		answer(w, "", nil, err)
+		return
+	}
+	switch r.PathValue("name") {
+	case "info.json":
+		answer(w, "application/json", f.info, nil)
+	case "film.m3u8":
+		answer(w, "application/vnd.apple.mpegurl", []byte(f.playlist), nil)
+	case "header.mp4":
+		answer(w, "video/mp4", f.header, nil)
+	default:
+		f.segment(w, r)
+	}
+}
+
 func (f *film) segment(w http.ResponseWriter, r *http.Request) {
-	number, known := strings.CutSuffix(r.PathValue("segment"), ".m4s")
+	number, known := strings.CutSuffix(r.PathValue("name"), ".m4s")
 	i, err := strconv.Atoi(number)
 	if !known || err != nil || i < 0 || i >= len(f.cuts)-1 {
 		http.NotFound(w, r)
@@ -196,23 +330,27 @@ func (f *film) segment(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		log.Printf("Segment %d: %v", i, err)
-		http.Error(w, "the segment cannot be made", http.StatusInternalServerError)
+		answer(w, "", nil, err)
 		return
 	}
 	log.Printf("Segment %d: %.1f MB, %s, %d packets refused, cut short: %t",
 		i, float64(body.Len())/1e6, cost(report), part.Refused, part.Cut)
-	send(w, "video/mp4", body.Bytes())
+	answer(w, "video/mp4", body.Bytes(), nil)
 }
 
 func cost(r mediabox.Report) string {
 	return fmt.Sprintf("%d requests, %.1f MB read, %s", r.Requests, float64(r.ReadBytes)/1e6, r.Total.Round(time.Millisecond))
 }
 
-// send never lets the bytes decide what they are.
-func send(w http.ResponseWriter, kind string, body []byte) {
+// answer never lets the bytes decide what they are.
+func answer(w http.ResponseWriter, kind string, body []byte, err error) {
+	w.Header().Set("Cache-Control", "no-store")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", kind)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "no-store")
 	// The browser went away if this fails.
 	_, _ = io.Copy(w, bytes.NewReader(body))
 }

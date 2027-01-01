@@ -82,7 +82,7 @@ linters:
       - path: ^cmd/mediabox/(open|main_test)\.go$
         linters: [forbidigo]
         text: may open files\.
-      # Only for tests by hand. Opens the file that the user names, and serves it to a
+      # Only for tests by hand. Opens the files that the user names, and serves them to a
       # browser. It must not start processes.
       - path: ^tools/player/[^/]+\.go$
         linters: [forbidigo]

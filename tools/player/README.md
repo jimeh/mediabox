@@ -1,37 +1,55 @@
 # Player for tests
 
-This plays one local file in a browser, from segments that `WriteHeader` and `WriteSegment` make. It
-is a tool to test these two by hand. It is not a part of the package or of the program `mediabox`, has
-no promise of any kind, and is not made for the internet.
+This plays local files in a browser, from segments that `WriteHeader` and `WriteSegment` make. It is a
+tool to test these two by hand. It is not a part of the package or of the program `mediabox`, has no
+promise of any kind, and is not made for the internet.
 
 ```sh
 mise run build                           # the built files, once. Needs Docker
-mise run player film.mkv                 # then open http://localhost:8080/
-mise run player -sound 2 film.mkv        # with another sound
+mise run test:media                      # makes the test files, once. Needs Docker
+mise run player .build/media/long .build/media/segments
+mise run player film.mkv                 # or any other files and folders
 mise run player -listen 192.168.1.5:8080 film.mkv
 ```
 
-The last one lets another device in your network play it, such as an iPhone. **Everybody who reaches
-that address can then watch the film.**
+Then open http://localhost:8080/. The last one lets another device in your network play the films, such as
+an iPhone. **Everybody who reaches that address can then watch them.**
 
 | Flag | Meaning |
 | --- | --- |
 | `-listen` | The address, `localhost:8080` by default |
 | `-length` | The shortest time of a segment, `6s` by default |
-| `-sound` | The number of the stream with the sound, or `none`. The first sound by default |
 | `-files` | The folder with the built files, `internal/embedded/files` by default |
 
-The tool makes the list of key frames and the header when it starts, and each segment when the browser
-asks for it. For each, it prints how much was read, how long that took, and what is missing. On the page
-you can play a film from two seconds before any segment, to see and hear the joint.
+The page lists all files. The tool makes the list of key frames and the header when a film is chosen, and
+each segment when the browser asks for it. For each, it prints how much was read, how long that took, and
+what is missing. On the page you can choose another sound, and play a film from two seconds before any
+segment, to see and hear the joint.
+
+## Look for clicks
+
+**Test all films** plays about a second around the first joints of each film, and records the sound that
+the browser makes. Each sample of a sound follows from those before it, and where one does not, there is a
+click. A hole of 1 ms in a tone is enough. The page lists the joints with a click, the films that do not
+play, and what the browser says about it. **Copy the results** puts that into the clipboard.
+
+- Each browser treats small gaps in its own way, so test in each. Safari made a click of 1 ms where
+  Chromium did not.
+- Keep the page visible, and the computer not too busy. A click only counts if it is there twice.
+- A film can have clicks of its own. The long test files repeat one minute, so their tone jumps after each
+  one, which is joint 6, 12 and so on.
+- A browser that plays HLS without hls.js, such as that of an old iPhone, may not give the sound to the
+  page. The result is then silence, and not that all is well.
+- That each packet of sound lasts until the next one starts is also a part of `mise run test:media`, which
+  needs no browser.
 
 ## What a browser plays
 
 Nothing is converted, so the browser has to know the codecs, also in MP4. Most play H.264 with AAC, MP3,
 FLAC or Opus, and AV1. Chromium does not play Vorbis or MP3 in MP4, and not AC-3 or DTS. After a jump,
 it stops with an error in H.264 with [open groups of pictures](../../docs/segments.md#key-frames-that-later-pictures-jump-over). HEVC and Dolby Vision
-depend on the device, and Safari on Apple devices plays the most of them. Start the tool with `-sound none`
-if only the sound is the problem.
+depend on the device, and Safari on Apple devices plays the most of them. Choose the sound `none` if only
+the sound is the problem.
 
 ## The library
 

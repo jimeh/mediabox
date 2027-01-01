@@ -132,7 +132,7 @@ run = [
 ]
 
 [tasks.player]
-description = "Play a file in a browser from segments, to test by hand. Needs the built files"
+description = "Play files in a browser from segments, to test by hand. Needs the built files"
 run = "go run ./tools/player"
 
 [tasks.build]

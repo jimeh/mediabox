@@ -5,73 +5,62 @@
 <title>Test of segments</title>
 <style>
   :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
-  body { max-width: 60rem; margin: 1rem auto; padding: 0 1rem; }
-  video { width: 100%; max-height: 70vh; background: #000; }
-  input, button { font: inherit; }
-  input { width: 6rem; }
+  body { max-width: 90rem; margin: 1rem auto; padding: 0 1rem; }
+  h1 { margin: 0; font-size: 1.5rem; }
+  h2 { font-size: 1.1rem; margin: 1rem 0 0; }
+  video { width: 100%; max-height: 50vh; background: #000; }
+  input, button, select { font: inherit; }
+  input[type=number] { width: 5rem; }
+  form, .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; vertical-align: top; padding: .25rem .5rem; border-bottom: 1px solid #8886; }
+  td button { text-align: left; overflow-wrap: anywhere; }
+  th:first-child { min-width: 16rem; }
+  tr[aria-current] { background: #4a90e233; }
+  @media (min-width: 70rem) {
+    main { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; align-items: start; }
+    #player { position: sticky; top: 0; max-height: 100vh; overflow: auto; }
+  }
 </style>
 <h1>Test of segments</h1>
-<video id="video" controls playsinline aria-label="The film"></video>
-<form id="jump">
-  <label for="segment">Segment</label>
-  <input id="segment" type="number" min="1" value="1" required>
-  <button>Play from 2 seconds before it</button>
-</form>
-<p id="state" role="status">Loading</p>
-<h2 id="messages-title">Messages</h2>
-<ul id="messages" aria-labelledby="messages-title"></ul>
+<main>
+  <section id="player" aria-labelledby="name">
+    <h2 id="name">No film is chosen</h2>
+    <video id="video" controls playsinline aria-label="The film"></video>
+    <video id="tested" playsinline hidden aria-label="The film that is tested"></video>
+    <p id="state" role="status"></p>
+    <form id="jump">
+      <label for="segment">Segment</label>
+      <input id="segment" type="number" min="1" value="1" required>
+      <button>Play from 2 seconds before it</button>
+      <label for="sound">Sound</label>
+      <select id="sound"></select>
+    </form>
+    <h2 id="messages-title">Messages</h2>
+    <ul id="messages" aria-labelledby="messages-title"></ul>
+  </section>
+  <section aria-labelledby="films-title">
+    <h2 id="films-title">Films</h2>
+    <form id="test">
+      <button name="all">Test all films</button>
+      <button name="one">Test this film</button>
+      <button name="stop" type="button" disabled>Stop</button>
+      <label for="joints">Joints of each film</label>
+      <input id="joints" type="number" min="1" value="4" required>
+      <label><input id="loud" type="checkbox"> Let me hear it</label>
+      <button name="copy" type="button">Copy the results</button>
+    </form>
+    <p>The test plays a second around each joint, and looks for clicks in the sound that the browser
+      makes. Keep this page visible while it runs.</p>
+    <p id="progress" role="status"></p>
+    <table>
+      <thead><tr><th scope="col">Film</th><th scope="col">Result</th></tr></thead>
+      <tbody id="films"></tbody>
+    </table>
+  </section>
+</main>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js"
   integrity="sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4DbM7M2"
   crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-<script>
-  const video = document.getElementById("video");
-  const state = document.getElementById("state");
-  const segment = document.getElementById("segment");
-
-  function say(text) {
-    const line = document.createElement("li");
-    line.textContent = `${video.currentTime.toFixed(2)} s: ${text}`;
-    document.getElementById("messages").append(line);
-  }
-
-  let starts = [];
-  async function readPlaylist() {
-    let time = 0;
-    for (const [, length] of (await (await fetch("film.m3u8")).text()).matchAll(/#EXTINF:([\d.]+)/g)) {
-      starts.push(time);
-      time += Number(length);
-    }
-    segment.max = starts.length - 1;
-  }
-  readPlaylist();
-
-  if (window.Hls?.isSupported()) {
-    const hls = new Hls();
-    hls.on(Hls.Events.ERROR, (_, data) => say(`${data.fatal ? "Error" : "Warning"}: ${data.details}`));
-    hls.loadSource("film.m3u8");
-    hls.attachMedia(video);
-    say("Played with hls.js");
-  } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
-    video.src = "film.m3u8";
-    say("Played by the browser itself");
-  } else {
-    say("This browser cannot play it, or hls.js could not be loaded");
-  }
-
-  video.addEventListener("error", () => say(`Error ${video.error.code}: ${video.error.message}`));
-  video.addEventListener("waiting", () => say("Waiting for data"));
-  document.getElementById("jump").addEventListener("submit", (event) => {
-    event.preventDefault();
-    const first = video.seekable.length ? video.seekable.start(0) : 0;
-    video.currentTime = first + Math.max(0, starts[segment.valueAsNumber] - 2);
-    video.play();
-  });
-  setInterval(() => {
-    const time = video.currentTime;
-    const now = starts.findLastIndex((start) => start <= time);
-    const { droppedVideoFrames, totalVideoFrames } = video.getVideoPlaybackQuality();
-    state.textContent = `Segment ${Math.max(now, 0)} of 0 to ${starts.length - 1}, ` +
-      `${droppedVideoFrames} of ${totalVideoFrames} pictures dropped`;
-  }, 1000);
-</script>
+<script type="module" src="page.js"></script>
 </html>
