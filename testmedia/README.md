@@ -204,8 +204,13 @@ not recorded.
 | `eac3-short-packets.mkv` | Packets of E-AC-3 with less than the 6 blocks that one in MP4 has to have |
 | `sound-stored-very-late-and-ends.mkv` | Two sounds are stored 7 s after their pictures, and the second one ends after 20 s |
 | `sound-stored-very-late-with-a-gap.mkv` | The sound is stored 7 s late and has a gap of 15 s |
+| `sound-becomes-late.mkv` | The sound is beside its picture, and after 4 s it is stored 7 s behind it |
+| `sounds-stored-early-and-very-late.mkv` | One sound is stored 0.9 s before its picture, and the other one starts at 5.8 s and is stored 29.5 s behind it |
 | `mp4-hidden-for-long.mp4` | An edit list hides 70 s, because the film has only one key frame |
+| `mp4-hidden-uneven.mp4` | As `mp4-hidden-start.mp4`, but two of the hidden pictures are decoded 1/24000 s apart |
+| `mp4-hidden-fast.mp4` | 5 s are hidden of a film with 240 pictures in a second, so they have no room in front of the second one that is shown |
 | `mp4-edit-list-with-a-gap.mp4` | Only key frames, and an edit list with two parts and 2 s of nothing between them |
+| `mp4-edit-list-hides-between.mp4` | As the one before, but one picture is hidden between two others |
 | `mp4-hidden-end.mp4` | An edit list hides the pictures from 5 s on, and one of them is needed to decode those before it |
 | `mp4-edit-list-in-parts.mp4`, `mp4-edit-list-of-sound-in-parts.mp4` | An edit list leaves something out in the middle of the film, or shows a part of the sound twice |
 | `sound-only-in-the-middle.mkv` | One sound exists for only a part of the film |

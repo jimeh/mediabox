@@ -287,7 +287,7 @@ func seen(all, original []shown) []shown {
 			hidden++
 		}
 	}
-	span := max(1, 0.004*float64(hidden+1))
+	span := max(1, 0.004*float64(hidden))
 	after := func(s shown) bool { return math.Abs(s.ms-first-span-1) < 0.02 }
 	if hidden == 0 || !slices.ContainsFunc(all, after) {
 		return all

@@ -30,15 +30,14 @@ enum {
 
 enum {
     HEADER_WAIT_US = 3000000,
-    SOUND_WAIT_US = 3000000,      // for sound that is stored later than any that was read
-    SOUND_LATE_MAX_US = 30000000, // more than that is a wrong time
+    SOUND_LATE_MAX_US = 30000000, // behind the pictures of its time
+    SOUND_WAIT_US = 3000000,      // the same where FFmpeg orders the packets by their times
     EARLY_MAX_US = 1000000, // how long before its picture sound can be stored, as for the host
     FRAGMENT_MAX = 8 << 20,
     DESCRIBED_BY = 8,    // a packet of E-AC-3 can have a sixth of what the header describes
     FIRST_MAX = 512,     // packets before the first picture of a film
     HIDDEN_US = 1000,    // in which hidden pictures come, if they are not too many for that
     HIDDEN_STEP_US = 4,  // at least, because browsers round to microseconds
-    HIDDEN_MAX = 5000,   // such steps at the start of a film
     BEHIND_US = 1000,    // Chromium leaves out a picture that is less than that behind another
     FINE_UNIT = 1000000, // at least so many in a second if pictures are hidden
     HELD_MAX = 16, // pictures that one can be behind for decoding and in front of when it is shown
@@ -51,7 +50,6 @@ typedef struct Track {
     int packets;      // for the header: that say what the track is
     int64_t position; // for a segment: of the last packet, and whether that was taken
     bool taken;
-    bool seen;         // it has a packet
     bool past;         // it has a packet behind the end
     AVPacket *waiting; // until the time of the next one is known
     int64_t length;    // of the packet before that one
@@ -63,6 +61,9 @@ typedef struct Part {
     int64_t origin; // the start of the file in microseconds
     bool matroska;
     Edits edits; // of the film
+    // How long all pictures take that are hidden at its start, and how far the first other one is
+    // behind them.
+    int64_t hidden_us, behind_us;
     Track tracks[MAX_STREAMS];
     int track_count;
 } Part;
@@ -120,16 +121,31 @@ static bool is_wanted(const Part *part, const int64_t *numbers, int index) {
            par->sample_rate > 0;
 }
 
+// Finds room for the pictures that are hidden at the start of the film, which is in front of the
+// second other picture. The first one moves, because the hidden ones take its time.
+static bool make_room(Part *part) {
+    const Edits *edits = &part->edits;
+    AVRational unit = part->ic->streams[part->film]->time_base;
+    int64_t count = FFMAX(edits->decoded_before, edits->shown_before);
+    int64_t room = edits->shown_next == INT64_MAX
+                       ? INT64_MAX
+                       : av_rescale_q(av_sat_sub64(edits->shown_next, edits->shown_from), unit,
+                                      AV_TIME_BASE_Q);
+    part->behind_us = FFMIN(BEHIND_US, room / 3);
+    part->hidden_us = FFMAX(FFMIN(HIDDEN_US, room / 3), count * HIDDEN_STEP_US);
+    return !count || (count <= EDITS_HIDDEN_MAX && part->hidden_us + part->behind_us < room);
+}
+
 // Whether each packet of a track has one time at which it is shown. An edit list with several parts
 // can show some packets twice, or jump back in the file. And a film needs a picture that is shown,
-// and not too many hidden ones in front of it.
+// and room for what is hidden in front of it.
 static bool has_clear_times(Part *part, int index) {
     Edits edits = edits_read(part->ic, part->ic->streams[index]);
     if (index != part->film)
         return !edits.unclear;
     part->edits = edits;
     bool shows = !edits.hides || edits.shown_from != INT64_MAX;
-    return !edits.unclear && shows && edits.hidden_steps <= HIDDEN_MAX;
+    return !edits.unclear && shows && make_room(part);
 }
 
 static int choose_tracks(Part *part, const int64_t *numbers) {
@@ -226,11 +242,6 @@ static int64_t picture_delay(const AVStream *film) {
            1;
 }
 
-// Gives how long all pictures take that are hidden at the start.
-static int64_t hidden_us(const Part *part) {
-    return FFMAX(HIDDEN_US, part->edits.hidden_steps * HIDDEN_STEP_US);
-}
-
 // Gives when the first packet of a track is decoded, as far as opening the file says it. That is
 // often before the start of the film: pictures wait to be shown, and the first sound is only there
 // to begin decoding.
@@ -240,13 +251,12 @@ static int64_t first_time(const Part *part, int index) {
         const AVIndexEntry *first = avformat_index_get_entry(st, 0);
         if (!first)
             return AV_NOPTS_VALUE;
-        if (index != part->film || !part->edits.hides ||
-            part->edits.decoded_from == first->timestamp)
+        if (index != part->film || !part->edits.decoded_before)
             return first->timestamp;
         // All that is hidden in front of it is decoded within this time.
         return av_sat_sub64(
             part->edits.decoded_from,
-            av_rescale_q_rnd(hidden_us(part), AV_TIME_BASE_Q, st->time_base, AV_ROUND_UP));
+            av_rescale_q_rnd(part->hidden_us, AV_TIME_BASE_Q, st->time_base, AV_ROUND_UP));
     }
     if (!part->matroska)
         return ffstream(st)->first_dts;
@@ -318,10 +328,9 @@ static bool is_encrypted(const AVPacket *packet) {
                                    AV_PKT_DATA_ENCRYPTION_INFO) != NULL;
 }
 
-// Gives a packet the track and the unit of the muxer.
+// Gives a packet the unit of the muxer.
 static void rescale_packet(const Part *part, const Track *track, AVPacket *packet) {
-    const AVStream *in = part->ic->streams[packet->stream_index];
-    packet->stream_index = track->out->index;
+    const AVStream *in = part->ic->streams[track - part->tracks];
     int64_t start = packet->dts, end = av_sat_add64(start, packet->duration);
     av_packet_rescale_ts(packet, in->time_base, track->out->time_base);
     // A length that is rounded alone would not end where the next packet starts.
@@ -506,8 +515,6 @@ typedef struct Segment {
     int64_t from_us, to_time, to_us;
     bool twice;               // the list has the time of the start more than once
     bool begun, ended;        // the film has reached the start and the end
-    int64_t read_us;          // the latest time of all packets that were read
-    int64_t late_us;          // the most that a packet of sound was stored behind another one
     AVPacket *held[HELD_MAX]; // pictures that are hidden behind the end of the film
     int held_count;
     AVPacket *note;
@@ -561,20 +568,8 @@ static Choice choose_sound(const Segment *segment, Track *track, const AVPacket 
         take = track->taken;
     track->position = packet->pos;
     track->taken = take;
-    track->seen = true;
     track->past |= !take && segment->to_us != NOT_SET && us >= segment->to_us;
     return take ? CHOICE_TAKE : CHOICE_LEAVE;
-}
-
-// Notes how much later than the other tracks sound is stored in this file. What is in front of the
-// segment says it too.
-static void measure_lateness(Segment *segment, const AVPacket *packet, int64_t us) {
-    if (us == NOT_SET)
-        return;
-    segment->read_us = FFMAX(segment->read_us, us);
-    if (packet->stream_index != segment->part.film)
-        segment->late_us =
-            av_clip64(av_sat_sub64(segment->read_us, us), segment->late_us, SOUND_LATE_MAX_US);
 }
 
 static bool is_ordered(const AVFormatContext *ic) {
@@ -582,31 +577,23 @@ static bool is_ordered(const AVFormatContext *ic) {
 }
 
 // Tracks can be stored far apart, and each has to reach the end. But one may have no more packets,
-// so the wait for it is limited. It is longer by as much as the sound of this file is late. A
-// packet that is stored early says less about how far the others are, so it is also longer by the
-// most that is expected of that. If a track had no packet yet, nothing says how late it is, so the
-// wait is the longest one. Only of MP4 with all samples in its header, FFmpeg gives the packets in
-// the order of their times.
+// so the wait for it is limited. What was read does not say how late the rest is, because that can
+// change within a file. Only of MP4 with all samples in its header, FFmpeg gives the packets in the
+// order of their times. The packet that tells how far the file was read can itself be early.
 static bool is_complete(const Segment *segment, int64_t us) {
     if (!segment->ended)
         return false;
-    bool all_past = true, all_seen = true;
+    bool all_past = true;
     for (int i = 0; i < segment->part.track_count; i++) {
         const Track *track = &segment->part.tracks[i];
-        if (!track->wanted || i == segment->part.film)
-            continue;
-        all_past &= track->past;
-        all_seen &= track->seen;
+        all_past &= !track->wanted || i == segment->part.film || track->past;
     }
-    int64_t enough = av_sat_add64(segment->to_us, segment->late_us + SOUND_WAIT_US + EARLY_MAX_US);
-    if (!all_seen && !is_ordered(segment->part.ic))
-        enough = FFMAX(enough, av_sat_add64(segment->to_us, SOUND_LATE_MAX_US));
-    return all_past || (us != NOT_SET && us >= enough);
+    int64_t late = is_ordered(segment->part.ic) ? SOUND_WAIT_US : SOUND_LATE_MAX_US;
+    return all_past || (us != NOT_SET && us >= av_sat_add64(segment->to_us, late + EARLY_MAX_US));
 }
 
 static Choice choose(Segment *segment, Track *track, const AVPacket *packet) {
     int64_t us = shown_us(segment, packet);
-    measure_lateness(segment, packet, us);
     Choice choice = packet->stream_index == segment->part.film
                         ? choose_picture(segment, packet)
                         : choose_sound(segment, track, packet, us);
@@ -635,60 +622,60 @@ static int64_t film_ticks(const Segment *segment, int64_t us) {
                         segment->part.tracks[segment->part.film].out->time_base);
 }
 
-// Moves a time between two others to the same place in the span that starts at a third one.
-static int64_t squeeze(int64_t time, int64_t from, int64_t to, int64_t start, int64_t span) {
-    return av_sat_add64(start, av_rescale(av_sat_sub64(time, from), span, av_sat_sub64(to, from)));
-}
-
-// Gives when a picture is decoded. What is hidden in front of the first other picture takes
-// hidden_us(), and not the time that it had, because some players take the times of decoding as the
-// place in the film. The first time is exactly that of the lead, which is 0 in the result: browsers
-// leave out what is decoded earlier, and a player can move the film by the difference.
+// Gives when a picture is decoded that the file decodes at this time. What is hidden in front of
+// the first other picture takes hidden_us, in even steps, and not the time that it had, because
+// some players take the times of decoding as the place in the film. The first time is exactly that
+// of the lead, which is 0 in the result: browsers leave out what is decoded earlier, and a player
+// can move the film by the difference.
 static int64_t decoding_time(const Segment *segment, int64_t dts) {
     const Edits *edits = &segment->part.edits;
-    int64_t begin = film_time(segment, edits->decoded_from);
-    int64_t first = film_time(segment, edits->first);
+    if (!edits->decoded_before || dts >= edits->decoded_from)
+        return film_time(segment, dts);
     int64_t start = film_time(segment, first_time(&segment->part, segment->part.film));
-    return dts < begin && first < begin
-               ? squeeze(FFMAX(dts, first), first, begin, start, av_sat_sub64(begin, start))
-               : dts;
+    int64_t span = av_sat_sub64(film_time(segment, edits->decoded_from), start);
+    return av_sat_add64(start,
+                        av_rescale(edits_decoded_before(edits, dts), span, edits->decoded_before));
 }
 
 // Gives a picture its times if the edit list hides some. Those can be needed to decode others, but
 // browsers leave out what is shown before 0, and then all up to the next key frame. So the ones at
-// the start are shown within the first hidden_us(), and the first picture that is not hidden comes
-// BEHIND_US later. Those at the end are shown in the last HIDDEN_US. All stay in the order in which
-// a decoder gives them.
+// the start are shown within the first hidden_us, in even steps, and the first picture that is not
+// hidden comes behind_us later. Those at the end are shown in the last HIDDEN_US. All stay in the
+// order in which a decoder gives them. Afterwards, the times are in the unit of the muxer.
 static void hide(const Segment *segment, AVPacket *packet) {
-    const Edits *edits = &segment->part.edits;
-    int64_t first = film_time(segment, edits->hidden_from);
-    int64_t shown = film_time(segment, edits->shown_from);
-    int64_t end = film_time(segment, edits->shown_to);
-    int64_t start_span = film_ticks(segment, hidden_us(&segment->part));
-    int64_t end_span = film_ticks(segment, HIDDEN_US);
+    const Part *part = &segment->part;
+    const Edits *edits = &part->edits;
     bool hidden = packet->flags & AV_PKT_FLAG_DISCARD;
-    packet->flags &= ~AV_PKT_FLAG_DISCARD; // the muxer would leave it out of the lengths
-    if (packet->pts == AV_NOPTS_VALUE || packet->dts == AV_NOPTS_VALUE)
-        return;
-    int64_t until = decoding_time(segment, av_sat_add64(packet->dts, packet->duration));
-    packet->dts = decoding_time(segment, packet->dts);
-    packet->duration = av_sat_sub64(until, packet->dts);
-    if (!hidden && packet->pts == shown && first < shown)
-        packet->pts = av_sat_add64(shown, start_span + film_ticks(segment, BEHIND_US));
-    else if (hidden && packet->pts < shown)
-        packet->pts = squeeze(packet->pts, first, shown, shown, start_span);
-    else if (hidden && packet->pts >= end)
-        packet->pts =
-            FFMAX(packet->dts, av_sat_sub64(end, end_span) +
-                                   FFMIN(av_sat_sub64(packet->pts, end) / 1000, end_span - 1));
+    int64_t later = shift_of(segment, &part->tracks[part->film]);
+    int64_t dts = av_sat_sub64(packet->dts, later), pts = av_sat_sub64(packet->pts, later);
+    int64_t shown = film_time(segment, edits->shown_from);
+    packet->dts = decoding_time(segment, dts);
+    packet->duration =
+        av_sat_sub64(decoding_time(segment, av_sat_add64(dts, packet->duration)), packet->dts);
+    packet->pts = film_time(segment, pts);
+    if (hidden && pts < edits->shown_from) {
+        int64_t span = film_ticks(segment, part->hidden_us);
+        packet->pts = av_sat_add64(
+            shown, av_rescale(edits_shown_before(edits, pts), span, edits->shown_before));
+    } else if (edits->shown_before && pts == edits->shown_from) {
+        packet->pts = av_sat_add64(shown, film_ticks(segment, part->hidden_us + part->behind_us));
+    } else if (hidden && pts >= edits->shown_to) {
+        int64_t end = film_time(segment, edits->shown_to), span = film_ticks(segment, HIDDEN_US);
+        int64_t behind = av_sat_sub64(packet->pts, end) / 1000;
+        packet->pts = FFMAX(packet->dts, av_sat_sub64(end, span) + FFMIN(behind, span - 1));
+    }
 }
 
 // Writes a packet whose times are those of the segment, and frees it.
 static int mux(Segment *segment, AVPacket **packet) {
-    bool picture = (*packet)->stream_index == segment->part.film;
-    rescale_packet(&segment->part, track_of(&segment->part, *packet), *packet);
-    if (picture && segment->part.edits.hides)
+    const Track *track = track_of(&segment->part, *packet);
+    bool edited = (*packet)->stream_index == segment->part.film && segment->part.edits.hides;
+    (*packet)->stream_index = track->out->index;
+    if (edited && (*packet)->pts != AV_NOPTS_VALUE && (*packet)->dts != AV_NOPTS_VALUE)
         hide(segment, *packet);
+    else
+        rescale_packet(&segment->part, track, *packet);
+    (*packet)->flags &= ~AV_PKT_FLAG_DISCARD; // the muxer would leave it out of the lengths
     // No fragment can start there, and the muxer does not notice. Only wrong times are so far from
     // the others that the lead of the track does not help.
     int64_t time = (*packet)->dts != AV_NOPTS_VALUE ? (*packet)->dts : (*packet)->pts;
@@ -905,7 +892,6 @@ static int begin_segment(Segment *segment, uint64_t extension, const int64_t *nu
     segment->from_us = numbers[NUMBER_FROM_US];
     segment->to_time = numbers[NUMBER_TO_TIME];
     segment->to_us = numbers[NUMBER_TO_US];
-    segment->read_us = NOT_SET;
     segment->order.delay = picture_delay(part->ic->streams[part->film]);
 
     for (int i = 0; i < part->track_count && err >= 0; i++)

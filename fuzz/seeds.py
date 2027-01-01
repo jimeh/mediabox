@@ -528,7 +528,8 @@ KEYS = {
 
 # --- segment.c: its Options, its Items, and then the header of the film and its first picture ---
 
-WILD, UNEVEN, HIGH_444, DAMAGED_END, NOT_FOUND, ENDS_EARLY, HDR, HIDDEN_SOUND = 1, 2, 4, 8, 16, 32, 64, 128
+WILD, UNEVEN, HIGH_444, DAMAGED_END, NOT_FOUND, ENDS_EARLY, HDR, HIDDEN_SOUND = (1 << i for i in range(8))
+CHANGES, ONE_EARLY, FAST, JOINED = (1 << i for i in range(8, 12))
 IN_MATROSKA, IN_SAMPLES, IN_FRAGMENTS, IN_ANOTHER = range(4)
 H264, HEVC, AV1 = range(3)
 AAC, AC3, EAC3, FLAC, TRUEHD = range(5)
@@ -604,10 +605,18 @@ SEGMENT = {
         + thing(1)
         + (thing(KEY_PICTURE, 255) + thing(0, 255) * 3) * 20,
     ),
+    "sound-becomes-late": part(late=200, flags=CHANGES, items=(thing(KEY_PICTURE) + thing(0) * 7) * 40),
+    "sound-stored-early-and-very-late": part(
+        late=250, flags=ONE_EARLY, cuts=(1, 2), items=(thing(KEY_PICTURE) + thing(0) * 60) * 6
+    ),
+    "hidden-start-uneven": part(IN_SAMPLES, hidden=(9, 0), edits=1, flags=UNEVEN),
+    "hidden-start-of-a-fast-film": part(IN_SAMPLES, hidden=(9, 9), edits=1, flags=FAST, late=3),
     "hidden-start": part(IN_SAMPLES, hidden=(9, 0), edits=1),
     "hidden-end": part(IN_SAMPLES, hidden=(0, 9), edits=1, flags=HIDDEN_SOUND),
     "hidden-at-both-ends": part(IN_SAMPLES, hidden=(15, 15), edits=2, cuts=(1, 9), start=-1),
     "edit-list-in-parts": part(IN_SAMPLES, hidden=(3, 2), edits=3),
+    "edit-list-hides-between": part(IN_SAMPLES, hidden=(3, 0), edits=3, flags=JOINED),
+    "edit-list-in-parts-that-follow": part(IN_SAMPLES, edits=3, flags=JOINED | HIDDEN_SOUND),
     "edit-list-of-sound-in-parts": part(IN_SAMPLES, edits=3, flags=HIDDEN_SOUND),
     "file-ends-early": part(flags=ENDS_EARLY),
     "hdr": part(codecs=(HEVC, AAC, AC3, EAC3), flags=HDR),

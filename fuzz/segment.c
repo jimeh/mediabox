@@ -52,6 +52,11 @@ enum {
     ENDS_EARLY = 32,
     HDR = 64,           // the first picture has facts that the header lacks
     HIDDEN_SOUND = 128, // the first packet of each sound
+    CHANGES = 256,      // the sound is only stored late after the first seconds, and first early
+    ONE_EARLY = 512,    // with sound that is late, one is always early
+    FAST = 1024,        // the pictures of a film with an edit list are closer together
+    JOINED = 2048, // the parts of an edit list follow each other in the file, and one picture is
+                   // hidden between them
 };
 
 typedef struct __attribute__((packed)) Item {
@@ -102,7 +107,7 @@ static struct {
     bool hides[4];                   // something of this stream
     int64_t first_dts[4];            // of each stream
     int64_t origin;                  // the start of all that is not hidden, in microseconds
-    int64_t latest; // the most that a packet is stored behind a later one, in milliseconds
+    bool hides_between;              // an edit list with two parts hides a picture between others
 } film;
 
 static struct {
@@ -116,7 +121,6 @@ static struct {
     MOVIndexRange ranges[3];
     int next;             // packet
     bool reached, enough; // the film has passed the end, and the sound must have, too
-    bool seen[4];         // something of this stream was read
     int written, records, sent_tracks, tries;
     bool over, ended, cut;
     AVPacketSideData facts[2]; // that were added to the header
@@ -174,6 +178,8 @@ static bool has_edits(void) {
 // --- the film ---
 
 static int64_t picture_time(int64_t number) {
+    if (has_edits() && options.flags & FAST)
+        return options.start + number * (1 + options.late % 8);
     return options.start + (number * 1001 + 12) / 24; // rounded as in Matroska
 }
 
@@ -238,6 +244,7 @@ static void hide_packets(void) {
     int count = 0, first = options.hidden % 16, last_ones = options.hidden / 16;
     film.shown_from = INT64_MIN, film.shown_to = INT64_MAX;
     memset(film.hides, 0, sizeof film.hides);
+    film.hides_between = false;
     for (int i = 0; i < film.count; i++)
         if (film.packets[i].stream == film_stream())
             times[count++] = film.packets[i].pts;
@@ -247,11 +254,15 @@ static void hide_packets(void) {
     film.shown_from = times[first];
     if (last_ones)
         film.shown_to = times[count - last_ones];
+    int between = options.edits % 4 == 3 && options.flags & JOINED ? count / 2 : 0;
+    if (between > first && between < count - last_ones - 1)
+        film.hides_between = true;
     bool begun[4] = {false};
     for (int i = 0; i < film.count; i++) {
         Source *packet = &film.packets[i];
         if (packet->stream == film_stream())
-            packet->hidden = packet->pts < film.shown_from || packet->pts >= film.shown_to;
+            packet->hidden = packet->pts < film.shown_from || packet->pts >= film.shown_to ||
+                             (film.hides_between && packet->pts == times[between]);
         else
             packet->hidden = options.flags & HIDDEN_SOUND && !begun[packet->stream];
         begun[packet->stream] = true;
@@ -265,18 +276,16 @@ static bool hides(int stream) {
 
 // Whether the edit list of a track has two parts with something hidden between them.
 static bool is_unclear(int stream) {
+    if (options.flags & JOINED)
+        return stream == film_stream() && film.hides_between;
     return options.edits % 4 == 3 && hides(stream);
 }
 
 static void measure(void) {
-    int64_t read = INT64_MIN;
-    film.latest = 0;
     film.origin = film.count ? INT64_MAX : 0;
     for (int i = 0; i < film.count; i++) {
         if (!film.packets[i].hidden)
             film.origin = FFMIN(film.origin, film.packets[i].pts * 1000);
-        read = FFMAX(read, film.packets[i].pts);
-        film.latest = FFMAX(film.latest, read - film.packets[i].pts);
     }
 }
 
@@ -307,10 +316,15 @@ static bool is_late(void) {
 }
 
 // Adds the next packet of each sound, which are stored later by different times.
-static void add_late_sound(const Item *item, int64_t now) {
+static void add_late_sound(const Item *item, int64_t now, int64_t *sounds) {
     for (int stream = 0; stream < stream_count(); stream++) {
-        int64_t time = now - (int64_t)options.late * 100 * stream / 3;
-        if (stream != film_stream() && time >= options.start && !is_in_gap(stream, time))
+        bool early = (options.flags & ONE_EARLY && stream == 1) ||
+                     (options.flags & CHANGES && now < options.start + 4000LL);
+        int64_t time = early ? now + SOUND_EARLY : now - (int64_t)options.late * 100 * stream / 3;
+        if (stream == film_stream() || time < options.start || time <= sounds[stream])
+            continue;
+        sounds[stream] = time;
+        if (!is_in_gap(stream, time))
             add_packet(item, stream, time, time, true);
     }
 }
@@ -354,13 +368,13 @@ static void make_film(const Item *items, int count) {
             add_packet(item, stream, picture_time(shown) + longer,
                        picture_time(decoded++ - 1) + longer, key);
             if (is_late())
-                add_late_sound(item, picture_time(pictures + k) + longer);
+                add_late_sound(item, picture_time(pictures + k) + longer, sounds);
         }
         pictures += earlier + 1;
     }
     const Item rest = {.size = 20};
     for (int i = 0; is_late() && i < options.late * 3 && film.count <= PACKETS_MAX - 4; i++)
-        add_late_sound(&rest, picture_time(pictures + i) + longer);
+        add_late_sound(&rest, picture_time(pictures + i) + longer, sounds);
     link_packets();
     set_lengths();
     hide_packets();
@@ -378,22 +392,24 @@ static int64_t first_shown_dts(void) {
     return 0;
 }
 
-// Gives how many microseconds all pictures take that are hidden at the start: 1 ms, or 4 us for
-// each step of the shortest length.
-static int64_t expected_hidden_us(void) {
-    int64_t before = AV_NOPTS_VALUE, closest = INT64_MAX;
-    for (int i = film.first; i >= 0 && i < film.count; i++) {
+// Gives how many microseconds are between the first two pictures that are not hidden.
+static int64_t first_room_us(void) {
+    int64_t next = INT64_MAX;
+    for (int i = 0; i < film.count; i++) {
         const Source *packet = &film.packets[i];
-        if (packet->stream != film_stream())
-            continue;
-        if (before != AV_NOPTS_VALUE && packet->dts > before)
-            closest = FFMIN(closest, packet->dts - before);
-        before = packet->dts;
-        if (!packet->hidden)
-            break;
+        if (packet->stream == film_stream() && !packet->hidden && packet->pts > film.shown_from)
+            next = FFMIN(next, packet->pts);
     }
-    int64_t steps = (first_shown_dts() - film.first_dts[film_stream()]) / closest + 1;
-    return FFMAX(1000, 4 * steps);
+    return next == INT64_MAX ? INT64_MAX : (next - film.shown_from) * 1000;
+}
+
+static int64_t expected_behind_us(void) {
+    return FFMIN(1000, first_room_us() / 3);
+}
+
+// Gives how many microseconds all pictures take that are hidden at the start.
+static int64_t expected_hidden_us(void) {
+    return FFMAX(expected_behind_us(), 4 * (options.hidden % 16));
 }
 
 // Gives where the film starts, in the milliseconds of the file, if that is not behind its origin.
@@ -526,7 +542,6 @@ int seek_to(AVFormatContext **ic, uint64_t extension, int film_, KeyPlace begin,
     if (begin.time == NOT_SET && !(options.flags & NOT_FOUND))
         return 0;
     fake.next = 0;
-    memset(fake.seen, 0, sizeof fake.seen);
     for (int i = 0; i < film.key_count && begin.time != NOT_SET; i++)
         if (key_time(&film.packets[film.keys[i]]) == begin.time)
             fake.next = film.keys[i];
@@ -538,7 +553,6 @@ int seek_to(AVFormatContext **ic, uint64_t extension, int film_, KeyPlace begin,
 int seek_start(AVFormatContext **ic, uint64_t extension) {
     (void)ic, (void)extension;
     fake.next = 0;
-    memset(fake.seen, 0, sizeof fake.seen);
     return 0;
 }
 
@@ -583,7 +597,7 @@ int seek_open(AVFormatContext **result, uint64_t extension) {
     ic->streams = fake.in_list;
     ic->nb_streams = (unsigned)stream_count();
     fake.ranges[0].end = 10;
-    if (options.edits % 4 == 3)
+    if (options.edits % 4 == 3 && !(options.flags & JOINED))
         fake.ranges[1] = (MOVIndexRange){20, 30};
     for (int i = 0; i < stream_count(); i++) {
         AVStream *st = ic->streams[i] = &fake.ins[i].pub;
@@ -808,11 +822,8 @@ static void note_end(const Source *source) {
     if (!is_healthy() || to_time == NOT_SET)
         return;
     fake.reached |= source->stream == film_stream() && source->key && key_time(source) >= to_time;
-    int64_t enough = to_us / 1000 + film.latest + (SOUND_WAIT_US + EARLY_MAX_US) / 1000;
-    fake.seen[source->stream] = true;
-    for (int i = 0; i < stream_count(); i++)
-        if (!fake.seen[i] && fake.ins[i].pub.discard != AVDISCARD_ALL && !has_edits())
-            enough = FFMAX(enough, (to_us + SOUND_LATE_MAX_US) / 1000);
+    int64_t late = has_edits() ? SOUND_WAIT_US : SOUND_LATE_MAX_US;
+    int64_t enough = (to_us + late + EARLY_MAX_US) / 1000;
     fake.enough = fake.reached && source->pts - film_origin(NULL) / 1000 >= enough;
 }
 
@@ -994,7 +1005,7 @@ static void check_picture(int number) {
     if (!packet->hidden)
         check(pts == expected_time(packet->pts) +
                          (packet->pts == film.shown_from && options.hidden % 16
-                              ? expected_hidden_us() + 1000
+                              ? expected_hidden_us() + expected_behind_us()
                               : 0),
               "a picture has another time than in the original");
     else if (packet->pts < film.shown_from)

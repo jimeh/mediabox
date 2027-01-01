@@ -48,7 +48,8 @@ The harnesses also check what a sanitizer cannot see:
   once, with the same times as one segment with the whole film, and the times of decoding have to go
   on from one to the next. The lengths of the sound that the file says can be wrong by one unit, and
   then no small gap may be between two packets. The sound can be stored before its picture or behind it, in each track
-  by another time of up to 25 seconds and with gaps, and the module may not read on when it has all of it. An edit list
+  by another time of up to 25 seconds, which can change, and with gaps. The module may not read on when it has
+  all of it. An edit list
   can hide pictures at the start and at the end. Then each of these has to be in the first or the last
   millisecond, also when it is decoded at the start, and all others have the times of the original. In half of the inputs, the film and the
   numbers of the host can be anything. Then it only checks what goes to the muxer.

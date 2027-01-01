@@ -287,7 +287,7 @@ def store_apart(path, name, *seconds):
         b.place = latest = max(latest, b.time)
     for i, later in enumerate(seconds):
         for b in m.of(2 + i):
-            b.place = b.time + later * 1000
+            b.place = b.time + (later(b.time) if callable(later) else later * 1000)
     m.blocks.sort(key=lambda b: b.place)
     m.write(out(name))
 
@@ -1735,11 +1735,60 @@ def mp4_edit_list_with_a_gap():
 
 
 @group("segments")
+def mp4_edit_list_hides_between():
+    """As above, but the second part begins in the middle of a picture, which is then hidden between two others."""
+    with_edits("mp4-edit-list-hides-between.mp4", (0, 4.004), (None, 2), (96596 / 24000, 14.014), only_keys=True)
+
+
+@group("segments")
 def mp4_hidden_for_long():
     """More than a minute is hidden, because there is only one key frame."""
     long = ["-c:v", "libx264", "-preset", "veryfast", "-g", 9999, "-keyint_min", 9999, "-sc_threshold", 0]
     ff(*picture(75, size="320x180"), *long, tmp("t.mp4"))
     ff("-ss", 70, "-i", tmp("t.mp4"), "-c", "copy", out("mp4-hidden-for-long.mp4"))
+
+
+@group("segments")
+def mp4_hidden_uneven():
+    """Two hidden pictures are decoded 1/24000 s apart, as in a copy with a time that was repaired."""
+    ff(*picture(30), *sound(30), *X264, "-c:a", "aac", tmp("t.mp4"))
+    ff("-ss", 3.5, "-i", tmp("t.mp4"), "-c", "copy", tmp("cut.mp4"))
+    tables = iter(range(2))
+
+    def change(old):
+        if next(tables):
+            return old
+        count, length = struct.unpack(">II", old[8:16])
+        rows = (10, length, 1, 1, 1, 2 * length - 1, count - 12, length)
+        return hostile.words(0, 4 + (len(old) - 16) // 8, *rows) + old[16:]
+
+    Path(out("mp4-hidden-uneven.mp4")).write_bytes(replaced_boxes(Path(tmp("cut.mp4")).read_bytes(), b"stts", change))
+
+
+@group("segments")
+def mp4_hidden_fast():
+    """More pictures are hidden than have room in front of the second one that is shown."""
+    long = ["-c:v", "libx264", "-preset", "veryfast", "-g", 9999, "-keyint_min", 9999, "-sc_threshold", 0]
+    ff(*picture(7, size="320x180", rate=240), *long, tmp("t.mp4"))
+    ff("-ss", 5, "-i", tmp("t.mp4"), "-c", "copy", out("mp4-hidden-fast.mp4"))
+
+
+@group("segments")
+def sound_becomes_late():
+    """The sound is beside its picture, and after 4 s it is stored 7 s behind it."""
+    ff(*picture(40), *sound(40), *X264, "-c:a", "aac", tmp("t.mkv"))
+    store_apart(tmp("t.mkv"), "sound-becomes-late.mkv", lambda time: 7000 if time >= 4000 else 0)
+
+
+@group("segments")
+def sounds_stored_early_and_very_late():
+    """One sound is stored 0.9 s before its picture, and the other one starts late and is stored 29.5 s behind it."""
+    both = ["-map", "0:v", "-map", "1:a", "-map", "1:a"]
+    ff(*picture(60), *sound(60), *both, *X264, "-c:a", "aac", tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    m.blocks = [b for b in m.blocks if b not in m.of(3) or b.time >= 5800]
+    m.write(tmp("starts-late.mkv"))
+    store_apart(tmp("starts-late.mkv"), "sounds-stored-early-and-very-late.mkv", -0.9, 29.5)
 
 
 @group("segments")

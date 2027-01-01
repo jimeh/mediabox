@@ -241,13 +241,20 @@ FragmentSource fragments_read_end(const AVFormatContext *ic, StreamFacts *facts)
 typedef struct Edits {
     bool hides;   // some packets are only there for the decoder, and have AV_PKT_FLAG_DISCARD
     bool unclear; // it has several parts that do not simply follow each other
-    // The first time of a hidden packet, the first of another one, and the first of a hidden one
-    // that is behind all others. INT64_MAX if there is none.
-    int64_t hidden_from, shown_from, shown_to;
-    // When the first packet is decoded, when the first one that is not hidden is, and how many
-    // steps of the shortest length fit between them.
-    int64_t first, decoded_from, hidden_steps;
+    // The first time of a packet that is not hidden and of the next such packet, and the first of a
+    // hidden one that is behind all others. INT64_MAX if there is none.
+    int64_t shown_from, shown_next, shown_to;
+    // When the first packet that is not hidden is decoded.
+    int64_t decoded_from;
+    // How many packets are hidden in front of that, in the order of decoding, and how many in front
+    // of shown_from, in the order of showing. More than EDITS_HIDDEN_MAX are counted as one more.
+    int decoded_before, shown_before;
 } Edits;
+enum { EDITS_HIDDEN_MAX = 5000 };
+// Gives how many of these packets are decoded, or shown, before this time. Only for the track that
+// edits_read() had last.
+int edits_decoded_before(const Edits *edits, int64_t time);
+int edits_shown_before(const Edits *edits, int64_t time);
 // Without an edit list that FFmpeg has applied to all packets, nothing is hidden or unclear.
 Edits edits_read(const AVFormatContext *ic, AVStream *st);
 
