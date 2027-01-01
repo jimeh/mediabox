@@ -23,6 +23,8 @@ const (
 	ReasonOutput Reason = "output"
 	// ReasonStorage means that Source.ReadAt failed or returned too little.
 	ReasonStorage Reason = "storage"
+	// ReasonWriter means that the io.Writer of the caller failed or wrote too little.
+	ReasonWriter Reason = "writer"
 	// ReasonOutside means that the module asked for bytes that are not in the
 	// file. FFmpeg never does this, whatever the file contains.
 	ReasonOutside Reason = "outside"
@@ -55,7 +57,7 @@ const (
 // Error is the error of a run, or of New if nothing could be started. Its text
 // has nothing from the file, no path and nothing that the storage said. Those
 // can be in the error that it wraps, which errors.Is and errors.As find, such as
-// context.Canceled or the error of Source.ReadAt.
+// context.Canceled or the error of Source.ReadAt or of the caller's io.Writer.
 type Error struct {
 	// Reason is never empty.
 	Reason Reason
@@ -104,6 +106,8 @@ func (r Reason) text() string {
 		return "the run has more output than its limit"
 	case ReasonStorage:
 		return "the file could not be read"
+	case ReasonWriter:
+		return "the result could not be written"
 	case ReasonOutside:
 		return "the module asked for bytes outside of the file"
 	case ReasonInvalid:

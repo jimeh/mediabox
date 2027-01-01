@@ -125,16 +125,16 @@ func acceptable(reason mediabox.Reason) bool {
 		mediabox.ReasonWork, mediabox.ReasonTime:
 		return true
 	case mediabox.ReasonTrap, mediabox.ReasonCrash, mediabox.ReasonProtocol, mediabox.ReasonOutside,
-		mediabox.ReasonStart, mediabox.ReasonStorage, mediabox.ReasonCanceled, mediabox.ReasonClosed:
+		mediabox.ReasonStart, mediabox.ReasonStorage, mediabox.ReasonWriter, mediabox.ReasonCanceled, mediabox.ReasonClosed:
 	}
 	return false
 }
 
 // exceeded says if a run took more than its limits allow. A run ends a little
-// after its time is over, and the machine can be busy.
+// after its time is over, and the machine can be busy. took is only the time of this run.
 func exceeded(r mediabox.Report, took time.Duration) bool {
 	const late = 2 * time.Second
 	return r.PeakMemory > r.Limits.Memory || r.ReadBytes > r.Limits.ReadBytes || r.Requests > r.Limits.Requests ||
 		r.OutputBytes > r.Limits.Output || r.Work > r.Limits.Work+late || took > r.Limits.Total+late ||
-		took-r.Storage > r.Limits.Work+late
+		took-r.Storage-r.Writing > r.Limits.Work+late
 }

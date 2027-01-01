@@ -122,6 +122,17 @@ static void try_picture(AVStream *st, StreamFacts *facts, const AVPacket *packet
     av_frame_unref(frame);
 }
 
+int picture_read(AVStream *st, StreamFacts *facts, const AVPacket *packet) {
+    facts->wants_picture = can_have_hidden_facts(st->codecpar);
+    AVFrame *frame = av_frame_alloc();
+    if (!frame)
+        return AVERROR(ENOMEM);
+    try_picture(st, facts, packet, frame);
+    avcodec_free_context(&facts->decoder);
+    av_frame_free(&frame);
+    return 0;
+}
+
 int pictures_read(AVFormatContext *ic, StreamFacts *facts, bool *read_to_end) {
     for (unsigned i = 0; i < ic->nb_streams && i < MAX_STREAMS; i++) {
         const AVStream *st = ic->streams[i];

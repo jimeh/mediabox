@@ -13,13 +13,14 @@
 </div>
 
 mediabox is a Go package that tells you what is in a media file: its streams,
-codecs, sizes, colours, HDR data, frame rates, durations and more. FFmpeg reads
-the file, but you need neither an FFmpeg installation nor cgo.
+codecs, sizes, colours, HDR data, frame rates, durations and more. It can also cut
+a film into segments for HLS. FFmpeg reads the file, but you need neither an FFmpeg
+installation nor cgo.
 
 FFmpeg understands nearly every media file, but it is a large C code base with a
 long history of faults that a crafted file can exploit. mediabox therefore
 compiles FFmpeg to WebAssembly. The code that reads a file can only ask for bytes
-of that one file and return small records, which mediabox checks. It has no
+of that one file and return records, which mediabox checks. It has no
 access to other files, the network, the environment or the clock, and it is
 stopped when it reaches a limit.
 
@@ -30,6 +31,9 @@ stopped when it reaches a limit.
   picture or sound data.
 - **List key frames.** Get the time and position of every key frame of a film. If the
   file has an index, that often needs only a small part of the file.
+- **Make segments for streaming.** Copy the part of an MP4 or Matroska film between two key
+  frames into fragmented MP4, without converting it, and write the one header that fits all
+  segments.
 - **Read from anywhere.** A source is one function that reads a range of bytes,
   so a file can be on disk, in an object store or somewhere else.
 - **Set limits.** You control how much memory, input, output and time each run
@@ -140,12 +144,13 @@ mediabox probe film.mkv
 ## Limits
 
 Each run ends when it reaches one of its limits, and `Report.Reason` says which.
-You can set them for each run in `ProbeOptions`, `PacketOptions` and
-`KeyFrameOptions`. The defaults are enough to probe nearly every file, but `Packets`
-reads the whole file and needs higher ones for all but small files. `KeyFrames` has
-[defaults of its own](docs/key-frames.md#limits), which grow with the size of the file.
+You can set them for each run in its options. The defaults are enough to probe nearly
+every file, but `Packets` reads the whole file and needs higher ones for all but small
+files. [`KeyFrames`](docs/key-frames.md#limits) and
+[`WriteSegment`](docs/segments.md#limits) have defaults of their own, which grow with
+the size of the file.
 
-These are the defaults of `Probe` and `Packets`:
+These are the defaults of `Probe`, `Packets` and `WriteHeader`:
 
 | Limit | Default | What it covers |
 | --- | --- | --- |
@@ -153,7 +158,7 @@ These are the defaults of `Probe` and `Packets`:
 | `ReadBytes` | 64 MiB | The bytes read from the source |
 | `Requests` | 1,000 | The calls of `Source.ReadAt` |
 | `Output` | 8 MiB | Everything that the module returns |
-| `Work` | 30 seconds | The time without waiting for the source |
+| `Work` | 30 seconds | The time without waiting for the source or your `io.Writer` |
 | `Total` | 5 minutes | The whole time |
 
 mediabox does not limit how many runs there are at the same time. Your program
@@ -165,6 +170,8 @@ limit and 160 MiB more from your process.
 - [API reference](https://pkg.go.dev/github.com/jimeh/mediabox)
 - [What the facts mean](docs/probing.md), and where they differ from `ffprobe`
 - [Key frames](docs/key-frames.md): where they come from, and what listing them costs
+- [Segments](docs/segments.md): what is in them, what they cost, and **how to serve them
+  safely**
 - [Design](docs/design.md): how the isolation works, and what it does not protect
   against
 - [Build and delivery](docs/build.md): how to get, build and pin the files, and

@@ -12,7 +12,7 @@ import (
 )
 
 // Version is the version of the protocol, which both sides must share.
-const Version = 2
+const Version = 3
 
 // Limits of the protocol.
 const (
@@ -37,9 +37,15 @@ const (
 	// stream, and 1 if key frames came from the index of the file, else 0.
 	KeyFramesFromSize = 8
 	// KeyFrameSize is the size of one key frame in a RecordKeyFrames: its time in
-	// microseconds after the start of the file, its time in units of the stream, and
-	// its position in the file or -1.
-	KeyFrameSize = 24
+	// microseconds after the start of the file, its time in units of the stream, its
+	// position in the file or -1, and the place of its fragment in an MP4 file or -1.
+	KeyFrameSize = 32
+	// PartStreamSize is the size of the number of one stream in a RecordPart. The first
+	// one is the film, and the others are the sound in the order of their numbers.
+	PartStreamSize = 4
+	// PartEndSize is the size of a RecordPartEnd: how many packets were refused, and 1
+	// if reading failed before the end of the part, else 0.
+	PartEndSize = 12
 	// MaxParameters is the largest number of parameters of a job.
 	MaxParameters = 32
 
@@ -89,9 +95,10 @@ const (
 type RecordKind uint8
 
 // The first six are objects of JSON, and the others are binary. RecordTimeBase,
-// RecordKeyFramesFrom, and each packet or key frame in RecordPackets and
-// RecordKeyFrames have fixed sizes. RecordCodecHeader has a head and
-// then a part of the header, or nothing if there is none or if it is left out.
+// RecordKeyFramesFrom, RecordPartEnd, and each packet, key frame or stream in
+// RecordPackets, RecordKeyFrames and RecordPart have fixed sizes. RecordCodecHeader
+// has a head and then a part of the header, or nothing if there is none or if it is
+// left out. RecordMedia has the next bytes of MP4, between the other two of a part.
 const (
 	RecordFile RecordKind = iota + 1
 	RecordStream
@@ -104,6 +111,9 @@ const (
 	RecordCodecHeader
 	RecordKeyFramesFrom
 	RecordKeyFrames
+	RecordPart
+	RecordMedia
+	RecordPartEnd
 )
 
 // Job is what the module shall do.
@@ -116,7 +126,23 @@ const (
 	JobPackets
 	// JobKeyFrames has one parameter, the number of the film or NotSet.
 	JobKeyFrames
+	// JobHeader has the number of the film or NotSet, and SoundSets numbers with one
+	// bit for each stream whose sound is wanted, the lowest for stream 0.
+	JobHeader
+	// JobSegment has the same and then, where NotSet is none:
+	//   - the time, position and fragment of the key frame where reading starts,
+	//   - the time and position of the key frame at the start, 1 if the list has that
+	//     time more than once and else 0, and the time in microseconds from which
+	//     there is sound,
+	//   - the time of the key frame behind the segment, and the time in microseconds
+	//     up to which there is sound,
+	//   - how many microseconds later than that sound can be stored, and
+	//   - the number of the first fragment.
+	JobSegment
 )
+
+// SoundSets is how many numbers have a bit for each stream.
+const SoundSets = MaxStreams / 64
 
 // NotSet is the value of a parameter that the caller did not set.
 const NotSet = math.MinInt64

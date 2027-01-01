@@ -7,13 +7,14 @@ from pathlib import Path
 # --- host.c: a byte of flags, the frame that starts the run, and the answers ---
 
 SEND_EARLY, CLOSE_EARLY, FILL_LAST = 1, 2, 4
+VERSION = 3  # of the protocol
 
 
 def frame(kind, payload, size=None):
     return kind + struct.pack("<I", len(payload) if size is None else size) + payload
 
 
-def start(size, version=2, job=1, pages=64, more=b""):
+def start(size, version=VERSION, job=1, pages=64, more=b""):
     return frame(b"S", struct.pack("<HBBIQQQQ", version, job, 0, pages, size, 0, 1 << 30, 1000) + more)
 
 
@@ -65,16 +66,16 @@ HOST = {
     "too-little-memory": bytes(1) + start(1, pages=1),
     "other-version": bytes(1) + start(1, version=1, more=bytes(100)),
     "start-too-long": bytes(1) + start(1, more=b"0"),
-    "start-far-too-long": bytes([FILL_LAST]) + frame(b"S", b"\2\0", 1025),
-    "start-filled-from-the-version-on": bytes([FILL_LAST]) + frame(b"S", b"\2", 256),
-    "start-too-short": bytes(1) + frame(b"S", b"\2"),
+    "start-far-too-long": bytes([FILL_LAST]) + frame(b"S", bytes([VERSION, 0]), 1025),
+    "start-filled-from-the-version-on": bytes([FILL_LAST]) + frame(b"S", bytes([VERSION]), 256),
+    "start-too-short": bytes(1) + frame(b"S", bytes([VERSION])),
     "start-cut-off": bytes(1) + start(1)[:20],
     "no-start": bytes(1),
 }
 
 # --- fragments.c: an MP4 file, and its Options ---
 
-NOT_MOV, HAS_DEFAULTS, NO_TIMES, LAST_TIMES, KEYS_FAIL, READS_HEADS, OPEN_AGAIN = 1, 2, 4, 8, 32, 64, 128
+NOT_MOV, HAS_DEFAULTS, NO_TIMES, LAST_TIMES, KEYS_FAIL, READS_HEADS, OPEN_AGAIN, ENDS = 1, 2, 4, 8, 32, 64, 128, 256
 
 
 def options(
@@ -89,9 +90,10 @@ def options(
     hole_at=0,
     jump=700,
     answer_max=0,
+    go_to=0,
 ):
     return struct.pack(
-        "<8BHIH",
+        "<6BHBHIHI",
         requests,
         blocks,
         last_answer,
@@ -103,6 +105,7 @@ def options(
         hole_at,
         jump,
         answer_max,
+        go_to,
     )
 
 
@@ -316,6 +319,19 @@ FRAGMENTS = {
     "samples-only-key-frames-empty-list": START + options(jump=27),
     "samples-marked-and-empty-list": START + options(jump=23),
     "key-frames-not-sent": THREE + options(flags=KEYS_FAIL),
+    "goes-to-a-fragment": THREE + options(go_to=LAST),
+    "goes-to-a-fragment-without-a-time": START
+    + b"".join(fragments(3, timed=lambda n: n == 0))
+    + options(go_to=len(START + b"".join(fragments(1)))),
+    "goes-to-a-fragment-that-was-read": THREE + options(go_to=500),
+    "ends": THREE + options(flags=ENDS, go_to=LAST, jump=LAST << 6),
+    "ends-behind-the-last-sample": THREE + options(flags=ENDS, go_to=LAST - 1, jump=LAST << 6),
+    "ends-in-a-head": THREE[: LAST + 40] + options(flags=ENDS, go_to=LAST - 1, jump=LAST << 6),
+    "ends-in-a-sample": THREE + options(flags=ENDS, go_to=LAST, jump=LAST << 6 | 1000),
+    "goes-to-no-fragment": THREE + options(go_to=LAST + 1),
+    "goes-behind-the-end": THREE + options(go_to=1 << 30),
+    "goes-in-front-of-the-start": THREE + options(go_to=1 << 31),
+    "goes-to-a-far-place": FAR + options(hole_bits=HOLE, hole_at=len(FAR), go_to=1 << 20),
     "nothing": options(streams=0),
 }
 
@@ -510,7 +526,100 @@ KEYS = {
     ),
 }
 
-for fuzzer, seeds in {"host": HOST, "fragments": FRAGMENTS, "keys": KEYS}.items():
+# --- segment.c: its Options, its Items, and then the header of the film and its first picture ---
+
+WILD, UNEVEN, HIGH_444, DAMAGED_END, NOT_FOUND, ENDS_EARLY, HDR = 1, 2, 4, 8, 16, 32, 64
+IN_MATROSKA, IN_SAMPLES, IN_FRAGMENTS, IN_ANOTHER = range(4)
+H264, HEVC, AV1 = range(3)
+AAC, AC3, EAC3, FLAC, TRUEHD = range(5)
+KEY_PICTURE, EARLIER_ONES, SAME_BLOCK = 4, 8, 32
+
+
+def part(
+    format=IN_MATROSKA, codecs=(H264, AAC, AC3, EAC3), film=0, streams=4, wanted=15, cuts=(2, 5), flags=0, records=0,
+    fails_at=0, error=0, special=0, start=0, items=None, head=b"", picture=b"",
+):  # fmt: skip
+    values = [flags, format, streams - 1, film, *codecs, wanted, *cuts, records, fails_at, error, special]
+    values += [len(head), len(picture), start]
+    return struct.pack("<H15BHi", *values) + (film_and_sound() if items is None else items) + head + picture
+
+
+def thing(kind, length=0, offset=0, size=20):
+    return struct.pack("<BBhH", kind, length, offset, size)
+
+
+def film_and_sound(groups=10, size=20, first=0, offset=300, later=None):
+    """Key frames with 2 pictures that are shown before them, a few more behind them, and sound."""
+    done = b""
+    for _ in range(groups):
+        done += thing(first | KEY_PICTURE | 2 * EARLIER_ONES, 9, size=size)
+        for stream in range(4):
+            if stream != first:
+                done += (
+                    thing(stream, 0, offset)
+                    + thing(stream | SAME_BLOCK, 0, offset)
+                    + thing(stream, 0, -(later or offset))
+                )
+        done += thing(first | EARLIER_ONES, 3, size=size) * 7
+    return done
+
+
+def unit(data):
+    return struct.pack(">I", len(data)) + data
+
+
+HEVC_HEAD = b"\1" + bytes(20) + b"\3\0"
+HEVC_SETS = b"".join(unit(bytes([kind << 1, 1]) + b"set") for kind in (32, 33, 34, 39, 1))
+AVC_HEAD = b"\1\xf4\0\x1f\3\0\0"
+X264_NOTE = unit(b"\6\5\xff\x10" + b"u" * 16 + b"x264 - core 148") + unit(b"\x65picture")
+
+SEGMENT = {
+    "matroska": part(),
+    "samples": part(IN_SAMPLES),
+    "fragments": part(IN_FRAGMENTS),
+    "another-format": part(IN_ANOTHER),
+    "starts-late": part(start=7000),
+    "starts-early": part(start=-5000),
+    "film-behind-the-sound": part(film=2, codecs=(AC3, AAC, HEVC, FLAC), items=film_and_sound(first=2)),
+    "without-sound": part(wanted=0),
+    "sound-that-is-left-out": part(codecs=(AV1, TRUEHD, AAC, FLAC)),
+    "sound-stored-early": part(items=film_and_sound(offset=899)),
+    "sounds-stored-apart": part(
+        items=b"".join(
+            thing(KEY_PICTURE) + thing(1, 0, 850) + thing(2, 0, -2800) + thing(3, 0, -10) + thing(0) * 7
+            for _ in range(20)
+        )
+    ),
+    "file-ends-early": part(flags=ENDS_EARLY),
+    "hdr": part(codecs=(HEVC, AAC, AC3, EAC3), flags=HDR),
+    "sound-without-a-packet": part(items=thing(KEY_PICTURE) * 90),
+    "uneven": part(flags=UNEVEN),
+    "large": part(items=film_and_sound(size=30000)),
+    "sets-in-the-picture": part(codecs=(HEVC, AAC, AC3, EAC3), head=HEVC_HEAD, picture=HEVC_SETS),
+    "sets-missing": part(codecs=(HEVC, AAC, AC3, EAC3), head=HEVC_HEAD, picture=unit(b"\2picture")),
+    "sets-cut-off": part(codecs=(HEVC, AAC, AC3, EAC3), head=HEVC_HEAD, picture=HEVC_SETS[:-30]),
+    "note-of-x264": part(flags=HIGH_444, head=AVC_HEAD, picture=X264_NOTE),
+    "note-behind-sound": part(
+        flags=HIGH_444,
+        head=AVC_HEAD,
+        picture=X264_NOTE,
+        cuts=(1, 3),
+        items=b"".join(thing(1, 0, 850) + thing(2, 0, 700) + thing(KEY_PICTURE) + thing(0) * 7 for _ in range(12)),
+    ),
+    "note-cut-off": part(flags=HIGH_444, head=AVC_HEAD, picture=X264_NOTE[:20]),
+    "encrypted": part(special=40),
+    "muxer-refuses": part(fails_at=20),
+    "muxer-fails": part(fails_at=20, error=1),
+    "muxer-has-no-memory": part(fails_at=20, error=2),
+    "run-ends": part(records=1),
+    "run-ends-at-the-end": part(records=2),
+    "damaged-end": part(flags=DAMAGED_END),
+    "another-place": part(flags=NOT_FOUND),
+    "anything": part(flags=WILD, items=b"".join(thing(i * 29 % 256, i * 7 % 64, i * 997 - 9999) for i in range(40))),
+    "nothing": part(items=b""),
+}
+
+for fuzzer, seeds in {"host": HOST, "fragments": FRAGMENTS, "keys": KEYS, "segment": SEGMENT}.items():
     folder = Path(sys.argv[1], fuzzer)
     folder.mkdir(parents=True, exist_ok=True)
     for name, seed in seeds.items():

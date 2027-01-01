@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Configures FFmpeg for WebAssembly in the current directory, with only what reading needs: no
-# muxer, encoder, protocol or device.
+# Configures FFmpeg for WebAssembly in the current directory, with only what reading files and
+# copying parts of them to MP4 needs: no encoder, protocol or device, and no other muxer.
 #   configure-ffmpeg.sh <source of FFmpeg> <directory of the build>
 set -euo pipefail
 source=$1 work=$2
@@ -43,6 +43,7 @@ sdk=/opt/wasi-sdk/bin
   --enable-demuxer="$(join "${demuxers[@]}")" \
   --enable-decoder="$(join "${video_decoders[@]}" "${audio_decoders[@]}")" \
   --enable-parser="$(join "${parsers[@]}")" --enable-bsf=extract_extradata \
+  --enable-muxer=mp4 \
   >configure.txt 2>&1 || {
     tail -n 30 configure.txt ffbuild/config.log
     exit 1

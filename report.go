@@ -39,12 +39,17 @@ type Report struct {
 	ReadBytes int64
 	// OutputBytes is what counted for Limits.Output.
 	OutputBytes int64
-	// Total is the time that the run took, which is Work and Storage together.
+	// WrittenBytes is how much the caller's io.Writer took. Nothing of it can be used
+	// if there was an error.
+	WrittenBytes int64
+	// Total is the time that the run took, which is Work, Storage and Writing together.
 	Total time.Duration
-	// Work is the time without waiting for Source.ReadAt.
+	// Work is the time without waiting for Source.ReadAt or the caller's io.Writer.
 	Work time.Duration
 	// Storage is the time that the run waited for Source.ReadAt.
 	Storage time.Duration
+	// Writing is the time that the run waited for the caller's io.Writer.
+	Writing time.Duration
 	// PeakMemory is the largest memory of the module in bytes, or -1 if it is not
 	// known, as after the native program was stopped.
 	PeakMemory int64

@@ -117,6 +117,7 @@ type (
 		Size     string `json:"size"`
 		Position string `json:"pos"`
 		Flags    string `json:"flags"`
+		Hash     string `json:"data_hash"`
 	}
 )
 

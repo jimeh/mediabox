@@ -31,6 +31,7 @@ enum {
 enum { EXIT_PARENT_GONE = 3, EXIT_BAD_FRAME = 4 };
 
 enum {
+    PROTOCOL_VERSION = 3,
     HEAD_LENGTH = 5,
     ANSWER_MAX = 256 << 10,
     START_LENGTH = 40, // without its parameters
@@ -185,7 +186,7 @@ static void send_start(Parent *parent) {
         uint32_t length = get_length(head);
         // A second byte that is not there can be filled with a zero.
         bool ends_early = rest == HEAD_LENGTH + 1 && parent->fill;
-        bool same_version = rest > HEAD_LENGTH && head[5] == 2 &&
+        bool same_version = rest > HEAD_LENGTH && head[5] == PROTOCOL_VERSION &&
                             (ends_early || (rest > HEAD_LENGTH + 1 && !head[6]));
         parent->wrong =
             head[0] != 'S' || length < 2 || length > 1024 ||

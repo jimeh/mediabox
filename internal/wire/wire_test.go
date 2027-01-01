@@ -12,12 +12,12 @@ import (
 // The other side of the pipe is written in C, so these bytes are fixed.
 func TestLayout(t *testing.T) {
 	start := Start{
-		Version: 2, Job: JobPackets, Flags: FlagTags, MaxPages: 0x1000, Size: 0x0102030405060708,
+		Version: Version, Job: JobPackets, Flags: FlagTags, MaxPages: 0x1000, Size: 0x0102030405060708,
 		Extension: 't' | 's'<<8, ReadBytes: 3, Requests: 4,
 	}
 	keys := start
 	keys.Job, keys.Parameters = JobKeyFrames, []int64{NotSet, 5}
-	hello := Hello{Version: 2, Status: StatusLimitTooLow, InitialPages: 0x20, FFmpeg: "9.1"}
+	hello := Hello{Version: Version, Status: StatusLimitTooLow, InitialPages: 0x20, FFmpeg: "9.1"}
 	hello.Module[0], hello.Module[31] = 0xaa, 0xbb
 	read := Read{Offset: -2, Length: 0x40000}
 	end := End{GrowthRefused: true, Code: -48, PeakPages: 0x1234}
@@ -27,9 +27,9 @@ func TestLayout(t *testing.T) {
 		got  []byte
 		want string
 	}{
-		{"start", start.Encode(), "02000201" + "00100000" + "0807060504030201" + "7473000000000000" + "0300000000000000" + "0400000000000000"},
-		{"start with parameters", keys.Encode(), "02000301" + "00100000" + "0807060504030201" + "7473000000000000" + "0300000000000000" + "0400000000000000" + "0000000000000080" + "0500000000000000"},
-		{"hello", hello.Encode(), "02000200" + "20000000" + "aa" + string(bytes.Repeat([]byte("00"), 30)) + "bb" + "392e31"},
+		{"start", start.Encode(), "03000201" + "00100000" + "0807060504030201" + "7473000000000000" + "0300000000000000" + "0400000000000000"},
+		{"start with parameters", keys.Encode(), "03000301" + "00100000" + "0807060504030201" + "7473000000000000" + "0300000000000000" + "0400000000000000" + "0000000000000080" + "0500000000000000"},
+		{"hello", hello.Encode(), "03000200" + "20000000" + "aa" + string(bytes.Repeat([]byte("00"), 30)) + "bb" + "392e31"},
 		{"read", read.Encode(), "feffffffffffffff" + "00000400"},
 		{"end", end.Encode(), "00010000" + "d0ffffff" + "34120000"},
 	} {

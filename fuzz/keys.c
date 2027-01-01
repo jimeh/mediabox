@@ -1,7 +1,7 @@
-// Fuzzes module/keys.c. An input has Options and a list of Items, which are the packets of the
-// film with what the index of the file says about them. FFmpeg is a stand-in that gives them back,
-// and that treats its index as the real one does. The index moves in the memory with every call, so
-// that a pointer into it that is used too long is a fault.
+// Fuzzes module/keys.c and module/film.c. An input has Options and a list of Items, which are the
+// packets of the film with what the index of the file says about them. FFmpeg is a stand-in that
+// gives them back, and that treats its index as the real one does. The index moves in the memory
+// with every call, so that a pointer into it that is used too long is a fault.
 //
 // The right list is made by reading the same file from start to end. A list that does not use the
 // index has to be equal. One that uses it has to be equal if the index is right. If it is wrong,
@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../module/film.c"
 #include "../module/keys.c"
 
 _Static_assert(sizeof(void *) == 4 && sizeof(size_t) == 4 && sizeof(long) == 4 &&
@@ -149,6 +150,15 @@ static int64_t start_of_file(void) {
     return options.flags & ANY_TIMES ? (int64_t)((uint64_t)start << 32) : start;
 }
 
+static bool is_format(Format format) {
+    static const Format formats[] = {FORMAT_MATROSKA, FORMAT_MP4, FORMAT_AVI, FORMAT_OTHER};
+    return formats[options.format % 4] == format;
+}
+
+static bool is_fragmented(void) {
+    return is_format(FORMAT_MP4) && options.flags & SPLIT;
+}
+
 // --- the host ---
 
 int32_t mediabox_record(int32_t kind, const void *data, int32_t length) {
@@ -176,6 +186,9 @@ int32_t mediabox_record(int32_t kind, const void *data, int32_t length) {
             check(us == av_sat_sub64(shown, usable ? start : 0),
                   "this is not the time after the start of the file");
             check(key.position >= -1 && key.position < input_size(), "this is not in the file");
+            int64_t fragment = (int64_t)AV_RL64(p + i + 24);
+            check(fragment == (is_fragmented() && key.position >= 0 ? key.position : -1),
+                  "this is another fragment");
             check(sent.length < 2 * ITEMS_MAX, "there are more key frames than packets");
             sent.list[sent.length++] = key;
         }
@@ -197,19 +210,17 @@ bool stream_is_moving(const AVStream *st) {
     return st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO;
 }
 
-static bool is_format(Format format) {
-    static const Format formats[] = {FORMAT_MATROSKA, FORMAT_MP4, FORMAT_AVI, FORMAT_OTHER};
-    return formats[options.format % 4] == format;
-}
-
-static bool is_fragmented(void) {
-    return is_format(FORMAT_MP4) && options.flags & SPLIT;
-}
-
 bool fragments_possible(const AVFormatContext *ic) {
     (void)ic;
     check(is_format(FORMAT_MP4), "this is no MP4 file");
     return is_fragmented();
+}
+
+// Each picture is at the start of its own one.
+int64_t fragments_place(const AVFormatContext *ic, int64_t position) {
+    (void)ic;
+    check(is_format(FORMAT_MP4), "this is no MP4 file");
+    return is_fragmented() && position >= 0 ? position : -1;
 }
 
 SampleTable fragments_sample_table(const AVFormatContext *ic, const AVStream *st) {
