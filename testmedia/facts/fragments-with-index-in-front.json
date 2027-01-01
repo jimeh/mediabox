@@ -1,0 +1,31 @@
+{
+  "Format": "mov,mp4,m4a,3gp,3g2,mj2",
+  "Start": "0.083000",
+  "Duration": "7202.160000",
+  "DurationFrom": "tail",
+  "Streams": [
+    {
+      "Kind": "video",
+      "Codec": "h264",
+      "Profile": "High",
+      "Level": 13,
+      "TimeBase": "1/16000",
+      "Start": "0.000000",
+      "Duration": "7202.160000",
+      "End": "7202.160000",
+      "Dispositions": [
+        "default"
+      ],
+      "Video": {
+        "Width": 320,
+        "Height": 180,
+        "SampleAspectRatio": "1/1",
+        "FrameRate": "24000/1001",
+        "PixelFormat": "yuv420p",
+        "Depth": 8,
+        "FieldOrder": "progressive",
+        "KeyFrame": true
+      }
+    }
+  ]
+}

@@ -199,6 +199,15 @@ def boxes(d, o=0, end=None):
         o += size
 
 
+def boxes_of_file(f):
+    """Each box of an open file as its type and size, without reading what is in it."""
+    while head := f.read(8):
+        size = int.from_bytes(head[:4], "big")
+        assert size >= 8
+        yield head[4:], size
+        f.seek(size - 8, 1)
+
+
 def box(kind, *body):
     body = b"".join(body)
     return struct.pack(">I", len(body) + 8) + kind + body

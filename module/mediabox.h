@@ -97,11 +97,10 @@ void log_read_error(int err);
 // --- io.c ---
 
 void input_start(int64_t size, int64_t read_bytes, int64_t requests);
-// Opens the file. Packets were not read yet. The extension is the one that run() gets. With
-// whole_index, FFmpeg reads the head of every fragment of an MP4 file for its index, unless the
-// file has an index of its fragments. After an error, the result is NULL and the file can be opened
-// again, as after input_close().
-int input_open(AVFormatContext **result, uint64_t extension, bool whole_index);
+// Opens the file. Packets were not read yet. The extension is the one that run() gets. Of an MP4
+// file in fragments, FFmpeg has then only read the first ones. After an error, the result is NULL
+// and the file can be opened again, as after input_close().
+int input_open(AVFormatContext **result, uint64_t extension);
 // Closes it, so that it can be opened again. What was read still counts for the limits.
 void input_close(AVFormatContext **ic);
 // Whether FFmpeg reads the file as this format.
@@ -110,6 +109,9 @@ bool input_is(const AVFormatContext *ic, const char *name);
 void input_start_extra(void);
 // Makes FFmpeg read on after a read has failed or the end was reached.
 void input_reset(AVFormatContext *ic);
+// Makes FFmpeg jump over what it does not need again. When it opens an MP4 file whose film and
+// sound are far apart, it decides to read through up to 8 MiB instead.
+void input_expect_jumps(AVFormatContext *ic);
 // Whether every read worked, or every one since input_start_extra().
 bool input_complete(void);
 int64_t input_size(void);
@@ -155,6 +157,10 @@ typedef enum SampleTable {
 } SampleTable;
 // Says what the header of an MP4 file knows about the samples of a track.
 SampleTable fragments_sample_table(const AVFormatContext *ic, const AVStream *st);
+// Says if FFmpeg has read the heads of all fragments, after it gave this error instead of a packet
+// of the track. If not, one is damaged or not completely in the file. Afterwards, FFmpeg only knows
+// the samples that it has read, and ignores an index of the fragments.
+bool fragments_heads_read(AVFormatContext *ic, const AVStream *st, int err);
 
 typedef enum FragmentSource {
     FRAGMENTS_UNKNOWN, // the limits ended the search, or a fragment does not say its time

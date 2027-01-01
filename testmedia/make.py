@@ -81,6 +81,7 @@ def sound(seconds, channels=2, rate=48000, lowest=110):
 
 
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-g", 48, "-bf", 2]
+LARGE_VIDEO = [*X264, "-sc_threshold", 0, "-b:v", "800k"]
 
 
 def x265(params, keyint=48):
@@ -874,6 +875,26 @@ def fragments_with_index():
     two_hours("fragments-with-index.mp4", "")
 
 
+def index_in_front(seconds_per_fragment, *more, name):
+    """Gives the boxes. The data of a fragment is large, and it has other key frames than its first picture."""
+    flags = f"{FRAGMENTS}+global_sidx+skip_trailer"
+    ff(*more, "-frag_duration", seconds_per_fragment * 1000000, "-movflags", flags, out(name))
+    with open(out(name), "rb") as f:
+        found = list(boxes_of_file(f))
+    kinds = [kind for kind, _ in found]
+    assert b"sidx" in kinds[: kinds.index(b"moof")] and b"mfra" not in kinds, kinds[:9]
+    return found
+
+
+@group("long")
+def fragments_with_index_in_front():
+    film = ["-c:v", "libx264", "-preset", "veryfast", "-g", 120, "-bf", 2, "-b:v", "300k"]
+    ff(*picture(60, "320x180"), *film, tmp("t.mkv"))
+    copies = ("-stream_loop", 119, "-i", tmp("t.mkv"), "-c", "copy")
+    found = index_in_front(10, *copies, name="fragments-with-index-in-front.mp4")
+    assert 700 < sum(kind == b"moof" for kind, _ in found) < 740
+
+
 def fragmented(*more, seconds=60, sound_seconds=60, kind=None, flags="+skip_trailer"):
     """A file of one minute with fragments of 2 seconds."""
     ff(
@@ -1112,6 +1133,21 @@ def avi_index_last_too_late():
 def fragments_unknown_box_in_front():
     d = fragmented(flags="+global_sidx+skip_trailer")
     store("fragments-unknown-box-in-front.mp4", box(b"pdin", bytes(4)) + d)
+
+
+@group("keys")
+def fragments_keys_inside():
+    """A key frame every 2 seconds, and a fragment every 5."""
+    found = index_in_front(5, *picture(60, "320x180"), *LARGE_VIDEO, name="fragments-keys-inside.mp4")
+    assert sum(kind == b"moof" for kind, _ in found) == 12 and [k for k, _ in found].count(b"sidx") == 1
+
+
+@group("keys")
+def fragments_keys_inside_with_sound():
+    """The same with sound, so there are two indexes."""
+    name = "fragments-keys-inside-with-sound.mp4"
+    found = index_in_front(5, *picture(60, "320x180"), *sound(60), *LARGE_VIDEO, "-c:a", "aac", name=name)
+    assert sum(kind == b"moof" for kind, _ in found) == 13 and [k for k, _ in found].count(b"sidx") == 2
 
 
 def film_runs(d):

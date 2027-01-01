@@ -56,6 +56,12 @@ them, because it is damaged or the file ends inside it, the module goes through 
 the list is one without an index. The error is then also that of `Packets`, unless a limit ends one
 of the two earlier.
 
+Such a file can also have an index of its fragments (`sidx`), mostly in front of them. The module
+does not use it. It can be wrong, and it does not say where the key frames in the middle of a
+fragment are. So the list is the same as without it, and the module goes from head to head in both
+cases. FFmpeg does not open a file with an index that points to others, or with one that is empty.
+Then no job of mediabox returns anything, and the run ends with `unsupported` or `invalid`.
+
 The header of an MP4 file can lack the list of key frames. If the codec has nothing but key frames,
 such as ProRes, that is right, and all pictures are listed. For any other codec, or if the list is
 there and empty, the module reads the whole film. The pictures of an MP4 file can also be in another
@@ -114,14 +120,16 @@ larger, but not the index.
 | Matroska | 106 MB | 1,440 | 4 | 0.2 MB | 11 MiB |
 | MP4 | 108 MB | 1,440 | 29 | 6.0 MB | 67 MiB |
 | AVI | 117 MB | 1,560 | 32 | 6.8 MB | 27 MiB |
-| MP4 in 1,440 fragments | 106 MB | 1,440 | 662 | 95 MB | 45 MiB |
+| MP4 in 1,440 fragments | 106 MB | 1,440 | 660 | 94 MB | 41 MiB |
+| MP4 in 720 fragments, with a `sidx` | 273 MB | 1,440 | 722 | 47 MB | 21 MiB |
 
 The index of MP4 and AVI has every picture and every packet of sound, and FFmpeg reads all of
 it.
 
 **A file in fragments needs about one request for each fragment**, because each has a head of its
-own. Such a request reads at least 64 KiB. The fragments in the table have only 74 KB, so nearly
-the whole file is read, and one request often covers more than one of them.
+own. Such a request reads at least 64 KiB. The first film in fragments has only 74 KB in each, so
+nearly the whole file is read, and one request often covers more than one of them. The second one
+has 379 KB in each, and only 17% of the file is read. Larger fragments make that part smaller.
 
 ### What reads the whole file
 
@@ -132,8 +140,6 @@ If the file is on a remote storage, all of it is transferred in these cases:
   no index either if it does not say which pictures are key frames.
 - FFmpeg cannot read the head of a fragment of an MP4 file, because it is damaged or the file ends
   inside it.
-- An MP4 file has a complete index of its fragments in front of them (`sidx`). FFmpeg then does not
-  read their heads when it opens the file, so the module goes through all of them.
 
 In the second and third case, the module can have read nearly the whole file before that. So up to
 about twice the size is transferred.

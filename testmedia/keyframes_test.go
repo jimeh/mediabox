@@ -2,6 +2,7 @@ package testmedia
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
 	"math/big"
 	"math/bits"
@@ -241,14 +242,15 @@ func TestKeyFramesFromIndex(t *testing.T) {
 		{"long", "long-matroska.mkv", 1440, true, 0, 5},
 		{"long", "long-avi.avi", 1560, true, 0, 10},
 		{"long", "fragments.mp4", 1440, true, 0, 95},
+		{"long", "fragments-with-index-in-front.mp4", 1440, true, 0, 20},
 		{"files", "index-stops-early.mkv", 30, true, 40, 80},
 		{"files", "index-missing.mkv", 30, false, 100, 130},
 		{"files", "index-wrong.mkv", 30, false, 100, 150},
 		{"files", "avi-index-stops-early.avi", 31, true, 40, 80},
-		{"files", "fragments-index-in-front.mp4", 30, true, 80, 130},
 		// These fragments are so small that FFmpeg rarely jumps from one head to the
 		// next. Only going through all packets needs the whole file.
 		{"files", "fragments-after-samples.mp4", 30, true, 0, 99},
+		{"files", "fragments-index-in-front.mp4", 30, true, 0, 99},
 		// The file ends inside of the 16th.
 		{"files", "mp4-cut-off.mp4", 15, true, 0, 10},
 		{"files", "many-key-frames.mkv", 50_000, true, 0, 60},
@@ -279,7 +281,10 @@ func TestKeyFramesFromIndex(t *testing.T) {
 		{"keys", "fragments-cut-off-in-a-head.mp4", 29, false, 100, 230},
 		{"keys", "fragments-too-many-samples.mp4", 15, false, 0, 100},
 		// These have one that is right.
-		{"keys", "fragments-unknown-box-in-front.mp4", 30, true, 80, 130},
+		// The module does not expect fragments here, so FFmpeg opens it in another way.
+		{"keys", "fragments-unknown-box-in-front.mp4", 30, true, 0, 99},
+		{"keys", "fragments-keys-inside.mp4", 30, true, 0, 25},
+		{"keys", "fragments-keys-inside-with-sound.mp4", 30, true, 0, 30},
 		{"keys", "fragments-times-reordered-later.mp4", 30, true, 0, 99},
 		// Only the first one has no time that can be used.
 		{"keys", "fragments-start-damaged.mp4", 29, true, 0, 130},
@@ -298,6 +303,154 @@ func TestKeyFramesFromIndex(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An index in front of the fragments (sidx) changes nothing, whatever it says. Its
+// places can be wrong, and then the list is not silently shorter.
+func TestKeyFramesWithFragmentIndex(t *testing.T) {
+	original := []byte(read(t, find(t, "keys", "fragments-keys-inside-with-sound.mp4").path))
+	all := boxes(t, original)
+	var start []byte
+	var fragments [][]byte
+	for _, b := range all {
+		part := original[b.start:b.end]
+		switch b.kind {
+		case "ftyp", "moov":
+			start = append(start, part...)
+		case "moof":
+			fragments = append(fragments, slices.Clone(part))
+		case "mdat":
+			fragments[len(fragments)-1] = append(fragments[len(fragments)-1], part...)
+		}
+	}
+	// Each entry has the size and the duration in milliseconds.
+	const film, sound, step, pointsToIndex = 1, 2, 5000, 1 << 31
+	var right [][2]uint32
+	for _, f := range fragments {
+		right = append(right, [2]uint32{uint32(len(f)), step})
+	}
+	changed := func(change func(i int, entry *[2]uint32)) [][2]uint32 {
+		entries := slices.Clone(right)
+		for i := range entries {
+			change(i, &entries[i])
+		}
+		return entries
+	}
+	index := func(track uint32, from, skip int, entries [][2]uint32) []byte {
+		b := append(make([]byte, 4), "sidx\x01\x00\x00\x00"...)
+		b = binary.BigEndian.AppendUint32(b, track)
+		b = binary.BigEndian.AppendUint32(b, 1000)
+		b = binary.BigEndian.AppendUint64(b, uint64(from*step))
+		b = binary.BigEndian.AppendUint64(b, uint64(skip))
+		b = binary.BigEndian.AppendUint32(b, uint32(len(entries)))
+		for _, e := range entries {
+			b = binary.BigEndian.AppendUint32(b, e[0])
+			b = binary.BigEndian.AppendUint32(b, e[1])
+			b = binary.BigEndian.AppendUint32(b, 0x90000000) // starts with a key frame
+		}
+		binary.BigEndian.PutUint32(b, uint32(len(b)))
+		return b
+	}
+	// without turns boxes of this kind into empty ones, so every place stays the same.
+	without := func(data []byte, kind string) []byte {
+		data = bytes.Clone(data)
+		for _, b := range boxes(t, data) {
+			if b.kind == kind || b.kind == "moof" {
+				head := data[b.start:b.end]
+				copy(head, bytes.ReplaceAll(head, []byte(kind), []byte("free")))
+			}
+		}
+		return data
+	}
+	source := func(data []byte) mediabox.Source {
+		s := mediabox.FromReaderAt(bytes.NewReader(data), int64(len(data)))
+		s.Extension = ".mp4"
+		return s
+	}
+	half, last := len(fragments)/2, len(fragments)-1
+	rest := slices.Concat(fragments...)
+	both := slices.Concat(index(film, 0, len(index(sound, 0, 0, right)), right), index(sound, 0, 0, right))
+	var eachOwn []byte
+	for i, f := range fragments {
+		eachOwn = slices.Concat(eachOwn, index(film, i, 0, right[i:i+1]), f)
+	}
+	secondHalf := index(film, half, 0, right[half:])
+	halves := slices.Concat(index(film, 0, 0, right[:half]), slices.Concat(fragments[:half]...),
+		secondHalf, slices.Concat(fragments[half:]...))
+
+	for name, body := range map[string][]byte{
+		"of both tracks":  slices.Concat(both, rest),
+		"of the film":     slices.Concat(index(film, 0, 0, right), rest),
+		"of the sound":    slices.Concat(index(sound, 0, 0, right), rest),
+		"of no track":     slices.Concat(index(9, 0, 0, right), rest),
+		"stops early":     slices.Concat(index(film, 0, 0, right[:half]), rest),
+		"one entry":       slices.Concat(index(film, 0, 0, [][2]uint32{{uint32(len(rest)), 60_000}}), rest),
+		"for each half":   halves,
+		"for each one":    eachOwn,
+		"entries too few": slices.Concat(index(film, 0, len(fragments[0]), right[1:]), rest),
+		// The sum of the sizes is still right, so FFmpeg takes the index for a complete one.
+		"into the middle of fragments": slices.Concat(index(film, 0, 0, changed(func(i int, e *[2]uint32) {
+			if i < last {
+				e[0] += uint32(5000 * (1 - 2*(i%2)))
+			} else {
+				e[0] += uint32(-5000 * (last % 2))
+			}
+		})), rest),
+		"behind the end": slices.Concat(index(film, 0, 0, changed(func(_ int, e *[2]uint32) { e[0] *= 3 })), rest),
+		"wrong times":    slices.Concat(index(film, 99, 0, changed(func(i int, e *[2]uint32) { e[1] = uint32(i % 3) })), rest),
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := slices.Concat(start, body)
+			limits := mediabox.Limits{ReadBytes: int64(len(data)) * 3 / 10}
+			want, _, err := engine(t, mediabox.Native).KeyFrames(t.Context(), source(without(data, "sidx")), mediabox.KeyFrameOptions{})
+			if err != nil || len(want.Frames) != 30 {
+				t.Fatalf("without the index: %+v, %v", want, err)
+			}
+			for _, backend := range backends {
+				// A part of the file is enough, and the times do not come from the index.
+				got, report, err := engine(t, backend).KeyFrames(t.Context(), source(data), mediabox.KeyFrameOptions{Limits: limits})
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("%v: got %+v, %v, %+v", backend, got, err, report)
+				}
+			}
+
+			// If the fragments do not say their times, FFmpeg can take those of the index.
+			data = without(data, "tfdt")
+			packets, _, err := engine(t, mediabox.Native).Packets(t.Context(), source(data), mediabox.PacketOptions{Limits: whole(medium{size: int64(len(data))})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _, err := engine(t, mediabox.Native).KeyFrames(t.Context(), source(data), mediabox.KeyFrameOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var keys, listed [][2]int64
+			for _, p := range packets.Packets {
+				if p.Stream == 0 && p.Flags&mediabox.PacketKey != 0 {
+					keys = append(keys, [2]int64{p.DTS, p.Position})
+				}
+			}
+			for _, k := range got.Frames {
+				listed = append(listed, [2]int64{k.Time, k.Position})
+			}
+			if len(keys) != 30 || !slices.Equal(keys, listed) {
+				t.Errorf("without times there are %d key frames, and %d packets are, or they differ", len(listed), len(keys))
+			}
+		})
+	}
+
+	// FFmpeg opens no file with an index that points to others, so no job gives anything.
+	t.Run("points to others", func(t *testing.T) {
+		first := index(film, 0, 0, [][2]uint32{
+			{pointsToIndex | uint32(len(secondHalf)), 30_000}, {pointsToIndex | uint32(len(secondHalf)), 30_000},
+		})
+		data := slices.Concat(start, first, halves)
+		_, report, _ := engine(t, mediabox.Native).Packets(t.Context(), source(data), mediabox.PacketOptions{})
+		list, again, _ := engine(t, mediabox.Native).KeyFrames(t.Context(), source(data), mediabox.KeyFrameOptions{})
+		if list != nil || again.Reason != mediabox.ReasonUnsupported || report.Reason != again.Reason {
+			t.Errorf("got %+v, %+v, and for the packets %+v", list, again, report)
+		}
+	})
 }
 
 // A caller can choose the film, and gets an error if the stream is none.
@@ -338,9 +491,9 @@ func TestKeyFramesOfPart(t *testing.T) {
 	}{
 		{"files", "index-stops-early.mkv", 15},
 		{"files", "avi-index-stops-early.avi", 15},
-		{"files", "fragments-index-in-front.mp4", 1},
+		{"keys", "fragments-keys-inside.mp4", 30},
 		{"files", "index-missing.mkv", 0},
-		// This one is opened three times.
+		// This one is opened twice.
 		{"keys", "fragments-cut-off-in-a-head.mp4", 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -369,7 +522,7 @@ func TestKeyFramesOfPart(t *testing.T) {
 				before = got
 			}
 			t.Logf("%d of %d limits give no list, and the last one gives %d of %d key frames", nothing, report.Requests-1, before, len(all.Frames))
-			if indexed > 0 && nothing == 0 || before <= indexed {
+			if indexed > 0 && nothing == 0 || before == 0 || before <= indexed && indexed < len(all.Frames) {
 				t.Errorf("the run did not end in both parts")
 			}
 		})

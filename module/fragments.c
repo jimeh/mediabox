@@ -296,6 +296,24 @@ SampleTable fragments_sample_table(const AVFormatContext *ic, const AVStream *st
     return !sc->sample_count || marked ? SAMPLES_MARKED : SAMPLES_UNMARKED;
 }
 
+bool fragments_heads_read(AVFormatContext *ic, const AVStream *st, int err) {
+    MOVContext *mov = ic->priv_data;
+    // Behind the last data, FFmpeg goes to where that should end. If the file ends before that,
+    // this can be an error. One inside a head comes before the data of that fragment.
+    bool at_end = err == AVERROR_EOF || (mov->found_mdat && mov->next_root_atom > input_size());
+    // Otherwise FFmpeg goes there again, and seeks to where an index of the fragments says.
+    mov->next_root_atom = 0;
+    mov->frag_index.complete = 0;
+    const MOVStreamContext *sc = st->priv_data;
+    if (!at_end || sc->current_sample >= avformat_index_get_entries_count(st))
+        return at_end;
+    // FFmpeg also says that this is the end if the file ends inside a head. Then it has not given
+    // the samples of that. It also leaves some out if the length of one is wrong, which hides
+    // nothing.
+    Box last;
+    return read_box((int64_t)mov->fragment.moof_offset, input_size(), &last) && !last.cut;
+}
+
 // --- the end of a track ---
 
 static bool is_known(const TrackEnd *end) {
