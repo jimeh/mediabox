@@ -68,8 +68,9 @@ found, and 0 for nearly every file. It cannot count these:
   stream only with its first packet. If that comes after the part that was read, the stream
   is neither in `Streams` nor in `StreamsLeftOut`. If `ReadToEnd` is true, there are none.
 - **More than 1000 streams in all**, where FFmpeg stops. For Matroska, `StreamsLeftOut` is
-  744 then. Other containers, such as MP4, give no facts, and the run ends with the reason
-  `memory`, although more memory does not help.
+  744 then, or slightly less, because FFmpeg skips tracks of a kind that it does not support.
+  Other containers, such as MP4, give no facts, and the run ends with the reason `memory`,
+  although more memory does not help.
 
 ## Where things end
 

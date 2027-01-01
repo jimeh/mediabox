@@ -29,6 +29,9 @@ fragments-without-times.mp4 | stream 0 end | | 4.000000 | no time is in the file
 fragments-index-in-front.mp4 | duration | 60.101708 | 60.185125 | the last picture ends at 60.102, also in ffprobe
 fragments-index-in-front.mp4 | bit rate | 377791 | 377267 | follows from the duration
 fragments-index-in-front.mp4 | stream 0 duration | 60.018292 | 60.101708 | 1439 pictures of 1001/24000 s
+fragments-with-index-in-front.mp4 | duration | 7202.160000 | 7202.243000 | 120 times 1439 pictures of 1001/24000 s, from a file whose times are whole milliseconds
+fragments-with-index-in-front.mp4 | bit rate | 302752 | 302748 | follows from the duration
+fragments-with-index-in-front.mp4 | stream 0 duration | 7202.160000 | 7202.243000 | as the duration
 
 # The header describes 60 s, and the file has only half of them. As for every MP4 file, the end is that of the header.
 mp4-cut-off.mp4 | stream 0 end | 60.018000 | 30.071708 | ffprobe has the end of the last packet in the file

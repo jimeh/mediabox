@@ -3,6 +3,7 @@
 // through the file has a second range, because its reads in between would replace the window.
 #include <string.h>
 
+#include <libavformat/avio_internal.h>
 #include <libavutil/dict.h>
 #include <libavutil/mem.h>
 
@@ -42,6 +43,13 @@ void input_start_extra(void) {
 void input_reset(AVFormatContext *ic) {
     ic->pb->error = 0;
     ic->pb->eof_reached = 0;
+}
+
+void input_expect_jumps(AVFormatContext *ic) {
+    FFIOContext *io = ffiocontext(ic->pb);
+    // The buffer itself stays as large as it is, with what is in it.
+    ic->pb->buffer_size = io->orig_buffer_size = READ_NORMAL;
+    io->short_seek_threshold = READ_NORMAL / 2;
 }
 
 bool input_complete(void) {
@@ -199,7 +207,7 @@ static void forget_file(AVIOContext *pb) {
     fragments_forget();
 }
 
-int input_open(AVFormatContext **result, uint64_t extension, bool whole_index) {
+int input_open(AVFormatContext **result, uint64_t extension) {
     // FFmpeg looks at the extension where the content does not say enough.
     char name[2 + sizeof extension + 1] = "f.";
     memcpy(name + 2, &extension, sizeof extension);
@@ -216,7 +224,7 @@ int input_open(AVFormatContext **result, uint64_t extension, bool whole_index) {
     ic->io_open = refuse_open;
     // Otherwise FFmpeg reads the header of every fragment before it gives the first packet. With
     // the flag, it stops behind the first samples, and goes on there when it needs more packets.
-    if (fragments_detect() && !whole_index)
+    if (fragments_detect())
         ic->flags |= AVFMT_FLAG_IGNIDX;
 
     AVDictionary *options = NULL;

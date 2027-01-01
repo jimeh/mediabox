@@ -21,7 +21,9 @@ a small part of the file. [What an index can hide](#what-an-index-can-hide) has 
 the two differ. Without one, they are the same, except that:
 
 - a key frame [without a time that can be used](#times) is left out,
-- [something wrong with the sound](#sound-that-ends-packets) can end `Packets` earlier, and
+- [something wrong with the sound](#sound-that-ends-packets) can end `Packets` earlier,
+- if the heads of several fragments of an MP4 file are damaged, `Packets` can go on behind more of
+  them, because FFmpeg can give a rest of the sound instead of the error, and
 - the two need different amounts of memory and of the other limits, so a limit can end them at
   different places. What both have is the same.
 
@@ -54,7 +56,21 @@ module ignores the index and reads the whole film if:
 An MP4 file in fragments has its index in the heads of the fragments. If FFmpeg cannot read one of
 them, because it is damaged or the file ends inside it, the module goes through the packets, and
 the list is one without an index. The error is then also that of `Packets`, unless a limit ends one
-of the two earlier.
+of the two earlier. If the damage is in the part that FFmpeg reads to find the facts, the module does
+not notice it. The list is then the same, but `FromIndex` can be `true`.
+
+Such a file can also have an index of its fragments (`sidx`), mostly in front of them. The module
+takes no key frame from it. It can be wrong, and it does not say where the key frames in the middle
+of a fragment are. The module goes from head to head with and without it, and the list is the same.
+There are two exceptions, in which FFmpeg itself uses that index, for `Packets` too:
+
+- If a fragment does not say its time (`tfdt`), its time comes from the index, also if that is wrong.
+- If the head of a fragment is damaged, FFmpeg can find the next one with the index, and go on there.
+  Without the index, the list ends at the damage.
+
+FFmpeg does not open a file if such an index in front of the fragments is for one of the tracks, and
+points to other indexes or has no entries. Then no job of mediabox returns anything, and the run ends
+with `unsupported` or `invalid`.
 
 The header of an MP4 file can lack the list of key frames. If the codec has nothing but key frames,
 such as ProRes, that is right, and all pictures are listed. For any other codec, or if the list is
@@ -114,14 +130,16 @@ larger, but not the index.
 | Matroska | 106 MB | 1,440 | 4 | 0.2 MB | 11 MiB |
 | MP4 | 108 MB | 1,440 | 29 | 6.0 MB | 67 MiB |
 | AVI | 117 MB | 1,560 | 32 | 6.8 MB | 27 MiB |
-| MP4 in 1,440 fragments | 106 MB | 1,440 | 662 | 95 MB | 45 MiB |
+| MP4 in 1,440 fragments | 106 MB | 1,440 | 660 | 94 MB | 41 MiB |
+| MP4 in 720 fragments, with a `sidx` | 273 MB | 1,440 | 722 | 47 MB | 21 MiB |
 
 The index of MP4 and AVI has every picture and every packet of sound, and FFmpeg reads all of
 it.
 
 **A file in fragments needs about one request for each fragment**, because each has a head of its
-own. Such a request reads at least 64 KiB. The fragments in the table have only 74 KB, so nearly
-the whole file is read, and one request often covers more than one of them.
+own. Such a request reads at least 64 KiB. The first film in fragments has only 74 KB in each, so
+nearly the whole file is read, and one request often covers more than one of them. The second one
+has 379 KB in each, and only 17% of the file is read. Larger fragments make that part smaller.
 
 ### What reads the whole file
 
@@ -132,8 +150,6 @@ If the file is on a remote storage, all of it is transferred in these cases:
   no index either if it does not say which pictures are key frames.
 - FFmpeg cannot read the head of a fragment of an MP4 file, because it is damaged or the file ends
   inside it.
-- An MP4 file has a complete index of its fragments in front of them (`sidx`). FFmpeg then does not
-  read their heads when it opens the file, so the module goes through all of them.
 
 In the second and third case, the module can have read nearly the whole file before that. So up to
 about twice the size is transferred.

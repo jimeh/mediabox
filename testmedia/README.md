@@ -107,7 +107,7 @@ them.**
 | `index-stops-early.mkv`, `avi-index-stops-early.avi` | The index only has the first half of the film |
 | `index-missing.mkv` | Matroska without an index |
 | `index-wrong.mkv` | Each entry of the index has the place of the next key frame |
-| `fragments-index-in-front.mp4` | An index of all fragments comes before them, so FFmpeg does not read their heads when it opens the file |
+| `fragments-index-in-front.mp4` | An index of all fragments (`sidx`) comes before them |
 | `fragments-after-samples.mp4` | The header has the pictures of the first 2 s, and fragments have the others |
 | `mp4-cut-off.mp4` | The header describes 60 s, but the file ends 343 bytes into the 16th of 30 key frames |
 | `many-key-frames.mkv` | 50,000 key frames. FFmpeg drops every second entry of an index with more than about 43,000, unless a program allows more |
@@ -130,6 +130,7 @@ them.**
 | --- | --- |
 | `fragments.mp4` | Two hours in 1,440 fragments without an index. Reading the head of each needs too many requests |
 | `fragments-with-index.mp4` | The same with an index at the end |
+| `fragments-with-index-in-front.mp4` | Two hours in 720 fragments of 379 KB, with an index (`sidx`) in front of them |
 | `fragments-index-stops-early.mp4` | An index that names only the first half of the fragments |
 | `fragments-sound-goes-on.mp4` | 20 s of picture and 120 s of sound, so the last fragments have no picture |
 | `fragments-start-late.mp4` | The picture starts after 7 s and ends at 67 s. `ffprobe` says 60 s |
@@ -166,6 +167,9 @@ a wrong list. Their facts are not recorded.
 | `avi-index-last-too-late.avi` | The last key frame has the place of a later picture. FFmpeg has no parser for this codec, so it believes the index |
 | `avi-index-off-by-pictures.avi` | From the middle on, each entry has the place of a later picture, and the last key frame has that of the one before |
 | `fragments-unknown-box-in-front.mp4` | A box that is seldom the first one comes before everything else |
+| `fragments-keys-inside.mp4`, `fragments-keys-inside-with-sound.mp4` | An index (`sidx`) in front of fragments of 5 s, with a key frame every 2 s, so most are in the middle of a fragment. The second one has sound, and an index for each track |
+| `fragments-sound-in-iamf.mp4` | The sound has the format IAMF, which FFmpeg reads even if a program does not want it |
+| `fragments-damaged-head-hidden.mp4`, `fragments-damaged-head-hidden-with-index.mp4` | The head of the 7th fragment is damaged, and FFmpeg gives a rest of the sound instead of the error. In the second one, it goes on behind the fragment, because of an index (`sidx`) in front |
 | `fragments-cut-off-in-a-head.mp4` | The file ends in the head of a fragment, inside of the list of its pictures. So FFmpeg cannot open it with an index |
 | `fragments-start-damaged.mp4` | The first fragment has a time of millions of years, so the start of the file is not known |
 | `fragments-too-many-samples.mp4` | The head of a fragment says that it has 12 million samples of sound. FFmpeg does not have the memory for them |

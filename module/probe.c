@@ -524,7 +524,7 @@ static int read_facts(Probe *probe) {
 
 int probe_run(uint64_t extension, int flags) {
     static Probe probe;
-    int err = input_open(&probe.ic, extension, false);
+    int err = input_open(&probe.ic, extension);
     if (err < 0)
         return err;
     read_header_times(&probe);
