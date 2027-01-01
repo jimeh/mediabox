@@ -51,9 +51,11 @@ function spans(segment) {
 export function findGaps(header, segments) {
   const tracks = soundTracks(header), ends = new Map(), found = [];
   segments.forEach((segment, number) => {
+    const begun = new Set(); // a gap between two fragments of one segment belongs to the film
     for (const { track, start, end } of spans(segment)) {
       if (!tracks.has(track)) continue;
-      const step = start - (ends.get(track) ?? start);
+      const step = begun.has(track) ? 0 : start - (ends.get(track) ?? start);
+      begun.add(track);
       if (step) found.push({ number, ms: (step * 1000) / tracks.get(track) });
       ends.set(track, end);
     }

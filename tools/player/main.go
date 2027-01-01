@@ -70,15 +70,23 @@ func serve(ctx context.Context, names []string, built, listen string, length tim
 	return server.Serve(listener)
 }
 
-// file is one that the page can play. Its name is for the page, and starts with the folder that the
-// user named.
+// file is one that the page can play. Its name is for the page, and starts with the last part of what
+// the user named.
 type file struct{ path, name string }
 
 // find returns the files, and those in the folders and below.
 func find(names []string) ([]file, error) {
 	var files []file
 	for _, name := range names {
-		real, err := filepath.EvalSymlinks(name)
+		info, err := os.Stat(name)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			files = append(files, file{name, filepath.Base(name)})
+			continue
+		}
+		real, err := filepath.EvalSymlinks(name) // because WalkDir does not go into a link
 		if err != nil {
 			return nil, err
 		}
@@ -86,9 +94,9 @@ func find(names []string) ([]file, error) {
 			if err != nil {
 				return err
 			}
-			if d.Type().IsRegular() && (path == real || !strings.HasPrefix(d.Name(), ".")) {
-				short, err := filepath.Rel(filepath.Dir(real), path)
-				files = append(files, file{path, filepath.ToSlash(short)})
+			if d.Type().IsRegular() && !strings.HasPrefix(d.Name(), ".") {
+				short, err := filepath.Rel(real, path)
+				files = append(files, file{path, filepath.ToSlash(filepath.Join(filepath.Base(name), short))})
 				return err
 			}
 			return nil

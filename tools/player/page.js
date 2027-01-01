@@ -37,9 +37,8 @@ async function load(player, number, sound) {
   film.notes.forEach(say);
   // A browser can wait forever at the start if the pictures of a film begin later than its sound.
   player.onprogress = () => {
-    if (!player.buffered.length) return;
-    player.onprogress = null;
-    if (player.currentTime < player.buffered.start(0)) player.currentTime = player.buffered.start(0);
+    const { buffered } = player;
+    if (!player.played.length && buffered.length && player.currentTime < buffered.start(0)) player.currentTime = buffered.start(0);
   };
   player.onerror = () => film.fail(`Error ${player.error.code}: ${player.error.message}`);
   if (window.Hls?.isSupported()) {
@@ -124,10 +123,16 @@ let stopped = false;
 
 const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
 
+// Says what a browser has, for a film that does not play.
+function stateOf({ buffered, currentTime, readyState }) {
+  const parts = Array.from({ length: buffered.length }, (_, i) => `${buffered.start(i).toFixed(3)} to ${buffered.end(i).toFixed(3)} s`);
+  return `It is at ${currentTime.toFixed(3)} s in state ${readyState}, and has ${parts.join(", ") || "nothing"}`;
+}
+
 async function until(what, film, seconds, text) {
   for (const end = performance.now() + seconds * 1000; !what();) {
     if (stopped) throw new Error("Stopped");
-    if (performance.now() > end) throw new Error(text);
+    if (performance.now() > end) throw new Error(typeof text === "function" ? text() : text);
     await Promise.race([wait(20), film.failed]);
   }
 }
@@ -209,12 +214,22 @@ async function gapsOf(film, joints) {
   return findGaps(await get("header.mp4"), segments);
 }
 
-// Plays the film around its first joints, and returns what is wrong.
+// Returns what is wrong with a film. The gaps count too if the browser cannot play it.
 async function check(number, joints) {
   show(number, tested);
   const film = await load(tested, number, "first");
   const gaps = film.sound < 0 ? [] : await gapsOf(film, joints);
-  await until(() => tested.readyState >= 2, film, 20, "It does not start");
+  const text = gaps.length && `GAP in the segments: ${gaps.map((g) => `${g.ms.toFixed(2)} ms at ${g.number}`).join(", ")}`;
+  try {
+    return [text, ...(await playJoints(film, joints))].filter(Boolean).join(". ");
+  } catch (err) {
+    throw text ? new Error(`${err.message.replace(/\.$/, "")}. ${text}`) : err;
+  }
+}
+
+// Plays the film around its first joints, and returns what there is to say.
+async function playJoints(film, joints) {
+  await until(() => tested.readyState >= 2, film, 20, () => `It does not start. ${stateOf(tested)}`);
   const clicks = [], elsewhere = [], unclear = [];
   let silent = 0, count = 0;
   for (let i = 1; i < film.starts.length && count < joints; i++, count++) {
@@ -229,7 +244,6 @@ async function check(number, joints) {
   }
   const { droppedVideoFrames: dropped } = tested.getVideoPlaybackQuality();
   return [
-    gaps.length && `GAP in the segments: ${gaps.map((g) => `${g.ms.toFixed(2)} ms at ${g.number}`).join(", ")}`,
     !count && "It has only one segment, which plays",
     clicks.length && `CLICK at ${clicks.join(", ")}`,
     elsewhere.length && `Clicks that are not at the joint, and may belong to the film: near ${elsewhere.join(", ")}`,
@@ -239,7 +253,7 @@ async function check(number, joints) {
     ...film.notes,
     dropped > 2 && `${dropped} pictures dropped`,
     count && `${count} joints played`,
-  ].filter(Boolean).join(". ");
+  ];
 }
 
 async function test(numbers) {
