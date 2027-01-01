@@ -37,7 +37,7 @@ jobs:
             ~/.cache/go-build
             ~/.cache/golangci-lint
           key: go-${{ runner.os }}-${{ hashFiles('go.sum', 'mise.lock') }}
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           version: 2026.12.12
       # Without a prefix in front of each line, so that GitHub sees warnings, and
@@ -71,7 +71,7 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
           key: go-module-${{ hashFiles('go.sum', 'mise.lock') }}
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           version: 2026.12.12
           install_args: go
@@ -170,7 +170,7 @@ jobs:
             ~/Library/Caches/go-build
             ~/AppData/Local/go-build
           key: go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'mise.lock') }}
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           version: 2026.12.12
           install_args: go
