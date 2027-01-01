@@ -35,11 +35,13 @@ async function load(player, number, sound) {
   });
   film.failed.catch(() => {});
   film.notes.forEach(say);
-  // A browser can wait forever at the start if the pictures of a film begin later than its sound.
-  player.onprogress = () => {
+  // A browser can wait forever at the start if the pictures of a film begin later than its sound. Not
+  // every browser sends an event when it has them.
+  film.looking = setInterval(() => {
     const { buffered } = player;
-    if (!player.played.length && buffered.length && player.currentTime < buffered.start(0)) player.currentTime = buffered.start(0);
-  };
+    if (player.played.length) clearInterval(film.looking);
+    else if (buffered.length && player.currentTime < buffered.start(0)) player.currentTime = buffered.start(0) + 0.01;
+  }, 200);
   player.onerror = () => film.fail(`Error ${player.error.code}: ${player.error.message}`);
   if (window.Hls?.isSupported()) {
     film.hls = new Hls();
@@ -62,7 +64,8 @@ async function load(player, number, sound) {
 function close() {
   if (!now) return;
   now.hls?.destroy();
-  now.player.onerror = now.player.onprogress = null;
+  clearInterval(now.looking);
+  now.player.onerror = null;
   now.player.removeAttribute("src");
   now.player.load();
   now = null;
