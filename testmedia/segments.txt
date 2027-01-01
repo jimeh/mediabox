@@ -109,3 +109,9 @@ cues-clock-restarts-shifted.mkv | segments | 777 packets refused | the clock sta
 cues-clock-restarts-shifted.mkv | pictures | 719 of 1439 missing, 1 added | the clock starts again
 cues-clock-restarts-shifted.mkv | sound 1 | 937 of 1875 missing | the clock starts again
 cues-clock-restarts-shifted.mkv | segment 7 alone | 719 of 767 missing, 1 added | the clock starts again
+
+# Two of its times come again. No segment of this test can start at one that is not later than those
+# before it, so the last one has all three, and only the first can be shown.
+time-comes-again.mkv | pictures | 3 of 6 missing | the times go back
+time-comes-again.mkv | pictures, times of decoding | goes back by up to 2050 ms, leaves a hole of up to 1970 ms | the times go back
+time-comes-again.mkv | segment 3 alone | 2 of 5 missing | the times go back

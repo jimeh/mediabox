@@ -29,15 +29,23 @@ static int seek_sample(AVFormatContext *ic, int film, KeyPlace key) {
     return seek(ic, film, fragments_seek_time(ic->streams[film], key.time));
 }
 
+int seek_open(AVFormatContext **ic, uint64_t extension) {
+    int err = input_open(ic, extension);
+    if (err < 0)
+        return err;
+    // Reading through what another track needs would be reading it twice.
+    if (input_is(*ic, "mov"))
+        input_expect_jumps(*ic);
+    return avformat_find_stream_info(*ic, NULL);
+}
+
 int seek_start(AVFormatContext **ic, uint64_t extension) {
     enum AVDiscard discard[MAX_STREAMS];
     unsigned count = FFMIN((*ic)->nb_streams, MAX_STREAMS);
     for (unsigned i = 0; i < count; i++)
         discard[i] = (*ic)->streams[i]->discard;
     input_close(ic);
-    int err = input_open(ic, extension);
-    if (err >= 0)
-        err = avformat_find_stream_info(*ic, NULL);
+    int err = seek_open(ic, extension);
     if (err < 0)
         return err;
     for (unsigned i = 0; i < (*ic)->nb_streams; i++)
@@ -55,7 +63,6 @@ static int seek_all_fragments(AVFormatContext **ic, uint64_t extension, int film
     unsigned count = FFMIN((*ic)->nb_streams, MAX_STREAMS);
     for (unsigned i = 0; i < count; i++)
         discard[i] = (*ic)->streams[i]->discard;
-    input_expect_jumps(*ic);
     (*ic)->max_index_size = INT_MAX;
     for (unsigned i = 0; i < (*ic)->nb_streams; i++)
         (*ic)->streams[i]->discard = AVDISCARD_ALL;

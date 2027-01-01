@@ -155,23 +155,61 @@ func TestSegmentReadsLittle(t *testing.T) {
 	}
 }
 
-// The pictures and the sound of a fragment are in two places, and no segment reads any of
-// it twice.
+// The pictures and each sound of a fragment are in places of their own, and no segment reads
+// any of it twice.
 func TestSegmentReadsNothingTwice(t *testing.T) {
-	m := find(t, "segments", "hevc-eac3-fragments.mp4")
-	keys, _ := keyFrames(t, m, mediabox.Native, nil)
-	for from := range keys.Frames {
-		for to := from + 1; to <= len(keys.Frames); to++ {
-			var seen reads
-			_, report, err := engine(t, mediabox.Native).WriteSegment(t.Context(), seen.of(m.open(t)), io.Discard,
-				mediabox.SegmentOptions{Tracks: everySound, Keys: keys, From: from, To: to})
-			if err != nil {
-				t.Fatalf("%v, %+v", err, report)
+	for _, c := range []struct{ group, name string }{
+		{"files", "mp4-sound-stored-far-away.mp4"},
+		{"segments", "hevc-eac3-fragments.mp4"},
+		{"segments", "fragments-short-then-long.mp4"},
+		{"segments", "fragments-with-many-key-frames.mp4"},
+		{"segments", "h264-444-old-x264-short-groups.mkv"}, // is opened twice
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			m := find(t, c.group, c.name)
+			keys, _ := keyFrames(t, m, mediabox.Native, nil)
+			for from := range keys.Frames {
+				for to := from + 1; to <= len(keys.Frames); to++ {
+					var seen reads
+					_, report, err := engine(t, mediabox.Native).WriteSegment(t.Context(), seen.of(m.open(t)), io.Discard,
+						mediabox.SegmentOptions{Tracks: everySound, Keys: keys, From: from, To: to})
+					if err != nil {
+						t.Fatalf("from %d to %d: %v, %+v", from, to, err, report)
+					}
+					if twice := seen.twice(); twice > 0 {
+						t.Errorf("from %d to %d: %d bytes of %d were read twice, in %d requests", from, to, twice, report.ReadBytes, report.Requests)
+					}
+					if most := report.ReadBytes/(128<<10) + 12; report.Requests > most {
+						t.Errorf("from %d to %d: %d requests for %d bytes, and should need at most %d", from, to, report.Requests, report.ReadBytes, most)
+					}
+				}
 			}
-			if twice := seen.twice(); twice > 0 {
-				t.Errorf("from %d to %d: %d bytes of %d were read twice, in %d requests", from, to, twice, report.ReadBytes, report.Requests)
+		})
+	}
+}
+
+// The list has two of its times twice. Each segment has the picture from its own place, and
+// not one from before with the same time.
+func TestSegmentsWhoseTimeComesAgain(t *testing.T) {
+	m := find(t, "segments", "time-comes-again.mkv")
+	keys, _ := keyFrames(t, m, mediabox.Native, nil)
+	if len(keys.Frames) != 6 {
+		t.Fatalf("there are %d key frames", len(keys.Frames))
+	}
+	var pictures [][]byte
+	for from := range keys.Frames {
+		segment, _, _, err := writeSegment(t, m, mediabox.Native, mediabox.SegmentOptions{Keys: keys, From: from, To: from + 1})
+		_, picture, found := bytes.Cut(segment, []byte("mdat"))
+		if err != nil || !found {
+			t.Fatalf("segment %d: %v, %d bytes", from, err, len(segment))
+		}
+		for before, other := range pictures {
+			if bytes.Contains(picture, other) {
+				t.Errorf("segment %d has the picture of segment %d", from, before)
 			}
 		}
+		pictures = append(pictures, picture)
 	}
 }
 
@@ -210,6 +248,8 @@ func TestSegmentOfAFileThatWasCut(t *testing.T) {
 	for _, c := range []struct{ group, name string }{
 		{"long", "fragments-start-late.mp4"},
 		{"segments", "hevc-eac3-fragments.mp4"},
+		{"segments", "fragments-with-many-key-frames.mp4"}, // is cut off in its sound
+		{"segments", "fragments-with-long-sizes.mp4"},
 		{"segments", "hevc-eac3.mkv"},
 		{"segments", "vp9-vorbis.webm"},
 		{"keys", "mp4-cut-off-behind-the-keys.mp4"}, // already ends early
@@ -231,9 +271,13 @@ func TestSegmentOfAFileThatWasCut(t *testing.T) {
 					t.Fatal(err)
 				}
 				count := len(keys.Frames)
-				part, report, err := e.WriteSegment(t.Context(), source, io.Discard,
-					mediabox.SegmentOptions{Tracks: everySound, Keys: keys, From: count - 1, To: count})
+				options := mediabox.SegmentOptions{Tracks: everySound, Keys: keys, From: count - 1, To: count}
+				part, report, err := e.WriteSegment(t.Context(), source, io.Discard, options)
 				if report.Reason == mediabox.ReasonInvalid {
+					options.Tracks = mediabox.Tracks{}
+					if _, _, err := e.WriteSegment(t.Context(), source, io.Discard, options); err == nil {
+						t.Errorf("%d bytes: there is no segment, but one without sound", size)
+					}
 					return true // not even its first picture is there
 				}
 				if err != nil {
@@ -267,8 +311,12 @@ func TestSegmentMemory(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			m := find(t, c.group, c.name)
 			keys, _ := keyFrames(t, m, mediabox.Native, nil)
+			_, header, _, err := writeHeader(t, m, mediabox.Native, everySound)
+			if err != nil {
+				t.Fatal(err)
+			}
 			data, part, report, err := writeSegment(t, m, mediabox.Native, mediabox.SegmentOptions{
-				Tracks: everySound, Keys: keys, From: c.from, To: len(keys.Frames),
+				Tracks: header.Tracks, Keys: keys, From: c.from, To: len(keys.Frames),
 			})
 			if err != nil {
 				t.Fatalf("%v, %+v", err, report)

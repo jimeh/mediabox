@@ -35,7 +35,7 @@ enum {
 
 typedef struct Box {
     uint32_t type;
-    int64_t body, end;
+    int64_t start, body, end;
     bool cut; // it goes on behind the end of its parent or of the file
 } Box;
 
@@ -59,6 +59,7 @@ typedef struct Track {
 } Track;
 
 static struct {
+    bool known; // the rest was read
     bool fragmented;
     bool not_read; // the header was not found with a few requests, or not read to its end
     int64_t header_end;
@@ -87,6 +88,7 @@ static bool read_box(int64_t at, int64_t limit, Box *box) {
     }
     if (size < (uint64_t)head)
         return false;
+    box->start = at;
     box->body = at + head;
     box->cut = size > (uint64_t)(limit - at);
     box->end = box->cut ? limit : at + (int64_t)size;
@@ -247,7 +249,7 @@ static bool is_root_type(uint32_t type) {
     }
 }
 
-bool fragments_detect(void) {
+static void find_header(void) {
     int64_t at = 0;
     int64_t before = input_requests(); // the file can be opened a second time
     for (;;) {
@@ -268,6 +270,12 @@ bool fragments_detect(void) {
         }
         at = box.end;
     }
+}
+
+bool fragments_detect(void) {
+    if (!film.known)
+        find_header();
+    film.known = true;
     return film.fragmented || film.not_read;
 }
 
@@ -370,13 +378,25 @@ static bool visit_timed_part(const Box *box, void *context) {
            (each_child(box, 0, visit_time, &timed) && timed);
 }
 
+// Reads the box of a fragment where FFmpeg says that it is. If its length has 64 bits, that is
+// where the length is, 8 bytes behind the start.
+static bool read_head(int64_t place, Box *box) {
+    const uint32_t wanted = BOX('m', 'o', 'o', 'f');
+    if (place < 0)
+        return false;
+    if (read_box(place, input_size(), box) && box->type == wanted)
+        return true;
+    return place >= 8 && read_box(place - 8, input_size(), box) && box->type == wanted &&
+           box->body == place + 8;
+}
+
 FragmentJump fragments_go_to(AVFormatContext *ic, int64_t place) {
     MOVContext *mov = ic->priv_data;
     for (int i = 0; i < mov->frag_index.nb_items; i++)
         if (mov->frag_index.item[i].moof_offset == place && has_samples(&mov->frag_index.item[i]))
             return JUMP_NOT_NEEDED;
     Box box;
-    if (place < 0 || !read_box(place, input_size(), &box) || box.type != BOX('m', 'o', 'o', 'f'))
+    if (!read_head(place, &box))
         return JUMP_NOWHERE;
     if (box.cut || !each_child(&box, 0, visit_timed_part, NULL))
         return JUMP_WITHOUT_TIME;
@@ -390,7 +410,7 @@ FragmentJump fragments_go_to(AVFormatContext *ic, int64_t place) {
         sc->current_index = 0;
     }
     // FFmpeg goes there as soon as it has no more samples.
-    mov->next_root_atom = place;
+    mov->next_root_atom = box.start;
     return JUMP_DONE;
 }
 
@@ -403,6 +423,33 @@ int64_t fragments_seek_time(const AVStream *st, int64_t decoded) {
 
 static bool is_behind(const AVIndexEntry *entry) {
     return entry->pos > input_size() - FFMAX(entry->size, 0);
+}
+
+static const AVIndexEntry *next_sample(const AVFormatContext *ic, unsigned stream) {
+    AVStream *st = ic->streams[stream];
+    const MOVStreamContext *sc = st->priv_data;
+    if (st->discard == AVDISCARD_ALL || !sc || sc->pb != ic->pb)
+        return NULL;
+    return avformat_index_get_entry(st, sc->current_sample);
+}
+
+int64_t fragments_next_sample(const AVFormatContext *ic, unsigned stream) {
+    const AVIndexEntry *next = next_sample(ic, stream);
+    return next ? next->pos : -1;
+}
+
+int64_t fragments_next_head(const AVFormatContext *ic) {
+    const MOVContext *mov = ic->priv_data;
+    return mov->next_root_atom ? mov->next_root_atom : -1;
+}
+
+bool fragments_go_on(const AVFormatContext *ic) {
+    for (unsigned i = 0; i < ic->nb_streams; i++) {
+        const AVIndexEntry *next = next_sample(ic, i);
+        if (next && !is_behind(next))
+            return true;
+    }
+    return false;
 }
 
 bool fragments_end_early(const AVFormatContext *ic) {
@@ -421,7 +468,7 @@ bool fragments_end_early(const AVFormatContext *ic) {
     const MOVContext *mov = ic->priv_data;
     int64_t head = (int64_t)mov->fragment.moof_offset;
     Box box;
-    return head > last && head > 0 && read_box(head, input_size(), &box) && box.cut;
+    return head > last && head > 0 && read_head(head, &box) && box.cut;
 }
 
 // --- the end of a track ---

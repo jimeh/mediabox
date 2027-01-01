@@ -1067,9 +1067,9 @@ def cues_key_frame_not_marked():
     m.write(out("cues-key-frame-not-marked.mkv"), cues=lambda rows: [*rows[:14], (last.time, rows[13][1])])
 
 
-def only_key_frames(name, times, **more):
+def only_key_frames(name, times, size="32x32", **more):
     """A few key frames with these times, so that FFmpeg reads all of them when it opens the file."""
-    ff(*picture(1, "32x32", 25), *X264[:4], "-g", 1, tmp("t.mkv"))
+    ff(*picture(1, size, 25), *X264[:4], "-g", 1, tmp("t.mkv"))
     m = Matroska(tmp("t.mkv"))
     m.blocks = [Block(1, t, True, b.frames) for t, b in zip(times, m.blocks)]
     m.write(out(name), **more)
@@ -1412,6 +1412,15 @@ for name, rate, codec in [
     GROUPS["segments"][name] = partial(other_sound, name, rate, codec)
 
 
+@group("hostile")
+def flac_without_description():
+    """The muxer stops in the middle of the header, and does not say so."""
+    ff(*picture(4), *sound(4), *X264, "-c:a", "flac", tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    m.track(2)[:] = replaced(m.track(2), CODEC_PRIVATE, b"no description")
+    m.write(out("flac-without-description.mkv"))
+
+
 @group("segments")
 def fine_times():
     """Its unit of time is 100 ns."""
@@ -1455,6 +1464,84 @@ def sound_with_a_long_gap():
     m = Matroska(tmp("t.mkv"))
     m.blocks = [b for b in m.blocks if b not in m.of(2) or not 2000 < b.time < 8000]
     m.write(out("sound-with-a-long-gap.mkv"))
+
+
+@group("segments")
+def sound_stored_a_second_early():
+    """That is the most. A packet is in front of the key frame that is shown exactly 1 second before it."""
+    ff(*picture(10, rate=24), *sound(10), *X264, "-g", 24, "-c:a", "ac3", tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    for i, b in enumerate(m.of(2)):
+        # So that packets have the time of the key frames at 4 and 8 seconds. Readers take 5 ms away, in which the
+        # decoder starts.
+        b.time = 32 * i + 5
+    m.write(tmp("t.mkv"))
+    store_apart(tmp("t.mkv"), "sound-stored-a-second-early.mkv", -1.0055)  # before, and not behind
+
+
+@group("segments")
+def time_comes_again():
+    """The key frames at 2 and 4 seconds are in the list twice, and not next to each other."""
+    only_key_frames("time-comes-again.mkv", [0, 2000, 4000, 6000, 2000, 4000], "320x180", cues=lambda rows: [])
+
+
+def long_fragments(name, seconds, key_frames, flags, *more, film="5M"):
+    """The pictures and both sounds of a fragment are so far apart that no read has two of them."""
+    large = ["-c:v", "libx264", "-preset", "ultrafast", "-g", 1000, "-sc_threshold", 0, "-force_key_frames", key_frames]
+    large += ["-b:v", film, "-maxrate", film, "-bufsize", film, "-x264-params", "nal-hrd=cbr"]
+    sounds = [*sound(seconds), *sound(seconds, lowest=500)]
+    ff(
+        *picture(seconds),
+        *sounds,
+        *["-map", 0, "-map", 1, "-map", 2],
+        *large,
+        *["-c:a", "ac3", "-b:a", "640k", "-movflags", FRAGMENTS + "+delay_moov+skip_trailer" + flags, *more],
+        out(name),
+    )
+
+
+@group("segments")
+def fragments_short_then_long():
+    """FFmpeg takes the distances in the first fragment for those of all others."""
+    long_fragments("fragments-short-then-long.mp4", 16, "0.25,8", "+frag_keyframe")
+
+
+@group("segments")
+def fragments_with_many_key_frames():
+    """A segment begins far behind the start of its fragment."""
+    name = "fragments-with-many-key-frames.mp4"
+    long_fragments(name, 20, "expr:gte(t,n_forced*2)", "", "-frag_duration", 10000000, film="2M")
+
+
+@group("segments")
+def fragments_with_long_sizes():
+    """The sizes of their heads have 64 bits. FFmpeg can only read that if each track says where its data is."""
+    ff(
+        *picture(20),
+        *sound(20),
+        *X264,
+        "-c:a",
+        "aac",
+        "-movflags",
+        "frag_keyframe+empty_moov+skip_trailer",
+        tmp("t.mp4"),
+    )
+    d, done, count = Path(tmp("t.mp4")).read_bytes(), b"", 0
+    for kind, start, a, b in boxes(d):
+        if kind != b"moof":
+            done += d[start:b]
+            continue
+        head = bytearray(d[a:b])
+        for k, _, p, q in boxes(d, a, b):
+            for kk, _, pp, qq in boxes(d, p, q) if k == b"traf" else []:
+                if kk == b"tfhd":
+                    assert d[pp + 3] & 1 and int.from_bytes(d[pp + 8 : pp + 16], "big") == start
+                    # The data is as far from there as before.
+                    head[pp + 8 - a : pp + 16 - a] = (len(done) + 8).to_bytes(8, "big")
+        done += struct.pack(">I4sQ", 1, b"moof", len(head) + 16) + head
+        count += 1
+    assert count > 5
+    store("fragments-with-long-sizes.mp4", done)
 
 
 @group("segments")

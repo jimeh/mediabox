@@ -93,7 +93,7 @@ static struct {
     AVCodecParameters in_parameters[4], out_parameters[4];
     AVIndexEntry entry;
     int next; // packet
-    int written, records, sent_tracks;
+    int written, records, sent_tracks, tries;
     bool over, ended, cut;
     AVPacketSideData facts[2]; // that were added to the header
     int fact_count;
@@ -240,9 +240,20 @@ void log_warning(const char *text) {
 void input_start_extra(void) {}
 void input_expect_much(void) {}
 
+int input_expect_places(int places) {
+    check(places >= 1, "nobody reads the film");
+    return 0;
+}
+
 bool log_ended_early(void) {
     check(!is_mp4(), "this says nothing about MP4");
     return options.flags & ENDS_EARLY;
+}
+
+bool fragments_go_on(const AVFormatContext *ic) {
+    (void)ic;
+    check(is_mp4(), "this is no MP4");
+    return options.flags & WILD && fake.tries++ < options.start % 4;
 }
 
 bool fragments_end_early(const AVFormatContext *ic) {
@@ -315,7 +326,7 @@ static int64_t first_dts(int stream) {
     return AV_NOPTS_VALUE;
 }
 
-int input_open(AVFormatContext **result, uint64_t extension) {
+int seek_open(AVFormatContext **result, uint64_t extension) {
     (void)extension;
     static const char *const names[] = {"matroska,webm", "mov,mp4", "mov,mp4", "mpegts"};
     static const enum AVCodecID films[] = {AV_CODEC_ID_H264, AV_CODEC_ID_HEVC, AV_CODEC_ID_AV1};
@@ -398,11 +409,6 @@ void *av_mallocz(size_t size) {
 void av_freep(void *pointer) {
     free(*(void **)pointer);
     *(void **)pointer = NULL;
-}
-
-int avformat_find_stream_info(AVFormatContext *ic, AVDictionary **options_) {
-    (void)ic, (void)options_;
-    return 0;
 }
 
 int avformat_query_codec(const AVOutputFormat *format, enum AVCodecID id, int compliance) {
@@ -616,7 +622,7 @@ static void give_numbers(int64_t *numbers, int from, int to) {
     numbers[NUMBER_WAIT_US] = 3000000;
     numbers[NUMBER_OF_FRAGMENT] = 1;
     for (int i = from - 1; i >= 0 && numbers[NUMBER_BEGIN] == NOT_SET; i--)
-        if (start_us(i) <= start_us(from) - 1000000)
+        if (start_us(i) < start_us(from) - 1000000)
             numbers[NUMBER_BEGIN] = key_time(&film.packets[film.keys[i]]);
     if (from)
         numbers[NUMBER_FROM_US] = start_us(from);

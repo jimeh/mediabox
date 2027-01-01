@@ -211,9 +211,12 @@ static int64_t lead_of(const Part *part, const Track *track) {
 // --- both jobs ---
 
 static int open_part(Part *part, uint64_t extension, const int64_t *numbers) {
-    int err = input_open(&part->ic, extension);
+    int places = 1;
+    for (int i = NUMBER_SOUND; i < NUMBER_BEGIN; i++)
+        places += av_popcount64(numbers[i]);
+    int err = input_expect_places(places);
     if (err >= 0)
-        err = avformat_find_stream_info(part->ic, NULL);
+        err = seek_open(&part->ic, extension);
     if (err < 0)
         return err;
     const AVStream *film = film_choose(part->ic, numbers[NUMBER_FILM]);
@@ -450,12 +453,12 @@ static Choice choose_picture(Segment *segment, const AVPacket *packet) {
     if (packet->flags & AV_PKT_FLAG_KEY) {
         int64_t time = film_key_time(segment->part.ic, packet);
         if (!segment->begun && time != AV_NOPTS_VALUE && time >= segment->from.time) {
-            // The list does not fit to the file, or the index of the file is wrong. But a damaged
-            // file can have a wrong time in front of the right key frame, which the list leaves
-            // out.
+            // A damaged file can have a wrong time in front of the right key frame, also the same
+            // one. Otherwise the list does not fit to the file, or the index of the file is wrong.
+            if (packet->pos >= 0 && packet->pos < segment->from.position)
+                return CHOICE_LEAVE;
             if (time != segment->from.time)
-                return packet->pos >= 0 && packet->pos < segment->from.position ? CHOICE_LEAVE
-                                                                                : CHOICE_WRONG;
+                return CHOICE_WRONG;
             segment->begun = true;
         } else if (segment->begun && segment->to_time != NOT_SET && time >= segment->to_time) {
             segment->ended = true;
@@ -580,8 +583,17 @@ static int read_segment(Segment *segment, bool *cut) {
     if (!packet)
         return AVERROR(ENOMEM);
     int err = 0;
+    bool lacks = false;
     Choice choice = CHOICE_LEAVE;
-    while (err >= 0 && choice != CHOICE_STOP && (err = av_read_frame(part->ic, packet)) >= 0) {
+    while (choice != CHOICE_STOP) {
+        err = av_read_frame(part->ic, packet);
+        // A file can end in the data of one track, and have more of another one in front of that.
+        if (err == AVERROR_EOF && input_is(part->ic, "mov") && fragments_go_on(part->ic)) {
+            lacks = true;
+            continue;
+        }
+        if (err < 0)
+            break;
         Track *track = track_of(part, packet);
         choice = track ? choose(segment, track, packet) : CHOICE_LEAVE;
         if (choice == CHOICE_TAKE)
@@ -595,8 +607,9 @@ static int read_segment(Segment *segment, bool *cut) {
     av_packet_free(&packet);
     if (!segment->begun)
         return AVERROR_INVALIDDATA;
-    *cut = err < 0 && (err != AVERROR_EOF || (segment->to_time != NOT_SET && !segment->ended) ||
-                       ends_early(part));
+    *cut = lacks ||
+           (err < 0 && (err != AVERROR_EOF || (segment->to_time != NOT_SET && !segment->ended) ||
+                        ends_early(part)));
     return err == AVERROR(ENOMEM) ? err : 0;
 }
 

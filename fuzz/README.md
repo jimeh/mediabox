@@ -30,8 +30,9 @@ The harnesses also check what a sanitizer cannot see:
   answer that is there.
 - `fragments.c` checks each request against the file, the limits and the buffer that it is
   for, and compares what FFmpeg would get with the file. It also jumps to a fragment whose place
-  the input has, as a segment does with a list that the caller gives back. Then nothing that the
-  module still has may be read again. At the end, it has to be right about a file that was cut off.
+  the input has, as a segment does with a list that the caller gives back. Then it reads some
+  fragments with up to 10 tracks of any size, a part of each in turn, and no request may start at
+  bytes that were read before. At the end, it has to be right about a file that was cut off.
 - `keys.c` checks that the list has exactly the key frames of the packets if it does not use the
   index, or if the index is right. The index can stop early, have wrong places and times, or name
   pictures behind the end of the file, and times can go back and repeat. The parser can find other

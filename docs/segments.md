@@ -56,7 +56,7 @@ with its reason.
 - **Tracks of Matroska that are compressed** with zlib, or without the bytes that all packets start
   with, are unpacked.
 - **HDR10, HLG and Dolby Vision**: the header says what the file says about them, also if only the first
-  picture says it. That includes Dolby Vision with two layers (profile 7). A film of profile 5 has the name `dvh1`, because a player
+  picture says it. For AV1, [only the container can say it](probing.md). That includes Dolby Vision with two layers (profile 7). A film of profile 5 has the name `dvh1`, because a player
   without Dolby Vision would show it in wrong colours. All other HEVC has the name `hvc1`, which
   players of Apple need.
 
@@ -77,7 +77,9 @@ A track of sound that you asked for can be missing in it:
 `Part.Refused` counts packets that the muxer did not take, mostly because of a time that cannot be
 right. `Part.Cut` says that the file ended or was damaged in front of the end of the segment. In both
 cases there is no error, because the rest of the segment can be used. A file that was cut off does not
-always tell. If one in fragments ends exactly between two of them, `Part.Cut` is not set.
+always tell. If one in fragments ends exactly between two of them, `Part.Cut` is not set. It can also be
+set for a segment that lacks nothing: if a file ends where the module still looks for late sound of the
+segment, it does not know whether there was any.
 
 With an error, the `Part` is nil and nothing that was written can be used. A segment goes to your
 `io.Writer` while it is made, so write it to a place where you can throw it away. If the writer fails
@@ -123,11 +125,13 @@ the list has, and reads on in requests of 256 KiB.
 | --- | --- | --- | --- |
 | Matroska | 5 | 1.1 MB | 64 KB |
 | MP4 in 1,440 fragments | 3 | 0.6 MB | 64 KB |
-| MP4 | 31 | 6.5 MB | 6.0 MB |
+| MP4 | 29 | 6.2 MB | 5.7 MB |
 
-- No byte of the segment is read twice. What is read beside it is the start of the file, at least 1
-  second in front of the segment, and up to `SoundWait` and 1 second more behind it, or until each sound
-  has passed the end.
+- No byte is read twice in the test files, also if the pictures and each sound are far apart in a
+  fragment. The module keeps what FFmpeg needs next in each track, for up to 32 tracks. With more,
+  some bytes can be read again.
+- What is read beside the segment is the start of the file, at least 1 second in front of it, and up
+  to `SoundWait` and 1 second more behind it, or until each sound has passed the end.
 - **The header of an MP4 file without fragments describes every picture and every packet of sound.**
   FFmpeg needs all of it each time, so a long film costs some megabytes for each segment. If your
   storage is far away, keep the start and the end of the file in a cache.
@@ -136,8 +140,8 @@ the list has, and reads on in requests of 256 KiB.
 - If a fragment of an MP4 file does not say its time (`tfdt`), the module has to read the heads of all
   fragments for each segment.
 
-The module never holds a whole segment. A fragment ends after about 8 MiB, so a segment of 222 MiB needs
-40 MiB of memory.
+The module never holds a whole segment. A fragment ends after about 8 MiB, so a segment of 222 MiB
+needs 45 MiB of memory.
 
 ## Limits
 

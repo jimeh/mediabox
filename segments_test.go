@@ -268,7 +268,8 @@ func TestSegmentParameters(t *testing.T) {
 		{Start: 2 * time.Second, Time: 2010, Position: -1, Fragment: -1},
 		{Start: 2900 * time.Millisecond, Time: 2910, Position: 300, Fragment: 250},
 		{Start: 3100 * time.Millisecond, Time: 3110, Position: 400, Fragment: 350},
-		{Start: 3900 * time.Millisecond, Time: 3910, Position: 500, Fragment: 450},
+		{Start: 3901 * time.Millisecond, Time: 3911, Position: 500, Fragment: 450},
+		{Start: 4100 * time.Millisecond, Time: 4110, Position: 600, Fragment: 550},
 	}}
 	sound := []int64{math.MinInt64 + 1, 0, 0, 1 << 62}
 	for _, test := range []struct {
@@ -278,8 +279,9 @@ func TestSegmentParameters(t *testing.T) {
 		want     []int64
 	}{
 		{"the first one has the sound before it", 0, 2, 0, []int64{none, none, none, 10, 100, none, 2910, 2_900_000, 3_000_000, 1}},
-		{"reading starts a second before, where the place is known", 3, 4, time.Second, []int64{10, 100, 90, 3110, 400, 3_100_000, 3910, 3_900_000, 1_000_000, 3073}},
-		{"the last one goes to the end of the file", 4, 5, 0, []int64{2910, 300, 250, 3910, 500, 3_900_000, none, none, 3_000_000, 4097}},
+		{"reading starts where the place is known", 3, 4, time.Second, []int64{10, 100, 90, 3110, 400, 3_100_000, 3911, 3_901_000, 1_000_000, 3073}},
+		{"reading starts more than a second before", 4, 5, 0, []int64{2910, 300, 250, 3911, 500, 3_901_000, 4110, 4_100_000, 3_000_000, 4097}},
+		{"exactly a second is not enough, and the last one goes to the end of the file", 5, 6, 0, []int64{2910, 300, 250, 4110, 600, 4_100_000, none, none, 3_000_000, 5121}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r, err := newSegmentRecords(SegmentOptions{

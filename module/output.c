@@ -31,6 +31,8 @@ int output_open(AVFormatContext **oc) {
         return AVERROR(ENOMEM);
     // The same input gives the same bytes, without the version of FFmpeg or a random number.
     (*oc)->flags |= AVFMT_FLAG_BITEXACT;
+    // Only what is complete goes to the host, and output_header() and output_fragment() know when.
+    (*oc)->flush_packets = 0;
     // Each part keeps the times of the whole film.
     (*oc)->avoid_negative_ts = AVFMT_AVOID_NEG_TS_DISABLED;
     return 0;
@@ -68,11 +70,14 @@ void output_set_lead(AVStream *out, int64_t lead) {
 int output_header(AVFormatContext *oc) {
     const MOVMuxContext *mov = oc->priv_data;
     int err = av_write_frame(oc, NULL); // the first time, this only writes the header
+    // The muxer does not return that it cannot describe a track. Then the host gets nothing of the
+    // header, because that stops in the middle.
+    if (err >= 0 && !mov->moov_written)
+        err = AVERROR_INVALIDDATA;
+    if (err < 0)
+        return err;
     avio_flush(oc->pb);
-    if (err >= 0)
-        err = oc->pb->error;
-    // The muxer does not return that it cannot describe a track.
-    return err < 0 || mov->moov_written ? err : AVERROR_INVALIDDATA;
+    return oc->pb->error;
 }
 
 int output_begin_fragments(AVFormatContext *oc, int64_t number) {

@@ -30,7 +30,8 @@ type Part struct {
 	Refused int
 	// Cut means that reading ended before the end of the segment, because the file is
 	// damaged or cut off. What comes after that is missing. It is not set if the file does
-	// not tell that there was more.
+	// not tell that there was more. It is also set if only late sound of the segment could
+	// have been there.
 	Cut bool
 }
 
@@ -201,12 +202,13 @@ func newSegmentRecords(options SegmentOptions) (*records, error) {
 }
 
 // begin returns where to start reading for a segment from a key frame: an earlier one,
-// because sound can be stored before its picture. Without one, that is the start of the
+// because sound can be stored before its picture. Exactly soundLead is not enough, because
+// the sound can also be in front of that key frame. Without one, that is the start of the
 // file.
 func (k *KeyFrames) begin(from int) []int64 {
 	for i := from - 1; i >= 0; i-- {
 		frame := k.Frames[i]
-		if frame.Position >= 0 && frame.Start <= k.Frames[from].Start-soundLead {
+		if frame.Position >= 0 && frame.Start < k.Frames[from].Start-soundLead {
 			return []int64{frame.Time, frame.Position, frame.Fragment}
 		}
 	}

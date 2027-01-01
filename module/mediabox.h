@@ -138,7 +138,10 @@ const uint8_t *input_load(int64_t offset, int length);
 const uint8_t *input_peek(int64_t offset, int length);
 // How many requests there were.
 int64_t input_requests(void);
-// From here on, each read is as large as it can be, because the file is read on for long.
+// Before the file is opened: it will be read from this many places at once. Gives a negative error.
+int input_expect_places(int places);
+// From here on, each read is as large as it can be, because the file is read on for long. Only
+// after input_expect_places().
 void input_expect_much(void);
 
 // --- film.c ---
@@ -207,6 +210,14 @@ typedef enum FragmentJump {
 FragmentJump fragments_go_to(AVFormatContext *ic, int64_t place);
 // Gives the time for a seek in an MP4 file that ends at the sample which is decoded at this time.
 int64_t fragments_seek_time(const AVStream *st, int64_t decoded);
+// Gives where the next sample of a stream is that FFmpeg will read, or -1 if it knows none or the
+// stream is discarded.
+int64_t fragments_next_sample(const AVFormatContext *ic, unsigned stream);
+// Gives where FFmpeg goes on behind the samples that it knows, or -1.
+int64_t fragments_next_head(const AVFormatContext *ic);
+// Whether FFmpeg knows a next sample in the file, of a stream that is not discarded, after one was
+// behind the end of the file.
+bool fragments_go_on(const AVFormatContext *ic);
 // Whether an MP4 file that was read to its end, with fragments or without, ends before the last
 // sample of a stream that is not discarded, or in the head of a fragment.
 bool fragments_end_early(const AVFormatContext *ic);
@@ -236,6 +247,8 @@ typedef struct KeyPlace {
 // not needed, or an error. This can open the file again, and then the streams have the same numbers
 // and are discarded as before.
 int seek_to(AVFormatContext **ic, uint64_t extension, int film, KeyPlace begin, KeyPlace from);
+// Opens the file, for a job that reads it from several places, and finds its streams.
+int seek_open(AVFormatContext **ic, uint64_t extension);
 // Goes back to the start of the file by opening it again, in the same way.
 int seek_start(AVFormatContext **ic, uint64_t extension);
 
