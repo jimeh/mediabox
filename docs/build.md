@@ -82,6 +82,10 @@ changed `go.mod`, because `New` only accepts the files of its own version.
 Do not add a version to the `go:generate` line. The command of another version
 could write files that `New` refuses.
 
+Use a version, and not a commit of `main`. The built files are only released with a
+version, so for a commit after it, `go generate` can fail with "there is no such release
+or file". If you need such a commit, [build the files yourself](#build-the-files-yourself).
+
 ## Build the files yourself
 
 You can build the files instead of downloading them. You need Docker on an amd64
@@ -129,8 +133,8 @@ mise run build:program linux_arm64    # for others, or "all"
 ```
 
 The result is in `.build/program/<platform>`. This downloads the built files from their
-release and checks them. To use those that you built, set
-`BUILT_FILES=internal/embedded/files`.
+release and checks them. That fails for a commit of `main` whose built files are not
+released yet. To use those that you built, set `BUILT_FILES=internal/embedded/files`.
 
 `scripts/build-program.sh` does the work. It gives the built files to Go with
 `go build -overlay`, so none of them is ever written into `cmd/mediabox`. The same
@@ -181,25 +185,33 @@ version.
 
 ### Verify a release
 
-A release has attestations, which show the workflow and the commit that its files
-come from. To check a file that you downloaded:
+A release has attestations, which show that this repository built its files. To check a
+file that you downloaded:
 
 ```sh
 gh attestation verify mediabox_linux_amd64.gz --repo jimeh/mediabox
 ```
 
+The commit in an attestation is that of the workflow. It can be newer than the commit that
+the files were built from, which is the one of the tag.
+
 `fetch` does not need them, because it checks the files against the checksums in
 its own version of mediabox.
 
-### Release the built files
+### When the built files are released
 
-Only mediabox itself needs this. After `SHA256SUMS` has changed on `main`, start the
-workflow "Release built files" by hand. It builds everything from source without a
-cache, tests the files on all six platforms, and then makes the tag and the
+Only mediabox itself needs this. Nobody has to start anything when `SHA256SUMS` has
+changed on `main`. The built files are released together with the next
+[version](#release-a-version): the workflow "release-please" calls "Release built files"
+before it makes the version, unless there is a release with the same checksums already.
+Until then, `main` has checksums without a release, which is normal.
+
+"Release built files" builds everything from the commit of the version without a cache,
+tests the files on all six platforms, and then makes the tag at this commit and the
 release. It stops if the release already exists.
 
-If a run was interrupted while it made the release, delete the draft that it left
-by hand, and run the failed job again.
+It can also be started by hand, and then takes the newest commit of `main`. That is only
+for [repairs](#when-a-release-fails).
 
 To see what would be in a release, `scripts/release-files.sh prepare <folder>` puts
 its files into a folder and publishes nothing.
@@ -242,8 +254,8 @@ test files, but it cannot know whether another file gives other facts now. If so
 - **A pull request that you close** only comes back for other versions, or if you
   start the workflow by hand. To have the files built again too, delete the branch
   first.
-- **After the merge**, [release the built files](#release-the-built-files). The title
-  begins with `fix:`, so the update leads to a new version of mediabox.
+- **After the merge**, [release a version](#release-a-version), which also releases the
+  built files. The title begins with `fix:`, so the update leads to a new version.
 
 ### When a run fails
 
@@ -265,35 +277,41 @@ Go modules and the GitHub Actions every month.
 
 Only mediabox itself needs this. A version has a tag such as `v1.2.3` and a GitHub
 release with the program `mediabox`. [release-please](https://github.com/googleapis/release-please)
-makes the tag and a draft of the release, and the workflow "Release the program" adds the
-files and publishes it:
+makes the tag and a draft of the release. **Merging its pull request is the only step by
+hand:**
 
-1. If `SHA256SUMS` has changed on `main`,
-   [release the built files](#release-the-built-files) and wait until that is done.
-2. Run the workflow "release-please" again if it failed before, and check that its pull
-   request lists all changes.
-3. Merge that pull request, which has the next version and its changelog.
-4. Wait until the workflow "release-please" is done. It makes the tag and the draft, and
-   then calls "Release the program". That builds the program from the commit of the tag,
+1. Check that the pull request lists all changes. The workflow "release-please" updates it
+   after every push to `main`, also while the built files of `main` are not released.
+2. Merge it. It has the next version and its changelog.
+3. Wait until the workflow "release-please" is done, which takes about half an hour if
+   the built files are new. Until then, do not merge anything that changes
+   `.github/workflows`, because GitHub then
+   [refuses the tags](#when-github-refuses-a-tag).
+
+After the merge, the workflow does this. If something fails, see
+[below](#when-a-release-fails):
+
+1. It [releases the built files](#when-the-built-files-are-released) of the merged commit,
+   if they are not released yet.
+2. It checks that they are released, and makes the tag and the draft. In the same step, it
+   opens the next pull request if there are newer changes.
+3. It calls "Release the program". That builds the program from the commit of the tag,
    [signs those for macOS](#sign-the-macos-programs), tests them on all six platforms,
    attests the files, attaches them to the draft, and publishes it. The answer of Apple
-   can take some minutes. If something fails, see [below](#when-a-release-fails).
+   can take some minutes.
+
+**A version is never made without its built files**, because `go generate` in a project
+would fail for it, and neither the version nor its tag can be changed later. If they cannot
+be built, tested or released, there is no tag and no draft.
 
 **The GitHub release is never published without all of its files.** The tag is there
 earlier, and with it the version of the Go package. That does no harm, because the package
-does not need the program, and the built files that it needs were checked before.
+does not need the program.
 
-The order of the first steps matters, because `go generate` in a project fails for a
-version whose built files are not released, and neither the version nor its tag can be
-changed later. So the workflow "release-please", which runs after every push to `main`,
-first checks that the built files are released, for that commit and for a version that it
-is about to make. If they are not, it fails, and neither updates its pull request nor
-makes a version. So it fails after each change of `SHA256SUMS` until step 2.
-
-If its pull request was merged too early, release the built files and run the workflow
-again. Once `SHA256SUMS` has changed again on `main`, the files of that merge cannot be
-released any more. Then remove the label `autorelease: pending` from the merged pull
-request, which skips that version.
+A push to `main` during a release waits for it, and then updates the next pull request.
+While a merged pull request has the label `autorelease: pending`, its version is not made
+yet, and release-please opens no other one. Every run of the workflow tries to make that
+version, from the commit of its merge and not from the newest one.
 
 The version comes from the titles of the commits. Before `v1.0.0`, `fix:`, `perf:` and
 `revert:` raise the last number, and `feat:` and breaking changes the one in the middle.
@@ -452,21 +470,30 @@ Mac on which `csrutil status` says "enabled":
 
 ### When a release fails
 
-Look at which job failed, and at the releases on GitHub, where you can see drafts. To "run
-the workflow with the tag" means this, which is safe to repeat:
+Look at which job failed, and at the releases on GitHub, where you can see drafts. Two
+commands repair most failures, and both are safe to repeat where the table names them. To
+"run release-please" means the first one, and to "run the workflow with the tag" the
+second one:
 
 ```sh
+gh workflow run release-please.yml
 gh workflow run release-program.yml -f tag=v<version>
 ```
 
 | What failed | What is there | What to do |
 | --- | --- | --- |
-| "release-please", before it made the draft | Perhaps the tag, but no release | Run the workflow "release-please" again |
+| The build of the built files, or a test of them | Nothing | Run release-please, which builds them again. The next push to `main` does that too |
+| The job that publishes the built files | Perhaps the tag `built-…`, a draft or the whole release of them, but no version | Delete the draft if there is one, but never a release that is published. Then run release-please, which uses the tag or the release. If GitHub refused the tag, see [below](#when-github-refuses-a-tag) |
+| "Release built files" says that the tag exists at another commit | A tag that another run left, without a release | Delete the tag, then run release-please |
+| "Release built files" has a mistake in a script, which is that of the commit of the version | Nothing | Repair it on `main`. If `SHA256SUMS` is still the same there, start "Release built files" by hand, and then run release-please, which uses that release. Otherwise [skip the version](#skip-a-version) |
+| The commit of the version cannot be built, or its tests fail each time | Nothing | [Skip the version](#skip-a-version) |
+| "More than one merged pull request has the label" | The label `autorelease: pending` on several of them | Remove it from those whose version is made or is not wanted |
+| "release-please", before it made the draft | Perhaps the tag, but no release | Run release-please |
 | "release-please", after it made the draft | A draft, and the merged pull request does not have the label `autorelease: tagged` | Give it that label by hand, and remove `autorelease: pending` if it is there, before "release-please" runs again and makes a second draft, which every push to `main` can cause. Then run the workflow with the tag |
 | "release-please", after it changed the labels | A draft, and the label `autorelease: tagged` | Nothing if "Release the program" ran after it. If that was skipped, run the workflow with the tag |
-| "Release the program" finds no tag | Perhaps a draft without a tag, because GitHub refused the tag, for example by a rule | Repair that. Delete the draft, change the label back to `autorelease: pending`, and run the workflow "release-please" |
+| "Release the program" finds no tag | Perhaps a draft without a tag, because GitHub refused the tag, for example by a rule | Repair that. Delete the draft, change the label back to `autorelease: pending`, and run release-please |
 | "Release the program" finds two drafts | Two drafts of the same tag | Check that the label is `autorelease: tagged`. Delete one of the drafts, then run the workflow with the tag |
-| "Release the program" finds no draft | Only the tag | Run the workflow "release-please" if the label is still `autorelease: pending`. Otherwise the draft was deleted, and the next version replaces this one |
+| "Release the program" finds no draft | Only the tag | Run release-please if the label is still `autorelease: pending`. Otherwise the draft was deleted, and the next version replaces this one |
 | The build | The tag and a draft | Run the failed jobs again, or run the workflow with the tag |
 | A test or the upload | The tag and a draft, perhaps with some of the files | Run the failed jobs again within seven days, which uses the same signed files. Or run the workflow with the tag, which signs again and replaces the files in the draft |
 | The job `sign` | The tag and a draft | See [the messages of the job](#when-the-job-sign-fails) |
@@ -483,6 +510,45 @@ A release that is published is never changed. If its files are wrong, make a new
 A new run for it fails, because it signs the programs for macOS again, and a signature has
 its time. That changes none of the files. It only leaves attestations for files that nobody
 gets.
+
+#### When GitHub refuses a tag
+
+GitHub answers "Resource not accessible by integration" or "Not Found" if the files in
+`.github/workflows` are not the same in the commit of the version and on `main`. Neither
+the token of a workflow nor the app of release-please may make a tag or a draft of such a
+commit. This happens if a workflow was changed after the pull request of release-please was
+merged, also to repair one. The simplest way is to revert that change on `main`, run
+release-please, and make the change again after the release.
+
+If that is not possible, because it was a repair, a person can make what was refused. The
+commit is that of the merged pull request:
+
+1. If the tag of the built files was refused, make it, and run release-please:
+
+   ```sh
+   gh api repos/jimeh/mediabox/git/refs -f ref=refs/tags/built-<checksum> -f sha=<commit>
+   ```
+
+2. If the version was refused, first check that its built files are released. Make the tag
+   and the draft, with the text of the changelog:
+
+   ```sh
+   gh api repos/jimeh/mediabox/git/refs -f ref=refs/tags/v<version> -f sha=<commit>
+   gh release create v<version> --draft --verify-tag --title v<version> --notes-file <file>
+   ```
+
+   Replace the label `autorelease: pending` of the pull request with `autorelease: tagged`,
+   and run the workflow with the tag.
+
+#### Skip a version
+
+This is only possible while the version has no tag:
+
+1. Set `bootstrap-sha` in `.github/release-please-config.json` to the commit of the last
+   version that has a tag. Otherwise the next changelog has every change since the first
+   version. release-please ignores it once a newer version is made.
+2. Remove the label `autorelease: pending` from the merged pull request. The next version
+   then has a higher number, and the changes of both.
 
 #### When the job `sign` fails
 

@@ -5,8 +5,12 @@
 #
 #   scripts/release-files.sh check-new          only fails if the release exists, or its
 #                                               tag at another commit
-#   scripts/release-files.sh check-released     only fails if the release is not there, also
-#                                               for a version that is about to be made
+#   scripts/release-files.sh missing            prints the commit of the version that is
+#                                               about to be made if its release is not there,
+#                                               and otherwise nothing
+#   scripts/release-files.sh check-released     prints that commit if the release is there,
+#                                               and fails if not. Prints nothing if no
+#                                               version is about to be made
 #   scripts/release-files.sh prepare <folder>   puts all files of the release into a new
 #                                               or empty folder, and needs no gh
 #   scripts/release-files.sh publish <folder>   makes the tag and the release with them
@@ -18,13 +22,13 @@ set -euo pipefail
 
 mode=${1:-}
 case $mode:$# in
-  check-new:1 | check-released:1) ;;
+  check-new:1 | missing:1 | check-released:1) ;;
   prepare:2 | publish:2)
     folder=$2
     if [[ $folder != /* ]]; then folder=$PWD/$folder; fi
     ;;
   *)
-    echo "usage: scripts/release-files.sh check-new | check-released | prepare <folder> | publish <folder>" >&2
+    echo "usage: scripts/release-files.sh check-new | missing | check-released | prepare <folder> | publish <folder>" >&2
     exit 2
     ;;
 esac
@@ -69,24 +73,33 @@ check_new() {
   fi
 }
 
-# Looks where cmd/fetch does, for this commit and for each one that release-please would
-# make a version of next. Those are the merges of its pull requests with this label, and
-# can be older or newer than this one. A release is only published with all of its files,
-# so one of them is enough.
-check_released() {
-  local versions version name
+# Sets version to the commit that release-please makes the next version of, or to nothing if
+# none waits. That is the merge of its pull request, which has this label until the version
+# is made. It can be older or newer than the current commit. Sets released if the built files
+# of that commit are released.
+find_version() {
+  local name
+  released=
   # With --label, gh would search, and the index of that can be behind.
-  versions=$(gh pr list --state merged --limit 200 --json labels,mergeCommit \
+  version=$(gh pr list --base main --state merged --limit 200 --json labels,mergeCommit \
     --jq '.[] | select(any(.labels[]; .name == "autorelease: pending")) | .mergeCommit.oid')
-  for version in "$commit" $versions; do
-    name=built-$(git show "$version:$sums" | sha256sum | cut -c 1-16)
-    if ! curl -fsSL --retry 2 "https://github.com/$GH_REPO/releases/download/$name/SHA256SUMS" |
-      cmp - <(git show "$version:$sums"); then
-      echo "The built files of the commit $version are not released as $name. See docs/build.md, \"Release a version\"." >&2
-      return 1
-    fi
-    echo "The built files of the commit $version are released as $name."
-  done
+  if [[ ! $version ]]; then
+    echo "No version waits to be made." >&2
+    return
+  elif [[ $version == *$'\n'* ]]; then
+    echo "More than one merged pull request has the label \"autorelease: pending\". See docs/build.md, \"When a release fails\"." >&2
+    return 1
+  fi
+  name=built-$(git show "$version:$sums" | sha256sum | cut -c 1-16)
+  # Looks where cmd/fetch does. A release is only published with all of its files, so one of
+  # them is enough.
+  if curl -fsSL --retry 2 "https://github.com/$GH_REPO/releases/download/$name/SHA256SUMS" |
+    cmp - <(git show "$version:$sums") >&2; then
+    released=yes
+    echo "The built files of the commit $version are released as $name." >&2
+  else
+    echo "The built files of the commit $version are not released as $name." >&2
+  fi
 }
 
 # The release is for the commit, whose build scripts and lists have to be these.
@@ -182,7 +195,18 @@ case $mode in
     check_new
     echo "$tag is new"
     ;;
-  check-released) check_released ;;
+  missing)
+    find_version
+    if [[ ! $released ]]; then echo "$version"; fi
+    ;;
+  check-released)
+    find_version
+    if [[ $version && ! $released ]]; then
+      echo "So this version cannot be made. See docs/build.md, \"When a release fails\"." >&2
+      exit 1
+    fi
+    echo "$version"
+    ;;
   prepare) prepare ;;
   publish) publish ;;
 esac

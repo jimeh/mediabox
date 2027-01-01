@@ -320,7 +320,7 @@ A person has to check before the merge:
 
 Push such commits to this branch. The workflow then leaves it as it is, also when there is a newer version.
 
-After the merge, start the workflow "Release built files", as `docs/build.md` describes. Only then can a version have this update.
+After the merge, the pull request of release-please has this update. Merge that one too, which releases the built files and the version.
 END
 }
 

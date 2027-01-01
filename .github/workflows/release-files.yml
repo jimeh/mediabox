@@ -1,15 +1,24 @@
 name: Release built files
 
 # Builds everything from the source, tests it on every platform, and makes the
-# release that cmd/fetch downloads the files from. Only started by hand, after the
-# checksums in internal/embedded changed.
+# release that cmd/fetch downloads the files from. The workflow "release-please" calls it
+# before it makes a version whose built files are not released. Started by hand, it takes
+# the newest commit of main, to repair a release that failed. See docs/build.md.
 on:
+  workflow_call:
+    inputs:
+      commit:
+        description: The commit of main to build, test and release, with its own scripts
+        type: string
+        required: true
   workflow_dispatch:
 
-# A second run waits, and then finds the release of the first one.
+# A second run waits, and then finds the release of the first one. Not with
+# github.workflow, which is the name of the caller if there is one.
 concurrency:
-  group: ${{ github.workflow }}
+  group: release-files
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -25,6 +34,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Empty if a person started it, which means the commit of the run.
+          ref: ${{ inputs.commit }}
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
@@ -66,6 +77,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -89,12 +101,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: built
       - run: scripts/release-files.sh prepare "$RUNNER_TEMP/release"
-      # Says that this workflow built the files from this commit.
+      # Says that this workflow built the files.
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/release/*
