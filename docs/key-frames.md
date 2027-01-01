@@ -21,7 +21,9 @@ a small part of the file. [What an index can hide](#what-an-index-can-hide) has 
 the two differ. Without one, they are the same, except that:
 
 - a key frame [without a time that can be used](#times) is left out,
-- [something wrong with the sound](#sound-that-ends-packets) can end `Packets` earlier, and
+- [something wrong with the sound](#sound-that-ends-packets) can end `Packets` earlier,
+- if the heads of several fragments of an MP4 file are damaged, `Packets` can go on behind more of
+  them, because FFmpeg can give a rest of the sound instead of the error, and
 - the two need different amounts of memory and of the other limits, so a limit can end them at
   different places. What both have is the same.
 
@@ -54,16 +56,17 @@ module ignores the index and reads the whole film if:
 An MP4 file in fragments has its index in the heads of the fragments. If FFmpeg cannot read one of
 them, because it is damaged or the file ends inside it, the module goes through the packets, and
 the list is one without an index. The error is then also that of `Packets`, unless a limit ends one
-of the two earlier.
+of the two earlier. If the damage is in the part that FFmpeg reads to find the facts, the module does
+not notice it. The list is then the same, but `FromIndex` can be `true`.
 
 Such a file can also have an index of its fragments (`sidx`), mostly in front of them. The module
 takes no key frame from it. It can be wrong, and it does not say where the key frames in the middle
 of a fragment are. The module goes from head to head with and without it, and the list is the same.
-There are two exceptions, in which FFmpeg uses that index for `Packets` too. So the list still agrees
-with `Packets`, but it can be wrong if the index is:
+There are two exceptions, in which FFmpeg itself uses that index, for `Packets` too:
 
-- If a fragment does not say its time (`tfdt`), its time comes from the index.
+- If a fragment does not say its time (`tfdt`), its time comes from the index, also if that is wrong.
 - If the head of a fragment is damaged, FFmpeg can find the next one with the index, and go on there.
+  Without the index, the list ends at the damage.
 
 FFmpeg does not open a file if such an index in front of the fragments is for one of the tracks, and
 points to other indexes or has no entries. Then no job of mediabox returns anything, and the run ends

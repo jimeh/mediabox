@@ -326,11 +326,12 @@ bool fragments_read_heads(AVFormatContext *ic, const AVStream *st, AVPacket *pac
     const MOVStreamContext *sc = st->priv_data;
     if (!at_end || sc->current_sample >= avformat_index_get_entries_count(st))
         return at_end;
-    // FFmpeg also says that this is the end if the file ends inside a head. Then it has not given
-    // the samples of that. It also leaves some out if the length of one is wrong, which hides
-    // nothing.
-    Box last;
-    return read_box((int64_t)mov->fragment.moof_offset, input_size(), &last) && !last.cut;
+    // FFmpeg also says that this is the end if the file ends inside a head, or if the length of a
+    // head is wrong, so that no data comes behind it. Then it has not given the samples of that. It
+    // also leaves some out if the length of one is wrong, which hides nothing.
+    Box last, data;
+    return read_box((int64_t)mov->fragment.moof_offset, input_size(), &last) && !last.cut &&
+           read_box(last.end, input_size(), &data) && data.type == BOX('m', 'd', 'a', 't');
 }
 
 // --- the end of a track ---

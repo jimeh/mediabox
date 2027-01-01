@@ -303,6 +303,10 @@ FRAGMENTS = {
     "heads-read-and-samples-left": THREE + options(flags=READS_HEADS, jump=LAST << 6 | 8),
     "heads-read-up-to-the-cut": THREE[:-3] + options(flags=READS_HEADS, jump=LAST << 6 | 39),
     "last-head-cut-off": THREE[: LAST + 40] + options(flags=READS_HEADS, jump=LAST << 6 | 8),
+    "last-head-too-long": THREE[: LAST + 3]
+    + bytes([THREE[LAST + 3] + 8])
+    + THREE[LAST + 4 :]
+    + options(flags=READS_HEADS, jump=LAST << 6 | 8),
     "last-head-damaged": THREE + options(flags=READS_HEADS, jump=LAST << 6 | 37),
     "opened-again-far-end": FAR + b"".join(fragments(2)) + options(hole_bits=HOLE, hole_at=len(FAR), flags=OPEN_AGAIN),
     "opened-again-after-an-error": THREE + options(jump=32),

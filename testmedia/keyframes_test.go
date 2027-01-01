@@ -309,6 +309,86 @@ func TestKeyFramesFromIndex(t *testing.T) {
 	}
 }
 
+func fromMemory(data []byte) mediabox.Source {
+	source := mediabox.FromReaderAt(bytes.NewReader(data), int64(len(data)))
+	source.Extension = ".mp4"
+	return source
+}
+
+// without turns boxes of this kind into empty ones, so every place stays the same. They
+// are outside of all others, or in the head of a fragment.
+func without(t *testing.T, data []byte, kind string) []byte {
+	t.Helper()
+	data = bytes.Clone(data)
+	for _, b := range boxes(t, data) {
+		if b.kind == kind || b.kind == "moof" {
+			head := data[b.start:b.end]
+			copy(head, bytes.ReplaceAll(head, []byte(kind), []byte("free")))
+		}
+	}
+	return data
+}
+
+// followsPackets checks that the key frames of the first stream are those of its packets,
+// and that there are so many.
+func followsPackets(t *testing.T, data []byte, count int) *mediabox.KeyFrames {
+	t.Helper()
+	packets, _, err := engine(t, mediabox.Native).Packets(t.Context(), fromMemory(data),
+		mediabox.PacketOptions{Limits: whole(medium{size: int64(len(data))})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, _, err := engine(t, mediabox.Native).KeyFrames(t.Context(), fromMemory(data), mediabox.KeyFrameOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys, listed [][2]int64
+	for _, p := range packets.Packets {
+		if p.Stream == 0 && p.Flags&mediabox.PacketKey != 0 {
+			keys = append(keys, [2]int64{p.DTS, p.Position})
+		}
+	}
+	for _, k := range list.Frames {
+		listed = append(listed, [2]int64{k.Time, k.Position})
+	}
+	if len(keys) != count || !slices.Equal(keys, listed) {
+		t.Errorf("%d key frames are listed, and %d packets are some, or they differ", len(listed), len(keys))
+	}
+	return list
+}
+
+// If the length of a head is wrong, FFmpeg finds no data behind it, and takes that for the
+// end of the file. It has then added the samples of that head to its index.
+func TestKeyFramesWithWrongLength(t *testing.T) {
+	sound := read(t, find(t, "keys", "fragments-keys-inside-with-sound.mp4").path)
+	hides := []byte(read(t, find(t, "keys", "fragments-damaged-head-hidden-with-index.mp4").path))
+	head := only(boxes(t, hides), "moof")[6]
+	hides[head.start+bytes.Index(hides[head.start:head.end], []byte("tfhd"))+11] = 1 // repairs it
+	for _, test := range []struct {
+		name      string
+		data      []byte
+		count     int // with an index in front of the fragments
+		unindexed int
+	}{
+		{"ends there", []byte(sound), 15, 15},
+		// FFmpeg still has a rest of this sound, so it does not end there. It also gives the
+		// pictures of the damaged fragment, and goes on behind it if it knows the next place.
+		{"goes on", hides, 30, 18},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			data := bytes.Clone(test.data)
+			plain := without(t, data, "sidx")
+			head := only(boxes(t, data), "moof")[6]
+			for _, d := range [][]byte{data, plain} {
+				binary.BigEndian.PutUint32(d[head.start:], uint32(head.end-head.start+8))
+			}
+			if followsPackets(t, data, test.count).FromIndex || followsPackets(t, plain, test.unindexed).FromIndex {
+				t.Error("the list is from the index, which has pictures of the damaged fragment")
+			}
+		})
+	}
+}
+
 // An index in front of the fragments (sidx) changes nothing if they say their times,
 // whatever is in it. Its places can be wrong, and then the list is not silently shorter.
 func TestKeyFramesWithFragmentIndex(t *testing.T) {
@@ -355,22 +435,6 @@ func TestKeyFramesWithFragmentIndex(t *testing.T) {
 		binary.BigEndian.PutUint32(b, uint32(len(b)))
 		return b
 	}
-	// without turns boxes of this kind into empty ones, so every place stays the same.
-	without := func(data []byte, kind string) []byte {
-		data = bytes.Clone(data)
-		for _, b := range boxes(t, data) {
-			if b.kind == kind || b.kind == "moof" {
-				head := data[b.start:b.end]
-				copy(head, bytes.ReplaceAll(head, []byte(kind), []byte("free")))
-			}
-		}
-		return data
-	}
-	source := func(data []byte) mediabox.Source {
-		s := mediabox.FromReaderAt(bytes.NewReader(data), int64(len(data)))
-		s.Extension = ".mp4"
-		return s
-	}
 	half, last := len(fragments)/2, len(fragments)-1
 	rest := slices.Concat(fragments...)
 	both := slices.Concat(index(film, 0, len(index(sound, 0, 0, right)), right), index(sound, 0, 0, right))
@@ -406,40 +470,21 @@ func TestKeyFramesWithFragmentIndex(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			data := slices.Concat(start, body)
 			limits := mediabox.Limits{ReadBytes: int64(len(data)) * 3 / 10}
-			want, _, err := engine(t, mediabox.Native).KeyFrames(t.Context(), source(without(data, "sidx")), mediabox.KeyFrameOptions{})
+			want, _, err := engine(t, mediabox.Native).KeyFrames(t.Context(), fromMemory(without(t, data, "sidx")), mediabox.KeyFrameOptions{})
 			if err != nil || len(want.Frames) != 30 {
 				t.Fatalf("without the index: %+v, %v", want, err)
 			}
 			for _, backend := range backends {
 				// A part of the file is enough, and the times do not come from the index.
-				got, report, err := engine(t, backend).KeyFrames(t.Context(), source(data), mediabox.KeyFrameOptions{Limits: limits})
+				got, report, err := engine(t, backend).KeyFrames(t.Context(), fromMemory(data), mediabox.KeyFrameOptions{Limits: limits})
 				if err != nil || !reflect.DeepEqual(got, want) {
 					t.Errorf("%v: got %+v, %v, %+v", backend, got, err, report)
 				}
 			}
 
 			// If the fragments do not say their times, FFmpeg can take those of the index.
-			data = without(data, "tfdt")
-			packets, _, err := engine(t, mediabox.Native).Packets(t.Context(), source(data), mediabox.PacketOptions{Limits: whole(medium{size: int64(len(data))})})
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, _, err := engine(t, mediabox.Native).KeyFrames(t.Context(), source(data), mediabox.KeyFrameOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var keys, listed [][2]int64
-			for _, p := range packets.Packets {
-				if p.Stream == 0 && p.Flags&mediabox.PacketKey != 0 {
-					keys = append(keys, [2]int64{p.DTS, p.Position})
-				}
-			}
-			for _, k := range got.Frames {
-				listed = append(listed, [2]int64{k.Time, k.Position})
-			}
-			if len(keys) != 30 || !slices.Equal(keys, listed) {
-				t.Errorf("without times there are %d key frames, and %d packets are, or they differ", len(listed), len(keys))
-			}
+			data = without(t, data, "tfdt")
+			followsPackets(t, data, 30)
 		})
 	}
 
@@ -449,8 +494,8 @@ func TestKeyFramesWithFragmentIndex(t *testing.T) {
 			{pointsToIndex | uint32(len(secondHalf)), 30_000}, {pointsToIndex | uint32(len(secondHalf)), 30_000},
 		})
 		data := slices.Concat(start, first, halves)
-		_, report, _ := engine(t, mediabox.Native).Packets(t.Context(), source(data), mediabox.PacketOptions{})
-		list, again, _ := engine(t, mediabox.Native).KeyFrames(t.Context(), source(data), mediabox.KeyFrameOptions{})
+		_, report, _ := engine(t, mediabox.Native).Packets(t.Context(), fromMemory(data), mediabox.PacketOptions{})
+		list, again, _ := engine(t, mediabox.Native).KeyFrames(t.Context(), fromMemory(data), mediabox.KeyFrameOptions{})
 		if list != nil || again.Reason != mediabox.ReasonUnsupported || report.Reason != again.Reason {
 			t.Errorf("got %+v, %+v, and for the packets %+v", list, again, report)
 		}

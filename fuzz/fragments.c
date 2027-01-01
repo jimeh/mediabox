@@ -310,6 +310,11 @@ enum {
     HEAD_BITS = 6,
 };
 
+// Where FFmpeg would go on, which is 0 if it does not know a place.
+static int64_t next_place(void) {
+    return options.jump & GOES_ON ? file_size() + (options.jump & GOES_BEHIND ? 1 : 0) : 0;
+}
+
 // Reads on to the end, or to a damaged head.
 static int read_all_heads(AVFormatContext *ic, AVPacket *packet) {
     (void)packet;
@@ -317,8 +322,7 @@ static int read_all_heads(AVFormatContext *ic, AVPacket *packet) {
     check(ic->streams[0]->discard == AVDISCARD_ALL, "FFmpeg reads the data");
     fake.samples.current_sample = options.jump & ALL_GIVEN ? SAMPLES : SAMPLES - 1;
     fake.mov.found_mdat = options.jump & FOUND_DATA ? 1 : 0;
-    if (options.jump & GOES_ON)
-        fake.mov.next_root_atom = file_size() + (options.jump & GOES_BEHIND ? 1 : 0);
+    fake.mov.next_root_atom = next_place();
     fake.mov.frag_index.complete = 1;
     fake.mov.fragment.moof_offset = options.jump >> HEAD_BITS;
     return options.jump & NO_ERROR ? AVERROR_EOF : AVERROR_INVALIDDATA;
@@ -342,19 +346,23 @@ static void read_heads(AVFormatContext *ic) {
           "it does not say how this ended");
     check(!fake.mov.next_root_atom && !fake.mov.frag_index.complete,
           "FFmpeg can still go to a wrong place");
-    bool goes_on = options.jump & GOES_ON, goes_behind = goes_on && options.jump & GOES_BEHIND;
+    bool goes_behind = next_place() > file_size();
     bool at_end = goes_behind && options.jump & FOUND_DATA;
-    at_end |= options.jump & NO_ERROR && (goes_behind || !goes_on);
+    at_end |= options.jump & NO_ERROR && (goes_behind || !next_place());
     if (!at_end || options.jump & ALL_GIVEN) {
         check(all_read == at_end, "it is wrong about the end");
         return;
     }
-    uint8_t size[4] = {0};
+    uint8_t size[4] = {0}, type[4] = {0};
     if (last <= file_size() - 4)
         copy_file(size, last, 4);
     // A size of 1 stands for a longer one behind it.
-    check(!all_read || AV_RB32(size) < 2 || last + AV_RB32(size) <= file_size(),
-          "the file ends inside the last head");
+    if (!all_read || AV_RB32(size) == 1)
+        return;
+    int64_t end = last + AV_RB32(size);
+    check(end > last && end <= file_size() - 8, "the file ends inside the last head");
+    copy_file(type, end + 4, 4);
+    check(!memcmp(type, "mdat", 4), "there is no data behind the last head");
 }
 
 static void clear(void) {
