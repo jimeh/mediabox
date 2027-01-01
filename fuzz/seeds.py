@@ -7,13 +7,14 @@ from pathlib import Path
 # --- host.c: a byte of flags, the frame that starts the run, and the answers ---
 
 SEND_EARLY, CLOSE_EARLY, FILL_LAST = 1, 2, 4
+VERSION = 3  # of the protocol
 
 
 def frame(kind, payload, size=None):
     return kind + struct.pack("<I", len(payload) if size is None else size) + payload
 
 
-def start(size, version=3, job=1, pages=64, more=b""):
+def start(size, version=VERSION, job=1, pages=64, more=b""):
     return frame(b"S", struct.pack("<HBBIQQQQ", version, job, 0, pages, size, 0, 1 << 30, 1000) + more)
 
 
@@ -65,9 +66,9 @@ HOST = {
     "too-little-memory": bytes(1) + start(1, pages=1),
     "other-version": bytes(1) + start(1, version=1, more=bytes(100)),
     "start-too-long": bytes(1) + start(1, more=b"0"),
-    "start-far-too-long": bytes([FILL_LAST]) + frame(b"S", b"\2\0", 1025),
-    "start-filled-from-the-version-on": bytes([FILL_LAST]) + frame(b"S", b"\2", 256),
-    "start-too-short": bytes(1) + frame(b"S", b"\2"),
+    "start-far-too-long": bytes([FILL_LAST]) + frame(b"S", bytes([VERSION, 0]), 1025),
+    "start-filled-from-the-version-on": bytes([FILL_LAST]) + frame(b"S", bytes([VERSION]), 256),
+    "start-too-short": bytes(1) + frame(b"S", bytes([VERSION])),
     "start-cut-off": bytes(1) + start(1)[:20],
     "no-start": bytes(1),
 }

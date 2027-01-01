@@ -28,7 +28,6 @@ enum {
 };
 
 enum {
-    ROUNDING_US = 1500, // Matroska rounds its times to milliseconds
     HEADER_WAIT_US = 3000000,
     FRAGMENT_MAX = 8 << 20,
     DESCRIBED_BY = 8, // a packet of E-AC-3 can have a sixth of what the header describes
@@ -383,7 +382,6 @@ typedef struct Segment {
     Part part;
     KeyPlace from;
     int64_t from_us, to_time, to_us, wait_us;
-    bool sampled;      // every sample is in the header of the file
     bool begun, ended; // the film has reached the start and the end
     AVPacket *note;
     Order order;
@@ -416,10 +414,6 @@ static Choice choose_picture(Segment *segment, const AVPacket *packet) {
             segment->begun = true;
         } else if (segment->begun && segment->to_time != NOT_SET && time >= segment->to_time) {
             segment->ended = true;
-            // The header of MP4 has the place of every sample, so FFmpeg can go on with the sound
-            // alone. Elsewhere, the times of later pictures say when to stop.
-            if (segment->sampled)
-                segment->part.ic->streams[segment->part.film]->discard = AVDISCARD_ALL;
         }
     }
     return segment->begun && !segment->ended ? CHOICE_TAKE : CHOICE_LEAVE;
@@ -586,12 +580,6 @@ static int begin_segment(Segment *segment, uint64_t extension, const int64_t *nu
     segment->to_time = numbers[NUMBER_TO_TIME];
     segment->to_us = numbers[NUMBER_TO_US];
     segment->wait_us = numbers[NUMBER_WAIT_US];
-    segment->sampled = input_is(part->ic, "mov") && !fragments_possible(part->ic);
-    int64_t rounding = part->matroska ? ROUNDING_US : 0;
-    if (segment->from_us != NOT_SET)
-        segment->from_us = av_sat_sub64(segment->from_us, rounding);
-    if (segment->to_us != NOT_SET)
-        segment->to_us = av_sat_sub64(segment->to_us, rounding);
     segment->order.delay = picture_delay(part->ic->streams[part->film]);
 
     for (int i = 0; i < part->track_count && err >= 0; i++)

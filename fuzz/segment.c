@@ -89,8 +89,9 @@ static struct {
     bool over, ended;
     int64_t held_bytes;
     int held;
-    int64_t last[4]; // times for decoding
 } fake;
+
+static int64_t last[4]; // times for decoding, which go on in the next segment
 
 static struct {
     int count[PACKETS_MAX];
@@ -228,12 +229,6 @@ void input_start_extra(void) {}
 
 bool input_is(const AVFormatContext *ic, const char *name) {
     return !strncmp(ic->iformat->name, name, strlen(name));
-}
-
-bool fragments_possible(const AVFormatContext *ic) {
-    (void)ic;
-    check(is_mp4(), "this is no MP4 file");
-    return options.format % 4 == 2;
 }
 
 AVStream *film_choose(AVFormatContext *ic, int64_t wanted) {
@@ -514,14 +509,14 @@ int av_read_frame(AVFormatContext *ic, AVPacket *packet) {
 }
 
 static void check_times(const AVPacket *packet) {
-    int64_t *last = &fake.last[packet->stream_index];
+    int64_t *before = &last[packet->stream_index];
     check(packet->dts == AV_NOPTS_VALUE || packet->dts >= 0, "a fragment cannot start before 0");
     if (is_healthy()) {
         check(packet->dts != AV_NOPTS_VALUE && packet->dts <= packet->pts,
               "a picture is shown before it is decoded");
-        check(!fake.written || *last == INT64_MIN || packet->dts > *last, "the times go back");
+        check(*before == INT64_MIN || packet->dts > *before, "the times go back");
     }
-    *last = packet->dts;
+    *before = packet->dts;
 }
 
 int av_write_frame(AVFormatContext *oc, AVPacket *packet) {
@@ -606,22 +601,16 @@ static void run_header(const int64_t *numbers) {
     free_parameters();
 }
 
-static int run_segment(const int64_t *numbers, int64_t *last) {
+static int run_segment(const int64_t *numbers) {
     memset(&the_segment, 0, sizeof the_segment);
-    int err = begin_segment(&the_segment, 0, numbers);
-    memcpy(fake.last, last, sizeof fake.last);
-    bool cut = false;
-    if (err >= 0)
-        err = read_segment(&the_segment, &cut);
-    if (err >= 0)
-        err = mux_ordered(&the_segment, true);
-    if (err >= 0)
-        err = output_fragment(the_segment.part.oc);
-    if (err >= 0)
-        err = send_end(the_segment.refused, cut);
-    memcpy(last, fake.last, sizeof fake.last);
+    int err = segment_run(0, numbers);
     free_parameters();
     return err;
+}
+
+static void forget_last(void) {
+    for (int i = 0; i < 4; i++)
+        last[i] = INT64_MIN;
 }
 
 static void check_whole_film(void) {
@@ -644,22 +633,21 @@ static void run_segments(int64_t *numbers) {
                    film.key_count};
     if (cuts[1] > cuts[2])
         FFSWAP(int, cuts[1], cuts[2]);
-    int64_t last[4] = {INT64_MIN, INT64_MIN, INT64_MIN, INT64_MIN};
+    forget_last();
     result = &joined;
     for (int i = 0; i < 3; i++) {
         if (cuts[i] == cuts[i + 1])
             continue;
         if (options.flags & UNEVEN) // only in a segment of its own
-            memset(last, 0x80, sizeof last);
+            forget_last();
         give_numbers(numbers, cuts[i], cuts[i + 1]);
-        int err = run_segment(numbers, last);
+        int err = run_segment(numbers);
         check(!is_healthy() || !err, "a segment failed");
     }
-    for (int i = 0; i < 4; i++)
-        last[i] = INT64_MIN;
+    forget_last();
     result = &whole;
     give_numbers(numbers, 0, film.key_count);
-    run_segment(numbers, last);
+    run_segment(numbers);
     if (is_healthy())
         check_whole_film();
 }
@@ -688,11 +676,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     int64_t numbers[MAX_PARAMETERS] = {NOT_SET, options.wanted};
     run_header(numbers);
     if (options.flags & WILD) {
-        int64_t last[4] = {0};
+        forget_last();
         result = &joined;
         for (int i = NUMBER_BEGIN; i <= NUMBER_OF_FRAGMENT; i++)
             numbers[i] = i < film.count ? film.packets[i].pts : NOT_SET;
-        run_segment(numbers, last);
+        run_segment(numbers);
     } else if (film.key_count) {
         run_segments(numbers);
     }
