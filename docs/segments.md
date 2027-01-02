@@ -30,6 +30,9 @@ fmt.Println(part.Refused, part.Cut)
 Each segment is made in a run of its own, in any order and on any machine. A segment does not
 depend on the ones before it. The same file, options and module always give the same bytes.
 
+Pictures and sound are together in these segments. With several sounds, each can also have
+[a playlist of its own](#a-playlist-for-each-sound).
+
 **A segment is not safer than its file.** It has the pictures and the sound as they are in the
 file, so a file that attacks a decoder still does so after this. Read
 [Serve the result](#serve-the-result) before a browser gets one.
@@ -179,6 +182,120 @@ Chromium does not leave them out in H.264. If you jump to such a place, it stops
 `PIPELINE_ERROR_DECODE`. It does the same if it plays the original file. Playing on from the segment
 before it works.
 
+## A playlist for each sound
+
+A film with several sounds does not need a full set of segments for each of them. In HLS, a player can load
+the pictures from one playlist and the sound from another, and change only the second one. For that, make
+a header and segments with only the picture, and a header and segments for each sound:
+
+```go
+picture := mediabox.Tracks{Film: &list.Stream}
+english := mediabox.Tracks{Film: &list.Stream, NoFilm: true, Sound: []int{1}}
+german := mediabox.Tracks{Film: &list.Stream, NoFilm: true, Sound: []int{2}}
+```
+
+With `NoFilm`, the film is not in the result, but still says where each segment begins and ends. The packets
+of the sound and their times are the same as in a segment that also has the pictures, so the two fit together.
+
+One playlist lists the others:
+
+```
+#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="english.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="Deutsch",LANGUAGE="de",AUTOSELECT=YES,URI="german.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=8000000,CODECS="avc1.640028,mp4a.40.2",AUDIO="aac"
+picture.m3u8
+```
+
+- **Use the same list and the same cuts for all of them**, and write the same lengths into all playlists. Each
+  segment of sound then belongs to the segment of pictures with its number. A packet of sound is in the segment in
+  which it begins, so the sound in a segment can be some milliseconds longer or shorter than the playlist says.
+- **Count the first segment from `Part.Start`**, as [above](#choose-where-segments-start). It is the start of the
+  film and not of the sound, and has the same value in the header of the picture and in those of its sounds.
+- **Each playlist has the header with its own tracks** as its `EXT-X-MAP`.
+- **`CODECS` names the codecs of the picture and of its group**, which [`Part.Codecs`](#codec-strings) has. Put
+  sounds of different codecs into groups of their own, and repeat `EXT-X-STREAM-INF` with the same picture for each
+  group. A player then leaves out what it cannot play.
+- **`BANDWIDTH` is the highest rate that a segment of the picture and one of a sound have together.** The
+  average is no safe guess for a copied film.
+- **Names and languages of `Probe` are text of the file.** Check them before you write them into a playlist. A quote
+  or a new line in one could otherwise add anything to it.
+
+The player that Safari has for HLS offers the choice of sound in its controls. An app with hls.js needs a menu of
+its own, which sets `hls.audioTrack`. In both, a change only loads sound.
+
+A sound that [is left out](#what-the-two-methods-return) gives no header here. If there is nothing left,
+`WriteHeader` and `WriteSegment` end with the reason `unsupported`.
+
+**A segment of sound reads as much of the file as one with the picture and that sound.** The film is what says where to
+start and to end, and in most files the two are stored next to each other. So separate playlists cost more reading
+than one file with both, unless you store the segments. What you save is in the result: the pictures are made, stored and
+sent once for all sounds.
+
+### Codec strings
+
+`Part.Codecs` of a header has a name for each track, such as `hvc1.2.4.L150.90` or `mp4a.40.2`. It is the form that
+`CODECS` and `MediaSource.isTypeSupported` want, and made from the numbers in the codec headers only, never from
+text. `Codec` is empty if there is no such name here, which is so for Vorbis, MP2, DTS, ALAC and PCM, and for the
+pictures of MPEG-2, MPEG-4 Part 2 and VVC. Then leave `CODECS` out, or offer that track in another way.
+
+Dolby Vision can have a second name, for the attribute `SUPPLEMENTAL-CODECS`:
+
+| | `Codec` | `Supplemental` |
+| --- | --- | --- |
+| Profile 5 | `dvh1.05.06` | |
+| Profile 8, as HDR10, SDR or HLG | `hvc1.2.4.L150.90` | `dvh1.08.06/db1p`, with `db2g` for SDR and `db4h` for HLG |
+| Profile 10, which is AV1 | `av01.0.13M.10` | `dav1.10.06/db1p`, as above |
+| Profile 7, which [becomes HDR10](#what-is-promised) | `hvc1.2.4.L153.90` | |
+
+All other kinds of Dolby Vision only have the name of their codec. HLS also wants `VIDEO-RANGE` for HDR, and
+`Probe` has what you need for that.
+
+## When sound is missing
+
+**Most players expect sound for the whole film.** If a sound starts late, ends early or has a gap, they stop there or
+leave out pictures. That is so for segments with pictures and sound, for a playlist of its own, and
+also for what the HLS muxer of FFmpeg makes. In films of 40 seconds with segments of 4 seconds and AAC:
+
+| | Sound that ends early | Sound that starts late | Gap in the sound |
+| --- | --- | --- | --- |
+| hls.js 1.7.5, in one file with the picture | Stops there | Firefox and Safari skip to the sound | Jumps over it |
+| hls.js 1.7.5, in a playlist of its own | Stops there | Does not start | Jumps over it |
+| Player of Safari 27.3, in one file or in a playlist of its own | **Ends the film there** | Plays | Plays |
+| The same, with `EXT-X-GAP` | Plays | Plays | Plays |
+| Player of Chromium 161, in one file with the picture | Plays | | Stops, or the later sound is too early |
+| Player of Chromium 161, in a playlist of its own | Stops there | Does not start | Plays, but the later sound is too early |
+
+- **When the player of Safari ends the film early, it reports a normal end.** The video has the event `ended` and no
+  error, so an app does not notice. Compare `currentTime` with the length of the film when that event comes.
+- **Chromium can play the sound behind a gap too early**, by the length of the gap, and the video then goes on without
+  an error. It did so in its own player for HLS, in hls.js if the gap is inside one segment, and with the original
+  Matroska file. If the gap goes on over several segments with pictures and sound, its own player reports
+  `DEMUXER_ERROR_COULD_NOT_PARSE` or stops without an error.
+- **Only silence over the whole length of the film worked in all of them**, as real packets in the codec of the
+  sound. mediabox copies sound as it is and does not add any.
+- `Stream.Start` and `Stream.End` of the sound say how much is missing at both ends, if you compare them with those
+  of the film. A gap in the middle is not in any of the facts.
+- If the sound ends within the last segment, all of them play to the end.
+
+**A segment of sound can have no packet at all.** `Part.Empty` is then true and nothing was written, without an
+error. HLS wants `EXT-X-GAP` for a segment that does not exist, and players then do not ask for it:
+
+```
+#EXT-X-GAP
+#EXTINF:4.000000,
+17.m4s
+```
+
+Mark the segments that are wholly in front of `Stream.Start` or behind `Stream.End` in this way when you write
+the playlist. Do not leave them out, because all that follow would then have the wrong time. You only notice a
+gap in the middle when the segment is made. If the playlist was sent before, an empty answer did no harm in the
+players above: hls.js reports `fragParsingError` and goes on as in the table.
+
+**Do not ask for sound behind its `Stream.End`.** There is none, but the module has to look for sound that is stored
+late, and [reads up to 31 seconds of film further](#what-it-reads) for each such segment.
+
 ## What it reads
 
 A segment does not read the file from its start. The module opens the file, goes to the place that
@@ -197,11 +314,15 @@ the list has, and reads on in requests of 256 KiB.
 - What is read beside the segment is the start of the file, and at least 1 second in front of the segment.
   Behind it, the module reads until each sound has passed the end, which is mostly at once. **If a sound has
   ended or has a long gap, the module reads 31 seconds further**, because it cannot know whether the file
-  stores more of that sound there. So leave out a sound that exists for only a part of the film if that costs
-  too much. In an MP4 file without fragments, these are only 4 seconds.
+  stores more of that sound there. This is so for each segment behind the end of the sound, so leave the sound out of
+  those that start behind its `Stream.End`. In an MP4 file without fragments, these are only 4 seconds.
 - **The header of an MP4 file without fragments describes every picture and every packet of sound.**
-  FFmpeg needs all of it each time, so a long film costs some megabytes for each segment. If your
-  storage is far away, keep the start and the end of the file in a cache.
+  FFmpeg needs all of it each time, so a long film costs some megabytes for each segment.
+- **You can keep what `WriteHeader` read.** A segment opens the file in the same way, so it mostly begins with the
+  same requests. Keep their ranges, and answer them from there in the `Source` of the segments. For two hours of
+  MP4, that saves the 5.7 MB to open the file, in 27 requests, for each segment. It is how this version works,
+  and not a promise. If a request is not among them, read it from the file as usual, which only costs time. Forget
+  all ranges when the file changes.
 - The index of a Matroska file is not read for a segment if it is at the end of the file. If it is in
   front of the pictures, it is read each time.
 - If a fragment of an MP4 file does not say its time (`tfdt`), the module has to read the heads of all

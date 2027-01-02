@@ -1467,6 +1467,17 @@ def sound_with_a_long_gap():
 
 
 @group("segments")
+def sound_with_many_gaps():
+    """A segment has several fragments, and wherever one ends, a gap follows the last packet of its sound."""
+    large = ["-c:v", "libx264", "-preset", "ultrafast", "-g", 120, "-b:v", "24M", "-maxrate", "24M", "-bufsize", "24M"]
+    ff(*picture(5), *sound(5), *large, "-x264-params", "nal-hrd=cbr", "-c:a", "ac3", tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    kept = m.of(2)[::3]
+    m.blocks = [b for b in m.blocks if b not in m.of(2) or b in kept]
+    m.write(out("sound-with-many-gaps.mkv"))
+
+
+@group("segments")
 def sound_stored_a_second_early():
     """That is the most. A packet is in front of the key frame that is shown exactly 1 second before it."""
     ff(*picture(10, rate=24), *sound(10), *X264, "-g", 24, "-c:a", "ac3", tmp("t.mkv"))

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,6 +95,8 @@ func FuzzRecords(f *testing.F) {
 		{wire.RecordMedia, string(goodFragment(10))},
 		{wire.RecordMedia, string(movieHeader(1, 3))},
 		partEnd(2, 1, -time.Second),
+		filmCodecs,
+		codecsOf(`{"index":2,"codec":"mp4a.40.2"}`),
 	} {
 		f.Add(uint8(e.kind), []byte(e.data))
 	}
@@ -160,6 +163,24 @@ func FuzzRecords(f *testing.F) {
 			}
 			if part := segment.part; part != nil && (part.Tracks.Film == nil || part.Refused < 0 || part.Start > 0 || part.Start < -time.Minute || len(part.Tracks.Sound) > 1) {
 				t.Errorf("accepted %+v", part)
+			}
+		}
+		// The names of the codecs of a header, with the film and without it.
+		for _, noFilm := range []bool{false, true} {
+			header := newPartRecords(wire.JobHeader, Tracks{NoFilm: noFilm, Sound: []int{2}}, nil)
+			if err := header.add(wire.RecordPart, []byte(partOf(0, 2).data)); err != nil {
+				t.Fatal(err)
+			}
+			if header.add(wire.RecordKind(kind), data) != nil || header.part.Codecs == nil {
+				continue
+			}
+			if want := len(header.boxes.tracks); len(header.part.Codecs) != want {
+				t.Errorf("%d codecs for %d tracks", len(header.part.Codecs), want)
+			}
+			for _, c := range header.part.Codecs {
+				if strings.ContainsAny(c.Codec+c.Supplemental, " \"\n,") || c.Codec == "" && c.Supplemental != "" {
+					t.Errorf("accepted %+v", c)
+				}
 			}
 		}
 	})

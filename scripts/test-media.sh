@@ -66,7 +66,7 @@ run() {
     "${options[@]}" --workdir /testmedia --entrypoint /test/testmedia "$image" "$@"
 }
 
-run mediabox-ffmpeg -- -test.timeout=10m "$@"
+run mediabox-ffmpeg -- -test.timeout=15m "$@"
 if [[ ${groups[0]} != public && $facts == ro ]]; then
   # The other image has nothing but ffprobe.
   run mediabox-testmedia -- -test.run='^TestIsolation$' -test.v

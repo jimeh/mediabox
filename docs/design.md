@@ -111,8 +111,17 @@ The package looks at the outer boxes of the MP4 before the bytes go to the calle
 | Segment | Fragments, each with one `moof` and then one `mdat`. Each track is one of those, and has a time that is not before 0. The size of every sample is known, and all runs of samples are inside the `mdat` |
 
 The head of a fragment is checked before its data is handed over. It can have at most 1 MiB, and so can
-each of the two boxes of a header. So the result never begins as HTML or a playlist does. The check does
-not prove that:
+each of the two boxes of a header. So the result never begins as HTML or a playlist does.
+
+If the caller wants only sound, the module still names the film, because the film says where a segment
+begins. It is then none of the tracks that the boxes may have.
+
+With a header, the module also returns the names of the codecs, which the caller puts into a playlist. For
+each codec the package only accepts one strict form, made of fixed letters and numbers, or no name.
+So a name cannot add a line or an attribute to a playlist. But a module that was taken over can return
+a wrong name that has the right form.
+
+The check of the boxes does not prove that:
 
 - the pictures and the sound are valid, or are those of the file,
 - the description of a track in the header is right, has nothing hidden in it, and names no other file

@@ -8,6 +8,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jimeh/mediabox/internal/wire"
@@ -16,7 +17,18 @@ import (
 var (
 	technical = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._,:+()/-]{0,95}$`)
 	language  = regexp.MustCompile(`^[A-Za-z0-9-]{1,16}$`)
+	// The names of the codecs of a film and of sound that the module can give, and behind a
+	// space what supplements one. Nothing in them is free text.
+	filmCodec = regexp.MustCompile(`^(` +
+		`avc1\.[0-9a-f]{6}|` +
+		`hvc1\.[ABC]?[0-9]{1,2}\.[0-9A-F]{1,8}\.[LH][0-9]{1,3}(\.[0-9A-F]{1,2}){0,6}( dvh1\.08\.` + dolbyLevel + `/db(1p|2g|4h))?|` +
+		`dvh1\.05\.` + dolbyLevel + `|` +
+		`av01\.[0-7]\.[0-9]{2}[MH]\.(08|10|12)(\.[01]\.[01]{2}[0-3](\.[0-9]{2,3}){3}\.[01])?( dav1\.10\.` + dolbyLevel + `/db(1p|2g|4h))?|` +
+		`vp09(\.[0-9]{2}){3})$`)
+	soundCodec = regexp.MustCompile(`^(mp4a\.40\.[1-9][0-9]?|mp4a\.6[9B]|ac-3|ec-3|Opus|fLaC)$`)
 )
+
+const dolbyLevel = `(0[1-9]|1[0-3])`
 
 // These errors end up in the text of an *Error, so none has anything from the
 // record.
@@ -53,6 +65,7 @@ type records struct {
 	wanted Tracks    // that a part may have
 	part   *Part     // nil until the module said which tracks it has
 	boxes  boxes     // of the part
+	filled bool      // the part has media
 	ended  bool      // the part is complete
 }
 
@@ -89,6 +102,8 @@ func jobOf(kind wire.RecordKind) wire.Job {
 		return wire.JobKeyFrames
 	case wire.RecordPart, wire.RecordMedia, wire.RecordPartEnd:
 		return wire.JobSegment
+	case wire.RecordCodecs:
+		return wire.JobHeader
 	case wire.RecordFile, wire.RecordStream, wire.RecordChapter, wire.RecordFileTags,
 		wire.RecordStreamTags, wire.RecordChapterTags, wire.RecordCodecHeader:
 	}
@@ -130,6 +145,8 @@ func (r *records) add(kind wire.RecordKind, data []byte) error {
 		return r.addMedia(data)
 	case wire.RecordPartEnd:
 		return r.addPartEnd(data)
+	case wire.RecordCodecs:
+		return r.addCodecs(data)
 	}
 	return errKind
 }
@@ -700,21 +717,72 @@ func (r *records) addPart(data []byte) error {
 			return errContent
 		}
 		stream := int(number)
-		r.boxes.tracks = append(r.boxes.tracks, number+1)
 		if part.Tracks.Film == nil { // which the caller did not have to name
 			if r.wanted.Film != nil && stream != *r.wanted.Film {
 				return errContent
 			}
 			part.Tracks.Film = &stream
+			if !r.wanted.NoFilm {
+				r.boxes.tracks = append(r.boxes.tracks, number+1)
+			}
 			continue
 		}
+		r.boxes.tracks = append(r.boxes.tracks, number+1)
 		if stream <= last || stream == *part.Tracks.Film || !slices.Contains(r.wanted.Sound, stream) {
 			return errContent
 		}
 		part.Tracks.Sound, last = append(part.Tracks.Sound, stream), stream
 	}
+	if len(r.boxes.tracks) == 0 {
+		return errContent
+	}
+	part.Tracks.NoFilm = r.wanted.NoFilm
 	slices.Sort(r.boxes.tracks) // as they are in the header
 	r.part = part
+	return nil
+}
+
+// addCodecs takes the names of the codecs, of exactly the tracks that the part has.
+func (r *records) addCodecs(data []byte) error {
+	if r.part == nil || r.ended || r.part.Codecs != nil {
+		return errOrder
+	}
+	var c struct {
+		Tracks []struct {
+			Index        *int   `json:"index"`
+			Codec        string `json:"codec"`
+			Supplemental string `json:"supplemental"`
+		} `json:"tracks"`
+	}
+	if err := decode(data, &c); err != nil {
+		return err
+	}
+	tracks := r.part.Tracks
+	streams, sounds := tracks.Sound, 0
+	if !tracks.NoFilm {
+		streams, sounds = append([]int{*tracks.Film}, streams...), 1
+	}
+	if len(c.Tracks) != len(streams) {
+		return errCount
+	}
+	for i, track := range c.Tracks {
+		if track.Index == nil || *track.Index != streams[i] {
+			return errOrder
+		}
+		name, form := track.Codec, filmCodec
+		if i >= sounds {
+			form = soundCodec
+		}
+		if track.Supplemental != "" {
+			name += " " + track.Supplemental
+		}
+		if strings.Contains(track.Codec, " ") || name != "" && !form.MatchString(name) {
+			return errContent
+		}
+		r.part.Codecs = append(r.part.Codecs, TrackCodec{
+			Stream: streams[i], Codec: track.Codec, Supplemental: track.Supplemental,
+		})
+	}
 	return nil
 }
 
@@ -722,11 +790,12 @@ func (r *records) addMedia(data []byte) error {
 	if r.part == nil || r.ended {
 		return errOrder
 	}
+	r.filled = r.filled || len(data) > 0
 	return r.boxes.add(data)
 }
 
 func (r *records) addPartEnd(data []byte) error {
-	if r.part == nil || r.ended {
+	if r.part == nil || r.ended || r.job == wire.JobHeader && r.part.Codecs == nil {
 		return errOrder
 	}
 	if len(data) != wire.PartEndSize {
@@ -739,6 +808,7 @@ func (r *records) addPartEnd(data []byte) error {
 	}
 	r.part.Refused, r.part.Cut, r.ended = int(refused), cut == 1, true
 	r.part.Start = time.Duration(start) * time.Microsecond
+	r.part.Empty = r.job == wire.JobSegment && !r.filled
 	return r.boxes.end()
 }
 

@@ -14,6 +14,11 @@ type Tracks struct {
 	// Film is the number of the film. If it is nil, it is the one that FFmpeg finds
 	// best, which is not a cover.
 	Film *int
+	// NoFilm asks for a part with only Sound, such as for a playlist of its own. The film
+	// still says where segments begin and end, and has to be read, but is not in the
+	// result. Everything else is as in a part with the film and the same Sound: the packets,
+	// their times and the edit lists. MP4 does not have to be able to store the film then.
+	NoFilm bool
 	// Sound has the numbers of the audio streams, or nothing for a part without sound.
 	Sound []int
 }
@@ -23,11 +28,12 @@ type Part struct {
 	// Tracks are the tracks that the part can have, with the number of the film. Sound
 	// that MP4 cannot store is not in it, and in a header no sound of which the module
 	// found no packet, if it needs one to describe it. The ID of a track in the MP4 is
-	// the number of its stream plus 1.
+	// the number of its stream plus 1. With NoFilm, Film is set too, and not in the part.
 	Tracks Tracks
 	// Start is where the playlist of the film starts, as KeyFrame.Start counts the time. It
 	// is 0, or in MP4 a bit less, because decoding begins before the first picture is shown.
-	// It is the same for the header and all segments.
+	// It is the same for the header and all segments, and for every choice of Sound and
+	// NoFilm.
 	Start time.Duration
 	// Refused counts packets of a segment that the muxer did not take, such as those
 	// with a time that cannot be right. The segment lacks them.
@@ -37,6 +43,27 @@ type Part struct {
 	// not tell that there was more. It is also set if only late sound of the segment could
 	// have been there.
 	Cut bool
+	// Empty means that the segment has no packet, so nothing was written. Without the film,
+	// that is usual where the sound has a gap, or has not begun or already ended. It is
+	// never set for a header.
+	Empty bool
+	// Codecs are the names of the codecs in a header, first that of the film, if the part has
+	// it, and then those of Tracks.Sound in the same order. It is nil for a segment.
+	Codecs []TrackCodec
+}
+
+// TrackCodec is what a playlist for HLS says about the codec of a track, and what browsers want
+// in MediaSource.isTypeSupported. Both names are made of numbers in the file, and have a fixed
+// form.
+type TrackCodec struct {
+	// Stream is the number of the stream.
+	Stream int
+	// Codec is a name for CODECS, such as "avc1.640028" or "mp4a.40.2". It is empty if the
+	// codec has no name that is known, or the file does not say all that belongs to it.
+	Codec string
+	// Supplemental is a name for SUPPLEMENTAL-CODECS, such as "dvh1.08.07/db1p". Only Dolby
+	// Vision that is also played as HDR10, SDR or HLG has one.
+	Supplemental string
 }
 
 // HeaderOptions are the options of Engine.WriteHeader.
@@ -78,7 +105,8 @@ const (
 
 // WriteHeader writes the one header that fits all segments of a film with the same
 // tracks. In a playlist for HLS, it is the EXT-X-MAP. It has no pictures or sound. The
-// module reads the start of the file, until it can describe each track.
+// module reads the start of the file, until it can describe each track. If Tracks.NoFilm
+// leaves nothing that MP4 can have, the run ends with ReasonUnsupported.
 //
 // The same file, options and module always give the same bytes. A header and segments
 // only fit if the same module made them, see Version.ModuleSHA256.
@@ -106,6 +134,8 @@ func (e *Engine) WriteHeader(ctx context.Context, source Source, w io.Writer, op
 // It has the sound that starts between the times of the two key frames. Times count from
 // the start of the file, as in Facts. The file can store sound up to 30 seconds behind its
 // picture.
+//
+// With Tracks.NoFilm, a segment has the same sound as one with the film, and reads as much.
 //
 // The module goes to the place that Keys has, and does not read the file from its start.
 // If the list does not belong to the file, the run ends with ReasonInvalid, or the
@@ -135,7 +165,7 @@ func (e *Engine) writePart(
 
 // numbers returns the parameters that both jobs have.
 func (t Tracks) numbers() ([]int64, error) {
-	numbers := make([]int64, 1+wire.SoundSets)
+	numbers := make([]int64, 1+wire.SoundSets+1)
 	numbers[0] = wire.NotSet
 	if t.Film != nil {
 		if *t.Film < 0 || *t.Film >= wire.MaxStreams {
@@ -148,6 +178,12 @@ func (t Tracks) numbers() ([]int64, error) {
 			return nil, errors.New("mediabox: Tracks.Sound has what is not the number of a stream")
 		}
 		numbers[1+stream/64] |= 1 << (stream % 64)
+	}
+	if t.NoFilm {
+		if len(t.Sound) == 0 {
+			return nil, errors.New("mediabox: Tracks.NoFilm leaves nothing without Tracks.Sound")
+		}
+		numbers[1+wire.SoundSets] = 1
 	}
 	return numbers, nil
 }
@@ -209,7 +245,8 @@ func (k *KeyFrames) twice(time int64) int64 {
 // begin returns where to start reading for a segment from a key frame: an earlier one,
 // because sound can be stored before its picture. Exactly soundLead is not enough, because
 // the sound can also be in front of that key frame. Without one, that is the start of the
-// file.
+// file. The same goes for a part without sound: if the index of a file is a bit wrong, the
+// module would miss pictures from the key frame itself.
 func (k *KeyFrames) begin(from int) []int64 {
 	for i := from - 1; i >= 0; i-- {
 		frame := k.Frames[i]

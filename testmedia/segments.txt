@@ -46,6 +46,7 @@ mp4-edit-list-of-sound-in-parts.mp4 | sound 1 | left out | the edit list has sev
 
 # The file has these gaps.
 sound-stored-very-late-with-a-gap.mkv | sound 1, times of decoding | leaves a hole of up to 15490 ms | 15.5 s without sound
+sound-with-many-gaps.mkv | sound 1, times of decoding | leaves a hole of up to 70 ms | 2 of 3 packets of sound are missing
 mp4-edit-list-with-a-gap.mp4 | pictures, times of decoding | leaves a hole of up to 2010 ms | 2 s without a picture
 
 # What MP4 cannot store.

@@ -31,7 +31,7 @@ enum {
 enum { EXIT_PARENT_GONE = 3, EXIT_BAD_FRAME = 4 };
 
 enum {
-    PROTOCOL_VERSION = 3,
+    PROTOCOL_VERSION = 4,
     HEAD_LENGTH = 5,
     ANSWER_MAX = 256 << 10,
     START_LENGTH = 40, // without its parameters

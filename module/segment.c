@@ -1,6 +1,9 @@
 // Copies a part of a film into fragmented MP4, without converting anything. Each segment is made on
 // its own, from one key frame up to a later one, and fits behind the one header that is a job of
 // its own. So nothing in a segment may depend on what is in front of it.
+//
+// A part can have only sound. Its film is read and goes the same way as if it was there, up to the
+// muxer, which does not get it. So the sound has the same packets, times and fragments.
 #include <string.h>
 
 #include <libavcodec/ac3_parser.h>
@@ -18,8 +21,9 @@
 enum {
     NUMBER_FILM,          // the number of its stream
     NUMBER_SOUND,         // one bit for each stream that is wanted
-    NUMBER_BEGIN = 5,     // where to start reading: time, position and fragment, as in the list
-    NUMBER_FROM_TIME = 8, // of the key frame at the start, as in the list
+    NUMBER_NO_FILM = 5,   // 1 if the film only says where a segment begins and ends
+    NUMBER_BEGIN = 6,     // where to start reading: time, position and fragment, as in the list
+    NUMBER_FROM_TIME = 9, // of the key frame at the start, as in the list
     NUMBER_FROM_POSITION,
     NUMBER_FROM_TWICE, // 1 if the list has this time more than once
     NUMBER_FROM_US,    // where the sound starts
@@ -46,6 +50,7 @@ enum {
 typedef struct Track {
     bool wanted;
     AVStream *out;    // NULL if it is not in the result
+    AVRational unit;  // of its times in the result, before the muxer makes it finer
     int64_t lead;     // how much later its times are written, in units of the stream
     int packets;      // for the header: that say what the track is
     int64_t position; // for a segment: of the last packet, and whether that was taken
@@ -58,6 +63,7 @@ typedef struct Track {
 typedef struct Part {
     AVFormatContext *ic, *oc;
     int film;
+    bool no_film;   // it is not in the result
     int64_t origin; // the start of the file in microseconds
     bool matroska;
     Edits edits; // of the film
@@ -71,8 +77,11 @@ typedef struct Part {
 
 // --- records ---
 
-// The film comes first, because the caller may not know which one it is.
+// The film comes first, because the caller may not know which one it is. That is so too if the
+// result does not have it.
 static int send_tracks(const Part *part) {
+    if (!part->oc->nb_streams)
+        return AVERROR(ENOTSUP); // only sound is wanted, and there is none
     uint8_t record[4 * (MAX_STREAMS + 1)];
     int length = 4;
     AV_WL32(record, part->film);
@@ -83,6 +92,28 @@ static int send_tracks(const Part *part) {
         length += 4;
     }
     return mediabox_record(RECORD_PART, record, length) < 0 ? AVERROR_EXIT : 0;
+}
+
+static void add_codecs(const Track *track, int index) {
+    CodecNames names = codecs_name(track->out->codecpar);
+    json_open(NULL, '{');
+    json_int("index", index);
+    json_name("codec", names.codec);
+    json_name("supplemental", names.supplemental);
+    json_close('}');
+}
+
+// Sends the names of the codecs, in the order of send_tracks().
+static int send_codecs(const Part *part) {
+    json_begin();
+    json_open("tracks", '[');
+    if (!part->no_film)
+        add_codecs(&part->tracks[part->film], part->film);
+    for (int i = 0; i < part->track_count; i++)
+        if (part->tracks[i].out && i != part->film)
+            add_codecs(&part->tracks[i], i);
+    json_close(']');
+    return json_send(RECORD_CODECS);
 }
 
 // The start is that of the film in the result, as the times of the list of key frames count it.
@@ -154,13 +185,29 @@ static bool has_clear_times(Part *part, int index) {
     return !edits.unclear && shows && make_room(part);
 }
 
+// Gives the unit in which the times of a track are written. It is finer if a film has hidden
+// pictures, because these come close together, and each needs a time of its own.
+static AVRational unit_of(const Part *part, int index) {
+    AVRational unit = part->ic->streams[index]->time_base;
+    if (index != part->film || !part->edits.hides)
+        return unit;
+    if (unit.den < FINE_UNIT)
+        unit.den *= (FINE_UNIT + unit.den - 1) / unit.den;
+    return unit;
+}
+
+// Whether a track that is wanted gets into the result.
+static bool is_written(const Part *part, int index) {
+    return index != part->film || !part->no_film;
+}
+
 static int choose_tracks(Part *part, const int64_t *numbers) {
     for (int i = 0; i < part->track_count; i++) {
         AVStream *st = part->ic->streams[i];
         st->discard = AVDISCARD_ALL;
         if (!is_wanted(part, numbers, i))
             continue;
-        if (!can_store(part, st)) {
+        if (is_written(part, i) && !can_store(part, st)) {
             if (i == part->film)
                 return AVERROR(ENOTSUP);
             log_warning("A sound track cannot be stored in MP4, so it is left out");
@@ -175,6 +222,7 @@ static int choose_tracks(Part *part, const int64_t *numbers) {
         st->discard = AVDISCARD_DEFAULT;
         part->tracks[i].wanted = true;
         part->tracks[i].position = -1;
+        part->tracks[i].unit = unit_of(part, i);
     }
     for (unsigned i = part->track_count; i < part->ic->nb_streams; i++)
         part->ic->streams[i]->discard = AVDISCARD_ALL;
@@ -204,17 +252,6 @@ static void describe_hevc(AVCodecParameters *par) {
     }
 }
 
-// Gives the unit in which the times of a track are written. It is finer if a film has hidden
-// pictures, because these come close together, and each needs a time of its own.
-static AVRational unit_of(const Part *part, int index) {
-    AVRational unit = part->ic->streams[index]->time_base;
-    if (index != part->film || !part->edits.hides)
-        return unit;
-    if (unit.den < FINE_UNIT)
-        unit.den *= (FINE_UNIT + unit.den - 1) / unit.den;
-    return unit;
-}
-
 static int add_track(Part *part, int index) {
     AVStream *in = part->ic->streams[index];
     AVStream *out = avformat_new_stream(part->oc, NULL);
@@ -227,7 +264,7 @@ static int add_track(Part *part, int index) {
     out->codecpar->codec_tag = 0;
     if (out->codecpar->codec_id == AV_CODEC_ID_HEVC)
         describe_hevc(out->codecpar);
-    out->time_base = unit_of(part, index);
+    out->time_base = part->tracks[index].unit;
     out->avg_frame_rate = in->avg_frame_rate;
     out->sample_aspect_ratio = av_guess_sample_aspect_ratio(part->ic, in, NULL);
     out->codecpar->sample_aspect_ratio = out->sample_aspect_ratio;
@@ -307,10 +344,16 @@ static void find_leads(Part *part) {
     }
 }
 
+// Gives the unit of the muxer. For a film that it does not get, every time is before 0 in the unit
+// of the track if it would be in that of the muxer.
+static AVRational muxer_unit(const Track *track) {
+    return track->out ? track->out->time_base : track->unit;
+}
+
 // Gives the lead of a track in the unit of the muxer.
 static int64_t lead_of(const Part *part, const Track *track) {
     const AVStream *in = part->ic->streams[track - part->tracks];
-    return av_rescale_q(track->lead, in->time_base, track->out->time_base);
+    return av_rescale_q(track->lead, in->time_base, muxer_unit(track));
 }
 
 // --- both jobs ---
@@ -325,6 +368,7 @@ static int open_part(Part *part, uint64_t extension, const int64_t *numbers) {
     if (!film)
         return AVERROR_STREAM_NOT_FOUND;
     part->film = film->index;
+    part->no_film = numbers[NUMBER_NO_FILM] == 1;
     part->origin = film_origin(part->ic);
     part->matroska = input_is(part->ic, "matroska");
     part->track_count = (int)FFMIN(part->ic->nb_streams, MAX_STREAMS);
@@ -354,11 +398,11 @@ static bool is_encrypted(const AVPacket *packet) {
 static void rescale_packet(const Part *part, const Track *track, AVPacket *packet) {
     const AVStream *in = part->ic->streams[track - part->tracks];
     int64_t start = packet->dts, end = av_sat_add64(start, packet->duration);
-    av_packet_rescale_ts(packet, in->time_base, track->out->time_base);
+    av_packet_rescale_ts(packet, in->time_base, muxer_unit(track));
     // A length that is rounded alone would not end where the next packet starts.
     if (start != AV_NOPTS_VALUE && packet->duration > 0)
         packet->duration =
-            av_sat_sub64(av_rescale_q(end, in->time_base, track->out->time_base), packet->dts);
+            av_sat_sub64(av_rescale_q(end, in->time_base, muxer_unit(track)), packet->dts);
 }
 
 // --- the header ---
@@ -481,7 +525,7 @@ static int add_described(Part *part, const Kept *kept) {
         if (!track->wanted)
             continue;
         if (i == part->film) {
-            err = add_film(part, first_of(kept, i));
+            err = is_written(part, i) ? add_film(part, first_of(kept, i)) : 0;
         } else if (track->packets || !packets_needed(part, i)) {
             err = add_track(part, i);
         } else {
@@ -507,6 +551,8 @@ int header_run(uint64_t extension, const int64_t *numbers) {
         err = add_described(part, kept);
     if (err >= 0)
         err = send_tracks(part);
+    if (err >= 0)
+        err = send_codecs(part);
     if (err >= 0)
         err = output_begin_header(part->oc);
     for (int i = 0; i < part->track_count && err >= 0; i++)
@@ -636,12 +682,11 @@ static int64_t film_time(const Segment *segment, int64_t time) {
     const Part *part = &segment->part;
     const Track *film = &part->tracks[part->film];
     return av_rescale_q(av_sat_add64(time, shift_of(segment, film)),
-                        part->ic->streams[part->film]->time_base, film->out->time_base);
+                        part->ic->streams[part->film]->time_base, muxer_unit(film));
 }
 
 static int64_t film_ticks(const Segment *segment, int64_t us) {
-    return av_rescale_q(us, AV_TIME_BASE_Q,
-                        segment->part.tracks[segment->part.film].out->time_base);
+    return av_rescale_q(us, AV_TIME_BASE_Q, muxer_unit(&segment->part.tracks[segment->part.film]));
 }
 
 // Gives when a picture is decoded that the file decodes at this time. What is hidden in front of
@@ -691,11 +736,13 @@ static void hide(const Segment *segment, AVPacket *packet) {
     }
 }
 
-// Writes a packet whose times are those of the segment, and frees it.
+// Writes a packet whose times are those of the segment, and frees it. A film that is not in the
+// result only counts here, so that the fragments of the sound end where they would with it.
 static int mux(Segment *segment, AVPacket **packet) {
     const Track *track = track_of(&segment->part, *packet);
     bool edited = (*packet)->stream_index == segment->part.film && segment->part.edits.hides;
-    (*packet)->stream_index = track->out->index;
+    if (track->out)
+        (*packet)->stream_index = track->out->index;
     if (edited && (*packet)->pts != AV_NOPTS_VALUE && (*packet)->dts != AV_NOPTS_VALUE)
         hide(segment, *packet);
     else
@@ -705,13 +752,13 @@ static int mux(Segment *segment, AVPacket **packet) {
     // the others that the lead of the track does not help.
     int64_t time = (*packet)->dts != AV_NOPTS_VALUE ? (*packet)->dts : (*packet)->pts;
     if (time != AV_NOPTS_VALUE && time < 0) {
-        segment->refused++;
+        segment->refused += track->out != NULL;
         av_packet_free(packet);
         return 0;
     }
     segment->bytes += (*packet)->size;
     segment->packets++;
-    int err = av_write_frame(segment->part.oc, *packet);
+    int err = track->out ? av_write_frame(segment->part.oc, *packet) : 0;
     av_packet_free(packet);
     if (err == AVERROR_EXIT || err == AVERROR(ENOMEM))
         return err;
@@ -911,6 +958,7 @@ static int go_to_start(Segment *segment, uint64_t extension, KeyPlace begin) {
     input_expect_much();
     if (segment->from_us == NOT_SET)
         return 0;
+    // That is so for sound alone, too, because the note counts for the size of a fragment.
     bool looks = sets_need_note(part->ic->streams[part->film]->codecpar);
     int err = looks ? find_note(segment) : 0;
     if (err < 0)
@@ -933,7 +981,7 @@ static int begin_segment(Segment *segment, uint64_t extension, const int64_t *nu
     segment->order.delay = picture_delay(part->ic->streams[part->film]);
 
     for (int i = 0; i < part->track_count && err >= 0; i++)
-        if (part->tracks[i].wanted)
+        if (part->tracks[i].wanted && is_written(part, i))
             err = add_track(part, i);
     const int64_t *begin = numbers + NUMBER_BEGIN;
     if (err >= 0)
