@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/jimeh/mediabox/compare/v0.4.0...v0.5.0) (2027-01-02)
+
+
+### Features
+
+* make HLS segments of a film, and the header for all of them ([#22](https://github.com/jimeh/mediabox/issues/22)) ([890f2d1](https://github.com/jimeh/mediabox/commit/890f2d17b74bcc4846892100f7f494191fe405ec))
+
+
+### Bug Fixes
+
+* apply edit lists and find late sound in segments ([#26](https://github.com/jimeh/mediabox/issues/26)) ([01338cb](https://github.com/jimeh/mediabox/commit/01338cb1b2b5e3fd61bac9b6b73f7b9f5bf45450))
+
 ## [0.4.0](https://github.com/jimeh/mediabox/compare/v0.3.1...v0.4.0) (2027-01-01)
 
 
