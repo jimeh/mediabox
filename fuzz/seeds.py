@@ -7,7 +7,7 @@ from pathlib import Path
 # --- host.c: a byte of flags, the frame that starts the run, and the answers ---
 
 SEND_EARLY, CLOSE_EARLY, FILL_LAST = 1, 2, 4
-VERSION = 3  # of the protocol
+VERSION = 4  # of the protocol
 
 
 def frame(kind, payload, size=None):
@@ -529,7 +529,7 @@ KEYS = {
 # --- segment.c: its Options, its Items, and then the header of the film and its first picture ---
 
 WILD, UNEVEN, HIGH_444, DAMAGED_END, NOT_FOUND, ENDS_EARLY, HDR, HIDDEN_SOUND = (1 << i for i in range(8))
-CHANGES, ONE_EARLY, FAST, JOINED = (1 << i for i in range(8, 12))
+CHANGES, ONE_EARLY, FAST, JOINED, NO_FILM = (1 << i for i in range(8, 13))
 IN_MATROSKA, IN_SAMPLES, IN_FRAGMENTS, IN_ANOTHER = range(4)
 H264, HEVC, AV1 = range(3)
 AAC, AC3, EAC3, FLAC, TRUEHD = range(5)
@@ -652,6 +652,26 @@ SEGMENT = {
     "run-ends-at-the-end": part(records=2),
     "damaged-end": part(flags=DAMAGED_END),
     "another-place": part(flags=NOT_FOUND),
+    "no-film": part(flags=NO_FILM),
+    "no-film-in-samples": part(IN_SAMPLES, flags=NO_FILM | HIDDEN_SOUND, hidden=(9, 3), edits=2),
+    "no-film-in-fragments": part(IN_FRAGMENTS, flags=NO_FILM, late=250, items=thing(KEY_PICTURE) * 90),
+    "no-film-and-no-sound": part(flags=NO_FILM, wanted=0),
+    "no-film-and-large": part(flags=NO_FILM | UNEVEN, items=film_and_sound(size=30000)),
+    "no-film-and-a-gap-where-a-fragment-ends": part(
+        flags=NO_FILM,
+        cuts=(0, 0),
+        streams=2,
+        items=thing(KEY_PICTURE, size=30000)
+        + (thing(0, size=30000) + thing(1)) * 16
+        + thing(0, size=30000) * 9
+        + (thing(0, size=30000) + thing(1)) * 16,
+    ),
+    "no-film-with-a-note": part(flags=NO_FILM | HIGH_444, head=AVC_HEAD, picture=X264_NOTE),
+    "no-film-encrypted": part(flags=NO_FILM, special=40),
+    "no-film-and-the-file-ends-early": part(flags=NO_FILM | ENDS_EARLY),
+    "no-film-in-anything": part(
+        flags=WILD | NO_FILM, items=b"".join(thing(i * 29 % 256, i * 7 % 64, i * 997 - 9999) for i in range(40))
+    ),
     "anything": part(flags=WILD, items=b"".join(thing(i * 29 % 256, i * 7 % 64, i * 997 - 9999) for i in range(40))),
     "nothing": part(items=b""),
 }

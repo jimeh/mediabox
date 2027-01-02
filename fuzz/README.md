@@ -53,6 +53,8 @@ The harnesses also check what a sanitizer cannot see:
   can hide pictures at the start and at the end. Then each of these has to be in the first or the last
   millisecond, also when it is decoded at the start, and all others have the times of the original. In half of the inputs, the film and the
   numbers of the host can be anything. Then it only checks what goes to the muxer.
+  Some inputs make each result a second time without the film. Then the muxer must get the same sound in
+  the same fragments, and the module must read the same packets.
 
 `fragments`, `keys` and `segment` try thousands of inputs in a second. `host` starts a process for each,
 and only tries about 50. In a minute it does little more than the inputs of `seeds.py` and

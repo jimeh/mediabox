@@ -130,6 +130,7 @@ run = [
   "go test -run='^$' -fuzz='^FuzzProgram$' -fuzztime=30s .",
   "go test -run='^$' -fuzz='^FuzzRecords$' -fuzztime=30s .",
   "go test -run='^$' -fuzz='^FuzzBoxes$' -fuzztime=30s .",
+  "go test -run='^$' -fuzz='^FuzzCodecs$' -fuzztime=30s .",
 ]
 
 [tasks.player]

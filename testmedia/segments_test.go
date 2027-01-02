@@ -96,6 +96,18 @@ func cutEvery(keys *mediabox.KeyFrames, distance time.Duration, facts *mediabox.
 	return append(cuts, len(keys.Frames))
 }
 
+// cutsOf returns the key frames at which the tests cut a file, which are fewer if it is long.
+func cutsOf(m medium, keys *mediabox.KeyFrames, facts *mediabox.Facts) []int {
+	distance := 4 * time.Second
+	if m.group == "segments" {
+		distance = 0 // at every key frame
+	}
+	if last := keys.Frames[len(keys.Frames)-1].Start; last > 10*time.Minute {
+		distance = last / 50
+	}
+	return cutEvery(keys, distance, facts)
+}
+
 // makeSegments makes all segments of a file in random order, each in a run of its own.
 // It returns nil if the file has no film that can be stored.
 func makeSegments(t *testing.T, m medium, facts *mediabox.Facts) *film {
@@ -124,14 +136,7 @@ func makeSegments(t *testing.T, m medium, facts *mediabox.Facts) *film {
 		f.found.add("header", "no key frame")
 		return f
 	}
-	distance := 4 * time.Second
-	if m.group == "segments" {
-		distance = 0 // at every key frame
-	}
-	if last := f.keys.Frames[len(f.keys.Frames)-1].Start; last > 10*time.Minute {
-		distance = last / 50
-	}
-	f.cuts = cutEvery(f.keys, distance, facts)
+	f.cuts = cutsOf(m, f.keys, facts)
 	f.segments = make([][]byte, len(f.cuts)-1)
 	seed := rand.Uint64()
 	refused, bytes, memory := 0, int64(0), int64(0)

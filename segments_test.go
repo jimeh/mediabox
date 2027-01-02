@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -52,6 +53,7 @@ var (
 		{Start: 2 * time.Second, Time: 2010, Position: 200, Fragment: 150},
 		{Start: 2500 * time.Millisecond, Time: 2510, Position: 300, Fragment: 250},
 	}}
+	soundTracks = Tracks{Film: new(0), NoFilm: true, Sound: []int{2}}
 	// The head has to fit to a part with the tracks 1 and 3.
 	goodSegment = []entry{
 		partOf(0, 2), {wire.RecordMedia, string(goodFragment(10))}, {wire.RecordMedia, string(goodFragment(30))}, partEnd(2, 1, -time.Minute),
@@ -86,14 +88,15 @@ func TestWriteSegment(t *testing.T) {
 
 func TestWriteHeader(t *testing.T) {
 	e := pipedEngine(t, testbed.Serve)
-	header := movieHeader(1, 3)
+	header := describedHeader(describedTrack(1, dolbyFilm), describedTrack(3, aacSound))
 	script := scriptOf(partOf(0, 2), entry{wire.RecordMedia, string(header[:50])}, entry{wire.RecordMedia, string(header[50:])}, partEnd(0, 0, 0))
+	want := &Part{Tracks: filmTracks, Codecs: []TrackCodec{{0, "hvc1.2.4.L150.90", "dvh1.08.06/db1p"}, {2, "mp4a.40.2", ""}}}
 	// Without a film in the options, the module says which one it took.
 	for _, film := range []*int{nil, new(0)} {
 		var got bytes.Buffer
 		part, report, err := e.WriteHeader(t.Context(), scriptSource(script), &got, HeaderOptions{Tracks: Tracks{Film: film, Sound: []int{2, 7}}})
 		wantReason(t, "", report, err)
-		if !reflect.DeepEqual(part, &Part{Tracks: filmTracks}) || !bytes.Equal(got.Bytes(), header) {
+		if !reflect.DeepEqual(part, want) || !bytes.Equal(got.Bytes(), header) {
 			t.Errorf("got %+v and %d bytes", part, got.Len())
 		}
 		if report.Limits != DefaultLimits() {
@@ -106,11 +109,65 @@ func TestWriteHeader(t *testing.T) {
 // stream it is can ask for the sound of all of them.
 func TestWriteHeaderWithFilmBehindSound(t *testing.T) {
 	e := pipedEngine(t, testbed.Serve)
-	script := scriptOf(partOf(2, 0), entry{wire.RecordMedia, string(movieHeader(1, 3))}, partEnd(0, 0, 0))
+	header := describedHeader(describedTrack(1, aacSound), describedTrack(3, dolbyFilm))
+	script := scriptOf(partOf(2, 0), entry{wire.RecordMedia, string(header)}, partEnd(0, 0, 0))
 	part, report, err := e.WriteHeader(t.Context(), scriptSource(script), io.Discard, HeaderOptions{Tracks: Tracks{Sound: []int{0, 1, 2}}})
 	wantReason(t, "", report, err)
-	if !reflect.DeepEqual(part, &Part{Tracks: Tracks{Film: new(2), Sound: []int{0}}}) {
+	want := &Part{
+		Tracks: Tracks{Film: new(2), Sound: []int{0}},
+		Codecs: []TrackCodec{{2, "hvc1.2.4.L150.90", "dvh1.08.06/db1p"}, {0, "mp4a.40.2", ""}},
+	}
+	if !reflect.DeepEqual(part, want) {
 		t.Errorf("got %+v", part)
+	}
+}
+
+// The module names the film first, but a part with only sound may not have its track.
+func TestPartWithoutFilm(t *testing.T) {
+	e := pipedEngine(t, testbed.Serve)
+	header := describedHeader(describedTrack(3, aacSound))
+	for _, test := range []struct {
+		name    string
+		reason  Reason
+		entries []entry
+	}{
+		{"as it should be", "", []entry{partOf(0, 2), {wire.RecordMedia, string(header)}, partEnd(0, 0, -time.Second)}},
+		{"with the film", ReasonProtocol, []entry{partOf(0, 2), {wire.RecordMedia, string(movieHeader(1, 3))}, partEnd(0, 0, 0)}},
+		{"without sound", ReasonProtocol, []entry{partOf(0)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			part, report, err := e.WriteHeader(t.Context(), scriptSource(scriptOf(test.entries...)), io.Discard,
+				HeaderOptions{Tracks: Tracks{NoFilm: true, Sound: []int{2, 7}}})
+			wantReason(t, test.reason, report, err)
+			want := &Part{Tracks: soundTracks, Start: -time.Second, Codecs: []TrackCodec{{2, "mp4a.40.2", ""}}}
+			if test.reason == "" && !reflect.DeepEqual(part, want) {
+				t.Errorf("got %+v", part)
+			}
+		})
+	}
+}
+
+// Only a segment to which the module wrote nothing is empty.
+func TestEmptySegment(t *testing.T) {
+	e := pipedEngine(t, testbed.Serve)
+	media := entry{wire.RecordMedia, string(goodFragment(10))}
+	for _, tracks := range []Tracks{filmTracks, soundTracks} {
+		for _, empty := range []bool{true, false} {
+			entries := []entry{partOf(0, 2), partEnd(0, 0, 0)}
+			if !empty {
+				entries = []entry{partOf(0, 2), media, partEnd(0, 0, 0)}
+			}
+			if !empty && tracks.NoFilm { // the fragment has the film, too
+				continue
+			}
+			var got bytes.Buffer
+			part, report, err := e.WriteSegment(t.Context(), scriptSource(scriptOf(entries...)), &got,
+				SegmentOptions{Tracks: tracks, Keys: filmKeys, To: 1})
+			wantReason(t, "", report, err)
+			if part == nil || part.Empty != empty || (got.Len() == 0) != empty || part.Codecs != nil {
+				t.Errorf("%+v: got %+v and %d bytes, want Empty to be %v", tracks, part, got.Len(), empty)
+			}
+		}
 	}
 }
 
@@ -294,10 +351,26 @@ func TestSegmentParameters(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := append(append([]int64{1}, sound...), test.want...); !reflect.DeepEqual(r.parameters, want) {
+			if want := slices.Concat([]int64{1}, sound, []int64{0}, test.want); !reflect.DeepEqual(r.parameters, want) {
 				t.Errorf("got  %d\nwant %d", r.parameters, want)
 			}
 		})
+	}
+	// The film alone and the sound alone are read from the same place.
+	for _, test := range []struct {
+		tracks Tracks
+		want   []int64
+	}{
+		{Tracks{}, []int64{1, 0, 0, 0, 0, 0, 2910, 300, 250}},
+		{Tracks{NoFilm: true, Sound: []int{2}}, []int64{1, 4, 0, 0, 0, 1, 2910, 300, 250}},
+	} {
+		r, err := newSegmentRecords(SegmentOptions{Tracks: test.tracks, Keys: keys, From: 5, To: 6})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.parameters[:len(test.want)]; !slices.Equal(got, test.want) {
+			t.Errorf("%+v: got %d, want %d", test.tracks, got, test.want)
+		}
 	}
 }
 
@@ -313,6 +386,7 @@ func TestPartArguments(t *testing.T) {
 	for name, tracks := range map[string]Tracks{
 		"a film of -1": {Film: new(-1)}, "a film of 256": {Film: new(wire.MaxStreams)},
 		"a sound of -1": {Sound: []int{1, -1}}, "a sound of 256": {Sound: []int{wire.MaxStreams}},
+		"no film and no sound": {NoFilm: true},
 	} {
 		part, report, err := e.WriteHeader(t.Context(), scriptSource(nil), io.Discard, HeaderOptions{Tracks: tracks})
 		wrong(name, part, report, err)
@@ -327,6 +401,7 @@ func TestPartArguments(t *testing.T) {
 		"an end too far":      {Keys: filmKeys, To: 4},
 		"another film":        {Keys: filmKeys, To: 1, Tracks: Tracks{Film: new(1)}},
 		"a sound of 256":      {Keys: filmKeys, To: 1, Tracks: Tracks{Sound: []int{wire.MaxStreams}}},
+		"no film, no sound":   {Keys: filmKeys, To: 1, Tracks: Tracks{NoFilm: true}},
 		"a list of no stream": {Keys: &KeyFrames{Stream: -1, Frames: filmKeys.Frames}, To: 1},
 	} {
 		part, report, err := e.WriteSegment(t.Context(), scriptSource(nil), io.Discard, options)

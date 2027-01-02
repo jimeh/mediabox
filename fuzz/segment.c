@@ -6,8 +6,11 @@
 // the file exactly once, with the same times as one segment with the whole film, and the times for
 // decoding have to go on from one segment to the next, without a small gap in the sound. Pictures
 // that an edit list hides have to be shown at the very start or end. A segment may not read on
-// when it has all of its sound. With the flag WILD, the film and the numbers of the host can be
+// when it has all of its sound. With the flag NO_FILM, each job runs again for a result without the
+// film. Then the muxer has to get exactly the same sound, in the same fragments, and the file has
+// to be read in the same way. With the flag WILD, the film and the numbers of the host can be
 // anything, and only what goes to the muxer is checked.
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -57,6 +60,7 @@ enum {
     FAST = 1024,        // the pictures of a film with an edit list are closer together
     JOINED = 2048, // the parts of an edit list follow each other in the file, and one picture is
                    // hidden between them
+    NO_FILM = 4096,
 };
 
 typedef struct __attribute__((packed)) Item {
@@ -122,12 +126,26 @@ static struct {
     int next;             // packet
     bool reached, enough; // the film has passed the end, and the sound must have, too
     int written, records, sent_tracks, tries;
+    int track_count; // in the result
     bool over, ended, cut;
     AVPacketSideData facts[2]; // that were added to the header
     int fact_count;
     int64_t held_bytes;
     int held;
 } fake;
+
+// What a job does with the sound, and how it reads and ends.
+typedef struct Trace {
+    int count, fragments, reads, tracks, err;
+    int64_t leads[4], refused, start;
+    bool cut;
+    struct {
+        int number, fragment;
+        int64_t pts, dts, duration;
+    } sounds[PACKETS_MAX]; // the last one, because it is too large to clear or copy all of it
+} Trace;
+static Trace trace;
+static bool is_header, no_film; // of the job that runs
 
 static int64_t last[4]; // times for decoding, which go on in the next segment
 
@@ -465,12 +483,18 @@ int32_t mediabox_record(int32_t kind, const void *data, int32_t length) {
             check(stream < stream_count() && stream != film_stream(), "this is no sound");
             check(i == 4 || stream > (int)AV_RL32(bytes + i - 4), "the sound is not in its order");
         }
+        fake.track_count = fake.sent_tracks - no_film;
+        check(fake.track_count, "the result has no track");
+        trace.tracks = fake.sent_tracks;
     } else {
         check(kind == RECORD_PART_END && length == 20 && fake.sent_tracks, "the end is wrong here");
         check(AV_RL32(bytes + 8) <= 1 && AV_RL64(bytes) <= (uint64_t)film.count, "it is not valid");
         check(!is_healthy() || (int64_t)AV_RL64(bytes + 12) == expected_start(),
               "the film starts at another time");
         check(!fake.held, "the muxer still has packets");
+        trace.refused = (int64_t)AV_RL64(bytes);
+        trace.start = (int64_t)AV_RL64(bytes + 12);
+        trace.cut = AV_RL32(bytes + 8);
         fake.ended = true;
         fake.cut = AV_RL32(bytes + 8);
     }
@@ -654,13 +678,14 @@ int output_open(AVFormatContext **oc) {
 }
 
 int output_begin_header(AVFormatContext *oc) {
-    check(oc == &fake.out && fake.sent_tracks == (int)oc->nb_streams, "it begins too early");
+    check(oc == &fake.out && fake.track_count == (int)oc->nb_streams, "it begins too early");
     return 0;
 }
 
 void output_set_lead(AVStream *out, int64_t lead) {
     check(out->index < (int)fake.out.nb_streams && lead >= 0 && lead <= 60LL * out->time_base.den,
           "the lead is wrong");
+    trace.leads[out->id - 1] = lead;
 }
 
 static AVRational film_unit(const AVFormatContext *oc) {
@@ -672,19 +697,22 @@ static AVRational film_unit(const AVFormatContext *oc) {
 }
 
 int output_header(AVFormatContext *oc) {
-    unit = film_unit(oc);
+    if (!no_film)
+        unit = film_unit(oc);
     fake.held = 0;
     return 0;
 }
 
 int output_begin_fragments(AVFormatContext *oc, int64_t number) {
     (void)number;
-    check(!unit.den || !av_cmp_q(unit, film_unit(oc)), "the header has another unit for the film");
+    check(no_film || !unit.den || !av_cmp_q(unit, film_unit(oc)),
+          "the header has another unit for the film");
     return output_begin_header(oc);
 }
 
 int output_fragment(AVFormatContext *oc) {
     (void)oc;
+    trace.fragments++;
     fake.held = 0;
     fake.held_bytes = 0;
     return 0;
@@ -827,7 +855,7 @@ void av_packet_free(AVPacket **packet) {
 }
 
 void av_packet_rescale_ts(AVPacket *packet, AVRational from, AVRational to) {
-    bool picture = fake.outs[packet->stream_index].id == film_stream() + 1;
+    bool picture = film.packets[number_of(packet)].stream == film_stream();
     check(!av_cmp_q(from, to) || (picture && hides(film_stream())), "the track has another unit");
     if (packet->pts != AV_NOPTS_VALUE)
         packet->pts = av_rescale_q(packet->pts, from, to);
@@ -850,6 +878,7 @@ static void note_end(const Source *source) {
 int av_read_frame(AVFormatContext *ic, AVPacket *packet) {
     check(!packet->data, "the last packet is still there");
     check(!fake.enough, "it reads on without a reason");
+    trace.reads++;
     while (fake.next < film.count &&
            ic->streams[film.packets[fake.next].stream]->discard == AVDISCARD_ALL)
         fake.next++;
@@ -897,6 +926,17 @@ int av_write_frame(AVFormatContext *oc, AVPacket *packet) {
     check(packet->size >= 0, "the packet has no size");
     int number = number_of(packet);
     check(number >= 0 && number < film.count, "this is another packet");
+    bool picture = film.packets[number].stream == film_stream();
+    check(oc->streams[packet->stream_index]->id == film.packets[number].stream + 1,
+          "the packet is in another track");
+    if (!picture) {
+        check(trace.count < PACKETS_MAX, "there are more packets than in the file");
+        trace.sounds[trace.count].number = number;
+        trace.sounds[trace.count].fragment = trace.fragments;
+        trace.sounds[trace.count].pts = packet->pts;
+        trace.sounds[trace.count].dts = packet->dts;
+        trace.sounds[trace.count++].duration = packet->duration;
+    }
     fake.held++;
     fake.held_bytes += packet->size;
     if (result) { // and not the header, which needs a few packets at once
@@ -971,12 +1011,64 @@ static void check_header(const AVCodecParameters *par) {
     check(at == end, "there is something behind the sets");
 }
 
+static int start_job(const int64_t *numbers) {
+    memset(&trace, 0, offsetof(Trace, sounds));
+    if (is_header) {
+        memset(&header, 0, sizeof header);
+        trace.err = header_run(0, numbers);
+    } else {
+        memset(&the_segment, 0, sizeof the_segment);
+        trace.err = segment_run(0, numbers);
+    }
+    return trace.err;
+}
+
+// Runs the same job for a result without the film, and compares both.
+static void run_without_film(const int64_t *numbers) {
+    static Trace with;
+    // What ends such a run is counted in records and packets, and these are fewer without the film.
+    if (!(options.flags & NO_FILM) || options.records || options.fails_at)
+        return;
+    memcpy(&with, &trace, offsetof(Trace, sounds) + trace.count * sizeof trace.sounds[0]);
+    int64_t changed[MAX_PARAMETERS];
+    memcpy(changed, numbers, sizeof changed);
+    changed[NUMBER_NO_FILM] = 1;
+    void *before = result;
+    result = NULL;
+    no_film = true;
+    int err = start_job(changed);
+    no_film = false;
+    result = before;
+    free_parameters();
+    if (with.tracks == 1) {
+        check(err < 0 && !trace.tracks, "there is a result without a track");
+        return;
+    }
+    check(err == with.err && trace.tracks == with.tracks,
+          "without the film it ends in another way");
+    check(trace.reads == with.reads, "without the film it reads another part of the file");
+    check(trace.count == with.count && trace.fragments == with.fragments,
+          "without the film there is more or less sound");
+    for (int i = 0; i < trace.count; i++)
+        check(trace.sounds[i].number == with.sounds[i].number &&
+                  trace.sounds[i].fragment == with.sounds[i].fragment &&
+                  trace.sounds[i].pts == with.sounds[i].pts &&
+                  trace.sounds[i].dts == with.sounds[i].dts &&
+                  trace.sounds[i].duration == with.sounds[i].duration,
+              "without the film the sound is another one");
+    for (int i = 0; i < 4; i++)
+        check(i == film_stream() || trace.leads[i] == with.leads[i],
+              "the edit list is another one");
+    check(trace.start == with.start && trace.cut == with.cut && trace.refused <= with.refused,
+          "without the film the end is another one");
+}
+
 static void run_header(const int64_t *numbers) {
-    memset(&header, 0, sizeof header);
+    is_header = true;
     result = NULL;
     to_time = NOT_SET;
     unit = (AVRational){0};
-    int err = header_run(0, numbers);
+    int err = start_job(numbers);
     if (is_healthy() && is_refused())
         check(err == AVERROR(ENOTSUP), "a list that has no place in fragments is not refused");
     check(err <= 0 && (err < 0 || fake.ended || fake.over), "it does not say how it ended");
@@ -987,18 +1079,20 @@ static void run_header(const int64_t *numbers) {
         if (err >= 0 && fake.out_list[i]->id == film_stream() + 1)
             check_header(fake.out_list[i]->codecpar);
     free_parameters();
+    run_without_film(numbers);
+    is_header = false;
 }
 
 static int run_segment(const int64_t *numbers) {
-    memset(&the_segment, 0, sizeof the_segment);
     to_time = numbers[NUMBER_TO_TIME];
     to_us = numbers[NUMBER_TO_US];
-    int err = segment_run(0, numbers);
+    int err = start_job(numbers);
     bool last_one = numbers[NUMBER_TO_TIME] == NOT_SET;
     if (is_healthy() && !err)
         check(options.flags & ENDS_EARLY ? fake.cut || !last_one : !fake.cut,
               "it is wrong about the end of the file");
     free_parameters();
+    run_without_film(numbers);
     return err;
 }
 

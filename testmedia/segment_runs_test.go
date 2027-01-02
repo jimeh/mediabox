@@ -47,18 +47,33 @@ func TestSegmentsOfBothRunners(t *testing.T) {
 			}
 			t.Fatalf("there is no header: %v, and with wazero %v", err, errAgain)
 		}
+		// Every sound with the film, the film alone and every sound without the film.
+		choices := []mediabox.Tracks{part.Tracks}
+		if sound := part.Tracks.Sound; len(sound) > 0 {
+			choices = append(choices, mediabox.Tracks{Film: part.Tracks.Film}, mediabox.Tracks{Film: part.Tracks.Film, NoFilm: true, Sound: sound})
+		}
+		for _, tracks := range choices[1:] {
+			header, part, report, _ := writeHeader(t, m, mediabox.Native, tracks)
+			again, partAgain, reportAgain, _ := writeHeader(t, m, mediabox.Wazero, tracks)
+			wantSame(t, "header", header, again, part, partAgain, report, reportAgain)
+		}
 		keys, _ := keyFrames(t, m, mediabox.Native, nil)
 		count := len(keys.Frames)
 		if count == 0 {
 			return
 		}
 		for _, from := range slices.Compact([]int{0, count / 2, count - 1}) {
-			options := mediabox.SegmentOptions{Tracks: part.Tracks, Keys: keys, From: from, To: min(from+2, count)}
-			segment, part, report, _ := writeSegment(t, m, mediabox.Native, options)
-			again, partAgain, reportAgain, _ := writeSegment(t, m, mediabox.Wazero, options)
-			wantSame(t, "segment", segment, again, part, partAgain, report, reportAgain)
-			if third, _, _, _ := writeSegment(t, m, mediabox.Native, options); !bytes.Equal(segment, third) {
-				t.Errorf("the segment from %d has other bytes when it is made again", from)
+			for i, tracks := range choices {
+				if i > 0 && from != count/2 {
+					continue // one segment is enough for these
+				}
+				options := mediabox.SegmentOptions{Tracks: tracks, Keys: keys, From: from, To: min(from+2, count)}
+				segment, part, report, _ := writeSegment(t, m, mediabox.Native, options)
+				again, partAgain, reportAgain, _ := writeSegment(t, m, mediabox.Wazero, options)
+				wantSame(t, "segment", segment, again, part, partAgain, report, reportAgain)
+				if third, _, _, _ := writeSegment(t, m, mediabox.Native, options); !bytes.Equal(segment, third) {
+					t.Errorf("the segment from %d with %+v has other bytes when it is made again", from, tracks)
+				}
 			}
 		}
 	})
@@ -352,6 +367,19 @@ func TestSegmentOfAFileThatWasCut(t *testing.T) {
 				}
 				if err != nil {
 					t.Fatalf("%d bytes: %v, %+v", size, err, report)
+				}
+				// Without the film, it is still the film that says where the segment should end.
+				for _, sound := range part.Tracks.Sound {
+					options.Tracks = mediabox.Tracks{Sound: []int{sound}}
+					with, _, err := e.WriteSegment(t.Context(), source, io.Discard, options)
+					options.Tracks.NoFilm = true
+					without, _, errWithout := e.WriteSegment(t.Context(), source, io.Discard, options)
+					if err != nil || errWithout != nil {
+						t.Fatalf("%d bytes: %v, and without the film %v", size, err, errWithout)
+					}
+					if with.Cut != without.Cut {
+						t.Errorf("%d bytes: Cut is %v, and without the film %v", size, with.Cut, without.Cut)
+					}
 				}
 				return part.Cut
 			}

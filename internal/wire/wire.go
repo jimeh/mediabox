@@ -13,7 +13,7 @@ import (
 )
 
 // Version is the version of the protocol, which both sides must share.
-const Version = 3
+const Version = 4
 
 // Limits of the protocol.
 const (
@@ -42,7 +42,8 @@ const (
 	// position in the file or -1, and the place of its fragment in an MP4 file or -1.
 	KeyFrameSize = 32
 	// PartStreamSize is the size of the number of one stream in a RecordPart. The first
-	// one is the film, and the others are the sound in the order of their numbers.
+	// one is the film, also if the part does not have it, and the others are the sound in
+	// the order of their numbers.
 	PartStreamSize = 4
 	// PartEndSize is the size of a RecordPartEnd: how many packets were refused, 1 if
 	// reading failed before the end of the part, else 0, and where the film starts in
@@ -130,8 +131,9 @@ const (
 	JobPackets
 	// JobKeyFrames has one parameter, the number of the film or NotSet.
 	JobKeyFrames
-	// JobHeader has the number of the film or NotSet, and SoundSets numbers with one
-	// bit for each stream whose sound is wanted, the lowest for stream 0.
+	// JobHeader has the number of the film or NotSet, SoundSets numbers with one
+	// bit for each stream whose sound is wanted, the lowest for stream 0, and 1 if the
+	// film shall not be in the result, else 0.
 	JobHeader
 	// JobSegment has the same and then, where NotSet is none:
 	//   - the time, position and fragment of the key frame where reading starts,

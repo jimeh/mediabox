@@ -200,6 +200,8 @@ not recorded.
 | `av1-opus-starts-late.mkv` | The times start at 30 s |
 | `sounds-stored-apart.mkv` | One sound is stored 0.8 s before its picture, and another one 2.6 s after it |
 | `sound-with-a-long-gap.mkv` | The sound has a gap of 6 s with so many bytes of pictures that a segment gets several fragments |
+| `sound-with-many-gaps.mkv` | The same, with a gap behind each packet of sound, so that there is one wherever a fragment ends |
+| `film-not-for-mp4.mkv` | A film that MP4 cannot store, with a sound that it can |
 | `h264-444-old-x264-short-groups.mkv` | As `h264-444-old-x264.mkv`, with a key frame each half a second and some of its sound in front of the first picture |
 | `eac3-short-packets.mkv` | Packets of E-AC-3 with less than the 6 blocks that one in MP4 has to have |
 | `sound-stored-very-late-and-ends.mkv` | Two sounds are stored 7 s after their pictures, and the second one ends after 20 s |

@@ -53,6 +53,7 @@ type records struct {
 	wanted Tracks    // that a part may have
 	part   *Part     // nil until the module said which tracks it has
 	boxes  boxes     // of the part
+	filled bool      // the part has media
 	ended  bool      // the part is complete
 }
 
@@ -700,19 +701,26 @@ func (r *records) addPart(data []byte) error {
 			return errContent
 		}
 		stream := int(number)
-		r.boxes.tracks = append(r.boxes.tracks, number+1)
 		if part.Tracks.Film == nil { // which the caller did not have to name
 			if r.wanted.Film != nil && stream != *r.wanted.Film {
 				return errContent
 			}
 			part.Tracks.Film = &stream
+			if !r.wanted.NoFilm {
+				r.boxes.tracks = append(r.boxes.tracks, number+1)
+			}
 			continue
 		}
+		r.boxes.tracks = append(r.boxes.tracks, number+1)
 		if stream <= last || stream == *part.Tracks.Film || !slices.Contains(r.wanted.Sound, stream) {
 			return errContent
 		}
 		part.Tracks.Sound, last = append(part.Tracks.Sound, stream), stream
 	}
+	if len(r.boxes.tracks) == 0 {
+		return errContent
+	}
+	part.Tracks.NoFilm = r.wanted.NoFilm
 	slices.Sort(r.boxes.tracks) // as they are in the header
 	r.part = part
 	return nil
@@ -722,6 +730,7 @@ func (r *records) addMedia(data []byte) error {
 	if r.part == nil || r.ended {
 		return errOrder
 	}
+	r.filled = r.filled || len(data) > 0
 	return r.boxes.add(data)
 }
 
@@ -739,7 +748,14 @@ func (r *records) addPartEnd(data []byte) error {
 	}
 	r.part.Refused, r.part.Cut, r.ended = int(refused), cut == 1, true
 	r.part.Start = time.Duration(start) * time.Microsecond
-	return r.boxes.end()
+	r.part.Empty = r.job == wire.JobSegment && !r.filled
+	if err := r.boxes.end(); err != nil {
+		return err
+	}
+	if r.job == wire.JobHeader {
+		r.part.Codecs = codecsOf(r.boxes.moov, r.part.Tracks)
+	}
+	return nil
 }
 
 // checked returns the bytes of a part that were checked and not returned yet. They are

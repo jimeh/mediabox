@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -164,3 +166,34 @@ func FuzzRecords(f *testing.F) {
 		}
 	})
 }
+
+// FuzzCodecs reads the names of codecs from anything in place of a moov, and of the boxes in a
+// sample entry. Their characters cannot end a text or a list in a playlist.
+func FuzzCodecs(f *testing.F) {
+	for _, c := range namedCodecs {
+		f.Add(c.entry[boxHead:])
+		f.Add(describedTrack(1, c.entry))
+		f.Add(slices.Concat(describedTrack(3, c.entry), describedTrack(1, c.entry)))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		codecs := codecsOf(data, filmTracks)
+		if len(codecs) != 2 || codecs[0].Stream != 0 || codecs[1].Stream != 2 {
+			t.Errorf("got %+v", codecs)
+		}
+		for _, entry := range []string{"avc1", "hvc1", "dvh1", "av01", "vp09"} {
+			codec, supplemental := nameFilm(entry, data)
+			codecs = append(codecs, TrackCodec{Codec: codec, Supplemental: supplemental})
+		}
+		for _, entry := range []string{"mp4a", "ac-3", "ec-3", "Opus", "fLaC"} {
+			codecs = append(codecs, TrackCodec{Codec: nameSound(entry, data)})
+		}
+		for _, c := range codecs {
+			if !codecName.MatchString(c.Codec) || !codecName.MatchString(c.Supplemental) ||
+				c.Codec == "" && c.Supplemental != "" {
+				t.Errorf("got %+v", c)
+			}
+		}
+	})
+}
+
+var codecName = regexp.MustCompile(`^[A-Za-z0-9./-]{0,64}$`)

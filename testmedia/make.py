@@ -1412,6 +1412,12 @@ for name, rate, codec in [
     GROUPS["segments"][name] = partial(other_sound, name, rate, codec)
 
 
+@group("segments")
+def film_not_for_mp4():
+    """MP4 has no name for the codec of the film, and can store its sound."""
+    ff(*picture(6, "320x180"), *sound(6), "-c:v", "msmpeg4", "-g", 48, "-c:a", "aac", out("film-not-for-mp4.mkv"))
+
+
 @group("hostile")
 def flac_without_description():
     """The muxer stops in the middle of the header, and does not say so."""
@@ -1464,6 +1470,17 @@ def sound_with_a_long_gap():
     m = Matroska(tmp("t.mkv"))
     m.blocks = [b for b in m.blocks if b not in m.of(2) or not 2000 < b.time < 8000]
     m.write(out("sound-with-a-long-gap.mkv"))
+
+
+@group("segments")
+def sound_with_many_gaps():
+    """A segment has several fragments, and wherever one ends, a gap follows the last packet of its sound."""
+    large = ["-c:v", "libx264", "-preset", "ultrafast", "-g", 120, "-b:v", "24M", "-maxrate", "24M", "-bufsize", "24M"]
+    ff(*picture(5), *sound(5), *large, "-x264-params", "nal-hrd=cbr", "-c:a", "ac3", tmp("t.mkv"))
+    m = Matroska(tmp("t.mkv"))
+    kept = m.of(2)[::3]
+    m.blocks = [b for b in m.blocks if b not in m.of(2) or b in kept]
+    m.write(out("sound-with-many-gaps.mkv"))
 
 
 @group("segments")

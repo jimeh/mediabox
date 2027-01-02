@@ -31,7 +31,7 @@
 // Made by the build: MODULE_SHA256, MODULE_PAGES and FFMPEG_VERSION.
 #include "module_info.h"
 
-enum { PROTOCOL_VERSION = 3 };
+enum { PROTOCOL_VERSION = 4 };
 
 enum { EXIT_PARENT_GONE = 3, EXIT_BAD_FRAME = 4 };
 

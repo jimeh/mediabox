@@ -11,6 +11,7 @@
   video { width: 100%; max-height: 50vh; background: #000; }
   input, button, select { font: inherit; }
   input[type=number] { width: 5rem; }
+  label, select { max-width: 100%; }
   form, .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0; }
   table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; vertical-align: top; padding: .25rem .5rem; border-bottom: 1px solid #8886; }
@@ -29,13 +30,24 @@
     <video id="video" controls playsinline aria-label="The film"></video>
     <video id="tested" playsinline hidden aria-label="The film that is tested"></video>
     <p id="state" role="status"></p>
+    <div class="row">
+      <label>Play
+        <select id="mode">
+          <option value="apart">A playlist for each sound</option>
+          <option value="both">Picture and sound in one file</option>
+          <option value="file">The file itself</option>
+        </select></label>
+      <label>Player
+        <select id="engine">
+          <option value="hls.js">hls.js</option>
+          <option value="own">The one of the browser</option>
+        </select></label>
+      <label>Sound <select id="sound"></select></label>
+    </div>
     <form id="jump">
       <label for="segment">Segment</label>
       <input id="segment" type="number" min="1" value="1" required>
       <button>Play from 2 seconds before it</button>
-      <label for="sound">Sound</label>
-      <select id="sound"></select>
-      <label><input id="original" type="checkbox"> Play the file itself, without segments</label>
     </form>
     <h2 id="messages-title">Messages</h2>
     <ul id="messages" aria-labelledby="messages-title"></ul>
@@ -52,7 +64,8 @@
       <button name="copy" type="button">Copy the results</button>
     </form>
     <p>The test plays a second around each joint, and looks for clicks in the sound that the browser
-      makes. It also looks for gaps in the sound of the segments themselves. Keep this page visible while it runs.</p>
+      makes. It also looks for gaps in the sound of the segments themselves. It plays as the
+      menus say, but <em>Test all films</em> takes the first sound of each. Keep this page visible while it runs.</p>
     <p id="progress" role="status"></p>
     <table>
       <thead><tr><th scope="col">Film</th><th scope="col">Result</th></tr></thead>
