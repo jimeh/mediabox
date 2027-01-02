@@ -322,7 +322,7 @@ async function check(number, joints, sound) {
   show(number, tested);
   const film = await load(tested, number, sound), wanted = film.sound;
   const gaps = film.sound && mode.value !== "file" ? await gapsOf(film, joints) : [];
-  const text = gaps.length && `GAP in the segments: ${gaps.map((g) => `${g.ms.toFixed(2)} ms at ${g.number}`).join(", ")}`;
+  const text = gaps.length && `GAP in the segments of sound ${wanted.stream}: ${gaps.map((g) => `${g.ms.toFixed(2)} ms at ${g.number}`).join(", ")}`;
   try {
     const heard = await playJoints(film, joints);
     const other = film.sound !== wanted && `The player chose sound ${film.sound.stream} instead of ${wanted.stream}`;
