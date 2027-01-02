@@ -93,7 +93,7 @@ func FuzzRecords(f *testing.F) {
 		partOf(0, 2),
 		{wire.RecordMedia, string(goodFragment(10))},
 		{wire.RecordMedia, string(movieHeader(1, 3))},
-		partEnd(2, 1),
+		partEnd(2, 1, -time.Second),
 	} {
 		f.Add(uint8(e.kind), []byte(e.data))
 	}
@@ -158,7 +158,7 @@ func FuzzRecords(f *testing.F) {
 			if media := segment.checked(); len(media) > 0 && (!begun || !bytes.HasPrefix(data, media)) {
 				t.Errorf("returned %d bytes of media that were not checked", len(media))
 			}
-			if part := segment.part; part != nil && (part.Tracks.Film == nil || part.Refused < 0 || len(part.Tracks.Sound) > 1) {
+			if part := segment.part; part != nil && (part.Tracks.Film == nil || part.Refused < 0 || part.Start > 0 || part.Start < -time.Minute || len(part.Tracks.Sound) > 1) {
 				t.Errorf("accepted %+v", part)
 			}
 		}

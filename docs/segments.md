@@ -51,8 +51,14 @@ with its reason.
   segment also has the sound in front of its key frame. If `To` is the number of key frames, the
   segment goes on to the end of the file.
 - **The sound is found where the file stores it**, up to 1 second in front of its picture and up to
-  `SoundWait` behind it, which is 3 seconds by default. In an MP4 file without fragments, the distance
-  does not matter in front of it.
+  30 seconds behind it. You do not have to know how far that is, because the module reads on until each sound
+  has passed the end of the segment. In an MP4 file without fragments, the distance does not matter.
+- **The sound begins with the packet that is closest to the start of the file.** What is in front of it is only
+  there for the decoder, or hidden by an edit list. So the first 20 milliseconds can differ a bit, or be silent.
+  Safari would play hidden sound, and Firefox would lose pictures up to the next key frame.
+- **The edit list of an MP4 file is applied.** Pictures that the original hides are still there, because a
+  decoder needs them for others. [Their times](#pictures-that-are-hidden) are such that they are mostly not
+  seen. All others have the time of the original.
 - **Tracks of Matroska that are compressed** with zlib, or without the bytes that all packets start
   with, are unpacked.
 - **HDR10, HLG and Dolby Vision**: the header says what the file says about them, also if only the first
@@ -77,6 +83,10 @@ A track of sound that you asked for can be missing in it:
   The module looks for these from the start of the file, and gives up before it reaches a limit. A
   sound that starts later than that is left out, with a warning in the report. Raise
   `Limits.ReadBytes` to look further.
+- Its edit list has several parts, and something between them is only there for the decoder, or the times of
+  decoding go back. MP4 in fragments cannot say that. The report has a warning. If the film has such a list,
+  both methods end with the reason `unsupported`. That is also so if the list hides the whole film, or more
+  pictures at its start than [have room there](#pictures-that-are-hidden).
 
 `Part.Refused` counts packets that the muxer did not take, mostly because of a time that cannot be
 right. `Part.Cut` says that the file ended or was damaged in front of the end of the segment. In both
@@ -98,8 +108,25 @@ about the same length, such as 6 seconds: go through the list, and start a new s
 has passed.
 
 The time of a segment in a playlist is the difference of `KeyFrame.Start`. The first segment also has
-all sound before its picture, so count it from the start of the file, which is 0. For MP4,
-`KeyFrame.Start` is the time at which a key frame is decoded, and can be slightly below 0. The list comes from the file, so expect that it is very long, and
+all sound before its picture, so count it from `Part.Start` of the header, and not from its own key frame.
+That is 0, or in MP4 a bit less, because there `KeyFrame.Start` is the time at which a key frame is decoded.
+If you count from elsewhere, a player that begins in the middle moves the film by the difference, and can
+lose the first pictures when it goes back to them.
+
+If an edit list hides the first pictures, `KeyFrame.Start` of their key frames can be some seconds below 0, and
+there can be several of them. The first segment begins with the first one, so let it go on until its time from
+`Part.Start` is long enough.
+
+An edit list can also hide pictures at the end, and their key frames are in the list. Do not start a segment
+at one that is not before `Stream.End` of the film, because nothing of it is shown. Leave some room, such as
+half a second, because `KeyFrame.Start` is a bit earlier than the time at which the picture is shown.
+
+**Sound can go on after the last picture**, such as for the credits. All of it is in the last segment, which can
+then be much longer than the others. Chromium and Firefox play it to the end and keep the last picture,
+and the playlist only needs the right length for it. That is the end of the file, so the longest `Stream.End`
+of the tracks that the segment has.
+
+The list comes from the file, so expect that it is very long, and
 that its times go back or are far apart. In a damaged file, neighbouring key frames can have the same `Time`.
 No segment can start or end at the second one, because the module finds its place by the time. `WriteSegment`
 then returns an error that says so, without a run.
@@ -108,6 +135,37 @@ Store the list as a whole with `Report.Version.ModuleSHA256`, as
 [its page says](key-frames.md#store-a-list), and make all segments and the header with the same module.
 The module does not trust the list. One of another file gives the reason `invalid` or wrong pictures,
 but the run keeps to its limits.
+
+### Pictures that are hidden
+
+An edit list mostly hides a few pictures at the start, because a file was cut between two key frames. They
+are needed to decode the first picture that is shown. Browsers ignore everything before 0, and then also all
+that follows up to the next key frame. So the hidden pictures at the start get times within the first
+millisecond, in their order, and the first one that is not hidden comes 2 milliseconds late. The times at
+which they are decoded are as close together. More than 250 pictures need a bit longer, 4 microseconds for each.
+Chromium and Firefox do not show so short a picture while they play.
+
+All of them have to fit in front of the second picture that is not hidden. There is room for 5,000 pictures
+if a film has 24 in a second, which are more than 3 minutes, but only for about 1,800 if it has 120, and for
+790 if it has 240. Most files have a key frame every few seconds, and hide fewer than that. If only one picture is
+not hidden, and others behind it are, it has to be shown for more than a millisecond.
+
+Three cases are left:
+
+- **If a player stops at 0**, before it plays, it can show the first hidden picture. Start at 0.01 seconds
+  or later to avoid that. Firefox does the same with the original file.
+- **If Safari plays from 0**, it shows the hidden pictures until it has decoded all of them, so the film is very
+  fast for up to a second. With 36 of them nothing was to be seen, and with 245 in 1920x1080 it was. So set
+  `currentTime` to 0.01 when the video has the event `loadedmetadata`, and when somebody goes back to 0. With
+  hls.js, `#EXT-X-START:TIME-OFFSET=0.01,PRECISE=YES` in the playlist does the first of these, but the player
+  that Safari has for HLS does not take it. `currentTime` helped with both in Safari 27.3.
+- **Players that do not use the times of MP4** show the hidden pictures. GStreamer is one, and WebKit on
+  Linux uses it. Each picture then takes its usual length, so the film starts that much later than its sound.
+
+Hidden pictures behind the end are left out. But if one that is shown needs them, they come last, within
+a millisecond in front of the time of the first picture behind the end. The list can end a bit earlier, in the
+middle of a picture. If the sound goes on after that, the last of them stays on the screen. It is mostly the
+picture that comes two or three after the last one that is shown.
 
 ### Key frames that later pictures jump over
 
@@ -136,8 +194,11 @@ the list has, and reads on in requests of 256 KiB.
   a fragment. The module keeps what FFmpeg needs next in each track. Some requests can be made again in
   files with many tracks, above all if their fragments last minutes and you want all of the sounds, and
   in files with more than about 60 chapters. That costs time, and does not change the result.
-- What is read beside the segment is the start of the file, at least 1 second in front of it, and up
-  to `SoundWait` and 1 second more behind it, or until each sound has passed the end.
+- What is read beside the segment is the start of the file, and at least 1 second in front of the segment.
+  Behind it, the module reads until each sound has passed the end, which is mostly at once. **If a sound has
+  ended or has a long gap, the module reads 31 seconds further**, because it cannot know whether the file
+  stores more of that sound there. So leave out a sound that exists for only a part of the film if that costs
+  too much. In an MP4 file without fragments, these are only 4 seconds.
 - **The header of an MP4 file without fragments describes every picture and every packet of sound.**
   FFmpeg needs all of it each time, so a long film costs some megabytes for each segment. If your
   storage is far away, keep the start and the end of the file in a cache.
@@ -198,9 +259,14 @@ Therefore:
 
 ## What is not right yet
 
-- **Edit lists of MP4 are not applied.** Pictures that the original hides, mostly a few at the start, are
-  shown, and everything after them keeps its time.
-- **Sound that is stored later than `SoundWait`** is missing. Raise it for such a file.
+- **Most edit lists with several parts** are refused for a film and leave out a sound, as above. An empty part at
+  the start, which only says that a track begins later, is no problem. A film that only has key frames can also
+  have several parts, with a gap between them or without.
+- **The edit list of MP4 in fragments** only moves the times of its track, as in FFmpeg. What it hides is
+  shown.
+- **If a file needs pictures before its first key frame**, these are left out, as no decoder can show them
+  as they were. An edit list can hide that key frame, so that the file seems to start with such a picture.
+- **Sound that is stored more than 30 seconds late** is missing, or has a step of 1 ms between two segments.
 - **The clock of a recording can start again.** What comes after that is refused or missing. Mostly
   `Part.Refused` is then not 0, but pictures can also be missing without any sign: a segment ends at the
   first key frame that has the time of its end or a later one. If two key frames have the same time and
@@ -212,11 +278,10 @@ Therefore:
 - **Pictures in Matroska** are shown at the right times. But the file does not say when they are decoded, so
   two segments can have a step of 1 ms between the times for that, or a hole if the pictures are not evenly
   spaced.
-- **Sound that is stored very late can have a step of 1 ms between two segments.** Matroska rounds times to
-  that, so each packet lasts until the next one starts. A segment does not wait longer than `SoundWait` to
-  find out when that is.
 - **The times in the fragments of an MP4 file can change their offset in the middle.** FFmpeg then moves
   all pictures when it has read that far, and a segment in front of it does not know of it.
+- **VC-1 in Matroska** is often stored as in AVI, where a file only says when a picture is decoded. The muxer
+  then refuses pictures, and some segments fail. Browsers do not play VC-1.
 - **Encrypted files** end with the reason `unsupported`.
 
 ## Try it in a browser

@@ -25,6 +25,10 @@ type Part struct {
 	// found no packet, if it needs one to describe it. The ID of a track in the MP4 is
 	// the number of its stream plus 1.
 	Tracks Tracks
+	// Start is where the playlist of the film starts, as KeyFrame.Start counts the time. It
+	// is 0, or in MP4 a bit less, because decoding begins before the first picture is shown.
+	// It is the same for the header and all segments.
+	Start time.Duration
 	// Refused counts packets of a segment that the muxer did not take, such as those
 	// with a time that cannot be right. The segment lacks them.
 	Refused int
@@ -59,16 +63,12 @@ type SegmentOptions struct {
 	// first one up to the second one, which is in the next segment. If To is the number
 	// of key frames, the segment goes on to the end of the file. In a damaged file, a key
 	// frame can have the same Time as the one before it. Then no segment can start or end
-	// there.
+	// there. An edit list of an MP4 file can hide the end of the film. Nothing is shown of
+	// a segment that starts there, which is at or behind Stream.End in the facts.
 	From, To int
-	// SoundWait is how much later than its picture the sound can be stored in the file.
-	// Sound that comes even later is missing in the segment. 0 is 3 seconds.
-	SoundWait time.Duration
 }
 
 const (
-	// defaultSoundWait is for SegmentOptions.SoundWait.
-	defaultSoundWait = 3 * time.Second
 	// soundLead is how much earlier than its picture sound can be stored.
 	soundLead = time.Second
 	// fragmentsEach leaves room for the numbers of the fragments of each segment, so
@@ -104,7 +104,8 @@ func (e *Engine) WriteHeader(ctx context.Context, source Source, w io.Writer, op
 // made in any order and on different machines fit together.
 //
 // It has the sound that starts between the times of the two key frames. Times count from
-// the start of the file, as in Facts.
+// the start of the file, as in Facts. The file can store sound up to 30 seconds behind its
+// picture.
 //
 // The module goes to the place that Keys has, and does not read the file from its start.
 // If the list does not belong to the file, the run ends with ReasonInvalid, or the
@@ -172,13 +173,6 @@ func newSegmentRecords(options SegmentOptions) (*records, error) {
 		return nil, errors.New("mediabox: SegmentOptions.Keys are those of another film than Tracks.Film")
 	}
 	tracks.Film = new(keys.Stream)
-	if options.SoundWait < 0 {
-		return nil, errors.New("mediabox: SegmentOptions.SoundWait is negative")
-	}
-	wait := options.SoundWait
-	if wait == 0 {
-		wait = defaultSoundWait
-	}
 	numbers, err := tracks.numbers()
 	if err != nil {
 		return nil, err
@@ -196,7 +190,7 @@ func newSegmentRecords(options SegmentOptions) (*records, error) {
 	}
 	numbers = append(numbers, keys.begin(options.From)...)
 	numbers = append(numbers,
-		from.Time, from.Position, keys.twice(from.Time), soundFrom, toTime, soundTo, wait.Microseconds(),
+		from.Time, from.Position, keys.twice(from.Time), soundFrom, toTime, soundTo,
 		int64(options.From)*fragmentsEach+1)
 	return newPartRecords(wire.JobSegment, tracks, numbers), nil
 }

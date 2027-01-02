@@ -150,6 +150,8 @@ void input_expect_much(void);
 AVStream *film_choose(AVFormatContext *ic, int64_t wanted);
 // Gives the start of the file in microseconds, which the times of the host count from.
 int64_t film_origin(const AVFormatContext *ic);
+// Whether that list has the times at which key frames are shown, and not those of decoding.
+bool film_keys_shown(const AVFormatContext *ic);
 // Gives the time of a key frame as the list of key frames has it, which is that of the index of the
 // format.
 int64_t film_key_time(const AVFormatContext *ic, const AVPacket *packet);
@@ -232,6 +234,32 @@ typedef enum FragmentSource {
 } FragmentSource;
 // Finds the end of each track and stores it in end_us. The result says what led to it.
 FragmentSource fragments_read_end(const AVFormatContext *ic, StreamFacts *facts);
+
+// --- edits.c ---
+
+// What the edit list of a track does, in units of the stream.
+typedef struct Edits {
+    bool hides;   // some packets are only there for the decoder, and have AV_PKT_FLAG_DISCARD
+    bool unclear; // it has several parts that do not simply follow each other
+    // The first time of a packet that is not hidden and of the next such packet, and the first of a
+    // hidden one that is behind all others. INT64_MAX if there is none.
+    int64_t shown_from, shown_next, shown_to;
+    // When the first packet that is not hidden is decoded.
+    int64_t decoded_from;
+    // How many packets are hidden in front of that, in the order of decoding, and how many in front
+    // of shown_from, in the order of showing. More than EDITS_HIDDEN_MAX are counted as one more.
+    int decoded_before, shown_before;
+} Edits;
+// The times of these packets, sorted.
+enum { EDITS_HIDDEN_MAX = 5000 };
+typedef struct HiddenTimes {
+    int64_t decoded[EDITS_HIDDEN_MAX], shown[EDITS_HIDDEN_MAX];
+} HiddenTimes;
+// Gives how many of the sorted times are before this one.
+int edits_count_before(const int64_t *times, int count, int64_t time);
+// Without an edit list that FFmpeg has applied to all packets, nothing is hidden or unclear.
+// The times can be NULL if nobody needs them.
+Edits edits_read(const AVFormatContext *ic, AVStream *st, HiddenTimes *times);
 
 // --- seek.c ---
 

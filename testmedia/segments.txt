@@ -31,16 +31,22 @@ mp4_sample_vvc.mp4 | segment 1 alone | 23 of 24 missing | open group of pictures
 dolby-vision-two-layers.mkv | description of 0 | dolbyvision is <nil> and not {Profile:7 Level:1 Compatibility:6 RPU:true EL:true BL:true} | played as HDR10
 dolby-vision-two-layers.mkv | header of 0 | dolbyvision is <nil> and not {Profile:7 Level:1 Compatibility:6 RPU:true EL:true BL:true} | played as HDR10
 
-# Edit lists are not applied yet, so pictures that the original hides are shown.
-mp4-hidden-start.mp4 | pictures | 36 added | edit list
-mp4_iibbibb_editlist_videoonly.mp4 | pictures | 1 added | edit list
-mp4_sample_edit_list.mp4 | pictures | 9 added | edit list
-mp4_sample_edit_list_only_preroll_sync_sample.mp4 | pictures | 1 added | edit list
+# The last pictures of the film refer to one that is hidden behind its end. So that one has to be there, and
+# is shown for the last millisecond.
+mp4-hidden-end.mp4 | pictures | 1 added | others refer to it
+mp4-hidden-end.mp4 | segment 2 alone | 1 added | others refer to it
+mp4_sample_edit_list.mp4 | pictures | 1 added | others refer to it
 
-# Sound that is stored later than SoundWait allows. The default is 3 s, which finds all up to that and
-# most up to 4 s, and here it is 5 s.
-sound-stored-very-late.mkv | sound 1 | 186 of 938 missing | stored 5 s late
-sound-stored-very-late.mkv | sound 1, times of decoding | leaves a hole of up to 1000 ms | stored 5 s late
+# Fragments cannot say that a part is shown twice or left out.
+mp4-edit-list-in-parts.mp4 | header | unsupported | the edit list has several parts
+mp4-edit-list-hides-between.mp4 | header | unsupported | the edit list has several parts
+mp4-hidden-whole.mp4 | header | unsupported | the edit list shows nothing
+mp4-hidden-fast.mp4 | header | unsupported | no room for 1,200 hidden pictures
+mp4-edit-list-of-sound-in-parts.mp4 | sound 1 | left out | the edit list has several parts
+
+# The file has these gaps.
+sound-stored-very-late-with-a-gap.mkv | sound 1, times of decoding | leaves a hole of up to 15490 ms | 15.5 s without sound
+mp4-edit-list-with-a-gap.mp4 | pictures, times of decoding | leaves a hole of up to 2010 ms | 2 s without a picture
 
 # What MP4 cannot store.
 truehd-packet-without-time.mkv | sound 1 | left out | TrueHD
@@ -57,6 +63,9 @@ eac3-short-packets.mkv | sound 1, times of decoding | do not fit together in 8 p
 # The header has read on until it found packets of this sound, and the facts of the file have not.
 sound-only-in-the-middle.mkv | description of 2 | layout is stereo and not unknown | the sound starts at 13 s
 sound-only-in-the-middle.mkv | description of 3 | layout is stereo and not unknown | the sound starts at 13 s
+sound-stored-very-late-with-a-gap.mkv | description of 1 | profile is LC and not unknown | the sound is stored 7 s late
+sound-stored-very-late-and-ends.mkv | description of 1 | profile is LC and not unknown | the sound is stored 7 s late
+sound-stored-very-late-and-ends.mkv | description of 2 | profile is LC and not unknown | the sound is stored 7 s late
 
 # Pictures are shown at the right times. But Matroska does not say when they are decoded, and for the
 # first one of a segment, that depends on the pictures after it. So the segment before does not know where
@@ -118,4 +127,5 @@ cues-clock-restarts-shifted.mkv | segment 7 alone | 719 of 767 missing, 1 added 
 # before it, so the last one has all three, and only the first can be shown.
 time-comes-again.mkv | pictures | 3 of 6 missing | the times go back
 time-comes-again.mkv | pictures, times of decoding | goes back by up to 2050 ms, leaves a hole of up to 1970 ms | the times go back
+time-comes-again.mkv | segment 3 | begins -4001 ms behind its place in a playlist | the times go back
 time-comes-again.mkv | segment 3 alone | 2 of 5 missing | the times go back

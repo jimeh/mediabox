@@ -26,6 +26,9 @@ each segment when the browser asks for it. For each, it prints how much was read
 what is missing. On the page you can choose another sound, and play a film from two seconds before any
 segment, to see and hear the joint.
 
+**Play the file itself** gives the browser the original file instead of segments. If it does the same with
+that, such as a click when you jump, the segments are not the reason. Few browsers play Matroska.
+
 ## Look for clicks
 
 **Test all films** plays about a second around the first joints of each film, and records the sound that

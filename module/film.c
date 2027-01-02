@@ -26,9 +26,12 @@ int64_t film_origin(const AVFormatContext *ic) {
     return ic->start_time >= -MOMENT_MAX && ic->start_time <= MOMENT_MAX ? ic->start_time : 0;
 }
 
+bool film_keys_shown(const AVFormatContext *ic) {
+    return !input_is(ic, "mov") && !input_is(ic, "avi");
+}
+
 int64_t film_key_time(const AVFormatContext *ic, const AVPacket *packet) {
-    bool shown = !input_is(ic, "mov") && !input_is(ic, "avi");
-    return shown && packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
+    return film_keys_shown(ic) && packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
 }
 
 void film_empty_index(AVStream *st) {

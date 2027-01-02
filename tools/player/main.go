@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -229,10 +231,10 @@ func open(ctx context.Context, engine *mediabox.Engine, source mediabox.Source, 
 	if d := probe.Facts.Duration; d != nil {
 		end = max(end, *d)
 	}
-	f.cuts = cuts(f.keys.Frames, length)
-	f.playlist = playlist(f.keys.Frames, f.cuts, end)
+	f.cuts = cuts(f.keys.Frames, part.Start, length, filmEnd(probe.Facts, f.keys.Stream))
+	f.playlist = playlist(f.keys.Frames, f.cuts, part.Start, end)
 	for _, i := range f.cuts[:len(f.cuts)-1] {
-		about.Starts = append(about.Starts, startOf(f.keys.Frames, i).Seconds())
+		about.Starts = append(about.Starts, (startOf(f.keys.Frames, part.Start, i) - part.Start).Seconds())
 	}
 	f.info, err = json.Marshal(about)
 	return f, err
@@ -255,12 +257,22 @@ func choose(streams []mediabox.Stream, wanted string) ([]int, error) {
 	return nil, fmt.Errorf("stream %q is no sound", wanted)
 }
 
+// filmEnd returns when the film ends, counted from the start of the file as the key frames are.
+func filmEnd(facts mediabox.Facts, film int) time.Duration {
+	if film >= len(facts.Streams) || facts.Streams[film].End == nil {
+		return math.MaxInt64
+	}
+	return *facts.Streams[film].End
+}
+
 // cuts returns the key frames that start a segment, and the number of all key frames. Each
-// segment but the last one has at least the given length.
-func cuts(frames []mediabox.KeyFrame, length time.Duration) []int {
+// segment but the last one has at least the given length. An edit list can hide key frames behind the
+// end of the film, and a segment that starts there would have no picture. Their time can be a bit in
+// front of it, because it is that of decoding.
+func cuts(frames []mediabox.KeyFrame, start, length, end time.Duration) []int {
 	cuts := []int{0}
 	for i, frame := range frames {
-		if frame.Start-frames[cuts[len(cuts)-1]].Start >= max(length, time.Millisecond) {
+		if i > 0 && frame.Start < end-time.Second/2 && frame.Start-startOf(frames, start, cuts[len(cuts)-1]) >= max(length, time.Millisecond) {
 			cuts = append(cuts, i)
 		}
 	}
@@ -268,15 +280,15 @@ func cuts(frames []mediabox.KeyFrame, length time.Duration) []int {
 }
 
 // startOf returns when a segment starts that begins with this key frame. The first one has all sound
-// before its picture, so it starts with the file.
-func startOf(frames []mediabox.KeyFrame, i int) time.Duration {
+// before its picture, so it starts with the playlist.
+func startOf(frames []mediabox.KeyFrame, start time.Duration, i int) time.Duration {
 	if i == 0 {
-		return min(0, frames[0].Start)
+		return start
 	}
 	return frames[i].Start
 }
 
-func playlist(frames []mediabox.KeyFrame, cuts []int, end time.Duration) string {
+func playlist(frames []mediabox.KeyFrame, cuts []int, start, end time.Duration) string {
 	var lines strings.Builder
 	longest := time.Second
 	for i, from := range cuts[:len(cuts)-1] {
@@ -284,12 +296,13 @@ func playlist(frames []mediabox.KeyFrame, cuts []int, end time.Duration) string 
 		if to := cuts[i+1]; to < len(frames) {
 			until = frames[to].Start
 		}
-		length := until - startOf(frames, from)
+		length := until - startOf(frames, start, from)
 		longest = max(longest, length)
 		_, _ = fmt.Fprintf(&lines, "#EXTINF:%.6f,\n%d.m4s\n", length.Seconds(), i)
 	}
+	// The start is behind the pictures that an edit list hides, because Safari shows them otherwise.
 	return fmt.Sprintf("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-PLAYLIST-TYPE:VOD\n"+
-		"#EXT-X-MAP:URI=\"header.mp4\"\n%s#EXT-X-ENDLIST\n", int64(longest.Round(time.Second).Seconds()), &lines)
+		"#EXT-X-START:TIME-OFFSET=0.01,PRECISE=YES\n#EXT-X-MAP:URI=\"header.mp4\"\n%s#EXT-X-ENDLIST\n", int64(longest.Round(time.Second).Seconds()), &lines)
 }
 
 func (l *library) handler() http.Handler {
@@ -310,14 +323,46 @@ func (l *library) handler() http.Handler {
 		body, err := json.Marshal(names)
 		answer(w, "application/json", body, err)
 	})
+	mux.HandleFunc("GET /films/{film}/original", l.original)
 	mux.HandleFunc("GET /films/{film}/{sound}/{name}", l.film)
 	return mux
 }
 
-func (l *library) film(w http.ResponseWriter, r *http.Request) {
+// number returns which file a request is for, and answers it if there is none.
+func (l *library) number(w http.ResponseWriter, r *http.Request) (int, bool) {
 	number, err := strconv.Atoi(r.PathValue("film"))
 	if err != nil || number < 0 || number >= len(l.files) {
 		http.NotFound(w, r)
+		return 0, false
+	}
+	return number, true
+}
+
+// original gives the file as it is, to compare what the browser makes of it.
+func (l *library) original(w http.ResponseWriter, r *http.Request) {
+	number, ok := l.number(w, r)
+	if !ok {
+		return
+	}
+	path := l.files[number].path
+	file, err := os.Open(path)
+	if err != nil {
+		answer(w, "", nil, err)
+		return
+	}
+	defer func() { _ = file.Close() }()
+	kind := map[string]string{
+		".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".mkv": "video/x-matroska", ".webm": "video/webm",
+	}[strings.ToLower(filepath.Ext(path))]
+	w.Header().Set("Content-Type", cmp.Or(kind, "application/octet-stream"))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, "", time.Time{}, file)
+}
+
+func (l *library) film(w http.ResponseWriter, r *http.Request) {
+	number, ok := l.number(w, r)
+	if !ok {
 		return
 	}
 	f, err := l.open(r.Context(), number, r.PathValue("sound"))

@@ -733,10 +733,12 @@ func (r *records) addPartEnd(data []byte) error {
 		return errContent
 	}
 	refused, cut := binary.LittleEndian.Uint64(data), binary.LittleEndian.Uint32(data[8:])
-	if refused > math.MaxInt32 || cut > 1 {
+	start := int64(binary.LittleEndian.Uint64(data[12:]))
+	if refused > math.MaxInt32 || cut > 1 || start > 0 || start < -wire.MaxLead.Microseconds() {
 		return errContent
 	}
 	r.part.Refused, r.part.Cut, r.ended = int(refused), cut == 1, true
+	r.part.Start = time.Duration(start) * time.Microsecond
 	return r.boxes.end()
 }
 

@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"time"
 )
 
 // Version is the version of the protocol, which both sides must share.
@@ -43,9 +44,12 @@ const (
 	// PartStreamSize is the size of the number of one stream in a RecordPart. The first
 	// one is the film, and the others are the sound in the order of their numbers.
 	PartStreamSize = 4
-	// PartEndSize is the size of a RecordPartEnd: how many packets were refused, and 1
-	// if reading failed before the end of the part, else 0.
-	PartEndSize = 12
+	// PartEndSize is the size of a RecordPartEnd: how many packets were refused, 1 if
+	// reading failed before the end of the part, else 0, and where the film starts in
+	// microseconds, which is at most MaxLead before 0.
+	PartEndSize = 20
+	// MaxLead is how much later the times of a track can be in a part.
+	MaxLead = time.Minute
 	// MaxParameters is the largest number of parameters of a job.
 	MaxParameters = 32
 
@@ -135,8 +139,7 @@ const (
 	//     time more than once and else 0, and the time in microseconds from which
 	//     there is sound,
 	//   - the time of the key frame behind the segment, and the time in microseconds
-	//     up to which there is sound,
-	//   - how many microseconds later than that sound can be stored, and
+	//     up to which there is sound, and
 	//   - the number of the first fragment.
 	JobSegment
 )
