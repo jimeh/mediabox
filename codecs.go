@@ -215,10 +215,10 @@ type colours struct {
 var sdr = colours{codes: "01.01.01"} // BT.709
 
 // coloursOf returns what a name says about colours, or false if they do not fit into one. If the header
-// leaves one of them open, they are BT.709, as both standards say.
+// leaves all of them open, they are BT.709, as both standards say.
 func coloursOf(primaries, transfer, matrix uint16, full byte) (colours, bool) {
 	const open = 2
-	if primaries == open || transfer == open || matrix == open {
+	if primaries == open && transfer == open && matrix == open {
 		return colours{sdr.codes, full}, true
 	}
 	return colours{fmt.Sprintf("%02d.%02d.%02d", primaries, transfer, matrix), full}, max(primaries, transfer, matrix) <= 99

@@ -118,7 +118,7 @@ var namedCodecs = []struct {
 
 	{"AV1", false, pictureEntry("av01", mp4Box("av1C", av1C)), "av01.0.08M.10.0.112.01.01.01.0", ""},
 	{"AV1 in SDR", false, pictureEntry("av01", mp4Box("av1C", with(av1C, 2, 0x4c)), mp4Box("colr", []byte("nclx\x00\x01\x00\x01\x00\x01\x00"))), "av01.0.08M.10", ""},
-	{"AV1 whose colours are open", false, pictureEntry("av01", mp4Box("av1C", with(av1C, 2, 0x4c)), mp4Box("colr", with(hdr10, 9, 2))), "av01.0.08M.10", ""},
+	{"AV1 whose colours are open", false, pictureEntry("av01", mp4Box("av1C", with(av1C, 2, 0x4c)), mp4Box("colr", []byte("nclx\x00\x02\x00\x02\x00\x02\x00"))), "av01.0.08M.10", ""},
 	{"AV1 in grey without colours", false, pictureEntry("av01", mp4Box("av1C", []byte{0x81, 0, 0x1c, 0})), "av01.0.00M.08.1.110.01.01.01.0", ""},
 	{"AV1 as 4:4:4 without colours", false, pictureEntry("av01", mp4Box("av1C", []byte{0x81, 1<<5 | 8, 0x40, 0})), "av01.1.08M.10.0.000.01.01.01.0", ""},
 	{"AV1 with 12 bits in the wrong profile", false, pictureEntry("av01", mp4Box("av1C", with(av1C, 2, 0x6c))), "", ""},
@@ -143,7 +143,8 @@ var namedCodecs = []struct {
 
 	{"VP9", false, pictureEntry("vp09", mp4Box("vpcC", vpcC)), "vp09.02.51.10.01.09.16.09.00", ""},
 	{"VP9 in SDR", false, pictureEntry("vp09", mp4Box("vpcC", with(vpcC, 4, 0, 10, 8<<4|2, 1, 1, 1))), "vp09.00.10.08", ""},
-	{"VP9 whose colours are open", false, pictureEntry("vp09", mp4Box("vpcC", with(vpcC, 7, 9, 2, 9))), "vp09.02.51.10", ""},
+	{"VP9 whose colours are open", false, pictureEntry("vp09", mp4Box("vpcC", with(vpcC, 7, 2, 2, 2))), "vp09.02.51.10", ""},
+	{"VP9 with one open colour", false, pictureEntry("vp09", mp4Box("vpcC", with(vpcC, 9, 2))), "vp09.02.51.10.01.09.16.02.00", ""},
 	{"VP9 in full range", false, pictureEntry("vp09", mp4Box("vpcC", with(vpcC, 6, 10<<4|3, 2, 2, 2))), "vp09.02.51.10.01.01.01.01.01", ""},
 	{"VP9 as 4:4:4", false, pictureEntry("vp09", mp4Box("vpcC", with(vpcC, 4, 1, 20, 8<<4|3<<1, 1, 13, 0))), "vp09.01.20.08.03.01.13.00.00", ""},
 	{"VP9 as 4:4:4 in the wrong profile", false, pictureEntry("vp09", mp4Box("vpcC", with(vpcC, 6, 10<<4|3<<1))), "", ""},
