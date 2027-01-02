@@ -74,35 +74,35 @@ func TestPlaylist(t *testing.T) {
 // All sounds are one group, and CODECS has each of their codecs once, or is missing if one has no name. Nothing
 // in a title can end its text, begin a line or name a variable.
 func TestVariants(t *testing.T) {
-	named := func(stream int, title, language, codec string) sound {
-		facts := mediabox.Stream{Index: stream, Language: language, Codec: "x", Audio: &mediabox.Audio{SampleRate: 48000, Channels: 2}}
-		return sound{stream, nameOf(facts, []mediabox.Tag{{Key: "TITLE", Value: title}}), codec, language}
+	named := func(stream int, title, language, codec string, channels int) sound {
+		facts := mediabox.Stream{Index: stream, Language: language, Codec: "x", Audio: &mediabox.Audio{SampleRate: 48000, Channels: channels}}
+		return sound{stream, nameOf(facts, []mediabox.Tag{{Key: "TITLE", Value: title}}), codec, language, channels}
 	}
 	f := &film{
 		picture: mediabox.TrackCodec{Codec: "hvc1.2.4.L150.90", Supplemental: "dvh1.08.06/db1p"},
 		colours: "PQ", rate: 5e6,
 		sounds: []sound{
-			named(1, "A\",URI=\"http://x/\r\n#EXT-X-ENDLIST\u2028{$y}", "en", "mp4a.40.2"),
-			named(2, "Same", "en", "ac-3"),
-			named(4, "Same", "de", "mp4a.40.2"),
-			named(5, "", "", ""),
+			named(1, "A\",URI=\"http://x/\r\n#EXT-X-ENDLIST\u2028{$y}", "en", "mp4a.40.2", 2),
+			named(2, "Same", "en", "ac-3", 6),
+			named(4, "Same", "de", "mp4a.40.2", 6),
+			named(5, "", "", "", 0),
 		},
 	}
 	const one = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sounds",NAME="1: A,URI=http://x/#EXT-X-ENDLIST$y}, en, x, 2 channels, 48000 Hz",DEFAULT=`
-	const two = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sounds",NAME="2: Same, en, x, 2 channels, 48000 Hz",DEFAULT=`
-	const four = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sounds",NAME="4: Same, de, x, 2 channels, 48000 Hz",DEFAULT=`
+	const two = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sounds",NAME="2: Same, en, x, 6 channels, 48000 Hz",DEFAULT=`
+	const four = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sounds",NAME="4: Same, de, x, 6 channels, 48000 Hz",DEFAULT=`
 	const head = "#EXTM3U\n#EXT-X-VERSION:7\n"
 	for numbers, want := range map[string]string{
 		"4,1,2": head +
-			four + `YES,AUTOSELECT=YES,LANGUAGE="de",URI="sound-4/list.m3u8"
-` + one + `NO,AUTOSELECT=YES,LANGUAGE="en",URI="sound-1/list.m3u8"
-` + two + `NO,AUTOSELECT=NO,LANGUAGE="en",URI="sound-2/list.m3u8"
+			four + `YES,AUTOSELECT=YES,LANGUAGE="de",CHANNELS="6",URI="sound-4/list.m3u8"
+` + one + `NO,AUTOSELECT=YES,LANGUAGE="en",CHANNELS="2",URI="sound-1/list.m3u8"
+` + two + `NO,AUTOSELECT=NO,LANGUAGE="en",CHANNELS="6",URI="sound-2/list.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=5000000,CODECS="hvc1.2.4.L150.90,mp4a.40.2,ac-3",SUPPLEMENTAL-CODECS="dvh1.08.06/db1p",VIDEO-RANGE=PQ,AUDIO="sounds"
 picture/list.m3u8
 `,
 		"2,5": head +
-			two + `YES,AUTOSELECT=YES,LANGUAGE="en",URI="sound-2/list.m3u8"
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sounds",NAME="5: x, 2 channels, 48000 Hz",DEFAULT=NO,AUTOSELECT=YES,URI="sound-5/list.m3u8"
+			two + `YES,AUTOSELECT=YES,LANGUAGE="en",CHANNELS="6",URI="sound-2/list.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sounds",NAME="5: x, 0 channels, 48000 Hz",DEFAULT=NO,AUTOSELECT=YES,URI="sound-5/list.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=5000000,VIDEO-RANGE=PQ,AUDIO="sounds"
 picture/list.m3u8
 `,

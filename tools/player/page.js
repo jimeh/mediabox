@@ -306,8 +306,9 @@ async function listen(film, i) {
 
 // Looks at the segments themselves, whatever the browser makes of them.
 async function gapsOf(film, joints) {
+  const folder = folderOf(film); // also if the player changes the sound meanwhile
   const get = async (name) => {
-    const answer = await fetch(folderOf(film) + name);
+    const answer = await fetch(folder + name);
     if (!answer.ok) throw new Error(`No segment: ${(await answer.text()).trim()}`);
     return answer.arrayBuffer();
   };
@@ -319,11 +320,13 @@ async function gapsOf(film, joints) {
 // Returns what is wrong with a film. The gaps count too if the browser cannot play it.
 async function check(number, joints, sound) {
   show(number, tested);
-  const film = await load(tested, number, sound);
+  const film = await load(tested, number, sound), wanted = film.sound;
   const gaps = film.sound && mode.value !== "file" ? await gapsOf(film, joints) : [];
   const text = gaps.length && `GAP in the segments: ${gaps.map((g) => `${g.ms.toFixed(2)} ms at ${g.number}`).join(", ")}`;
   try {
-    return [text, ...(await playJoints(film, joints))].filter(Boolean).join(". ");
+    const heard = await playJoints(film, joints);
+    const other = film.sound !== wanted && `The player chose sound ${film.sound.stream} instead of ${wanted.stream}`;
+    return [text, other, ...heard].filter(Boolean).join(". ");
   } catch (err) {
     throw text ? new Error(`${err.message.replace(/\.$/, "")}. ${text}`) : err;
   }

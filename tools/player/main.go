@@ -192,6 +192,7 @@ type sound struct {
 	Name     string `json:"name"`  // no other sound of the film has the same
 	Codec    string `json:"codec"` // as in TrackCodec, so it can be empty
 	language string
+	channels int
 }
 
 func open(ctx context.Context, engine *mediabox.Engine, source mediabox.Source, length time.Duration) (*film, error) {
@@ -232,7 +233,7 @@ func open(ctx context.Context, engine *mediabox.Engine, source mediabox.Source, 
 			about.Notes = append(about.Notes, fmt.Sprintf("Sound %s is left out: %v", name, err))
 			continue
 		}
-		about.Sounds = append(about.Sounds, sound{i, name, part.codecs[0].Codec, stream.Language})
+		about.Sounds = append(about.Sounds, sound{i, name, part.codecs[0].Codec, stream.Language, stream.Audio.Channels})
 	}
 	f.sounds, f.picture, f.colours = about.Sounds, picture.codecs[0], coloursOf(film.Video)
 
@@ -430,6 +431,9 @@ func (f *film) variants(numbers string) (string, error) {
 		list += fmt.Sprintf("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sounds\",NAME=\"%s\",DEFAULT=%s,AUTOSELECT=%s", s.Name, first, chosen)
 		if s.language != "" {
 			list += fmt.Sprintf(",LANGUAGE=\"%s\"", s.language)
+		}
+		if s.channels > 0 {
+			list += fmt.Sprintf(",CHANNELS=\"%d\"", s.channels)
 		}
 		list += fmt.Sprintf(",URI=\"sound-%d/list.m3u8\"\n", s.Stream)
 		if !slices.Contains(codecs, s.Codec) {
