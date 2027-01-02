@@ -123,15 +123,20 @@ static bool is_wanted(const Part *part, const int64_t *numbers, int index) {
 }
 
 // Finds room for the pictures that are hidden at the start of the film, which is in front of the
-// second other picture. The first one moves, because the hidden ones take its time.
+// second other picture. The first one moves, because the hidden ones take its time. If it is the
+// only one, it has to stay in front of those that are hidden at the end.
 static bool make_room(Part *part) {
     const Edits *edits = &part->edits;
     AVRational unit = part->ic->streams[part->film]->time_base;
     int64_t count = FFMAX(edits->decoded_before, edits->shown_before);
-    int64_t room = edits->shown_next == INT64_MAX
-                       ? INT64_MAX
-                       : av_rescale_q(av_sat_sub64(edits->shown_next, edits->shown_from), unit,
-                                      AV_TIME_BASE_Q);
+    bool alone = edits->shown_next == INT64_MAX;
+    int64_t end = alone ? edits->shown_to : edits->shown_next, room = INT64_MAX;
+    if (end != INT64_MAX)
+        room = av_rescale_q(av_sat_sub64(end, edits->shown_from), unit, AV_TIME_BASE_Q);
+    if (alone && end != INT64_MAX)
+        room = av_sat_sub64(room, HIDDEN_US);
+    if (alone && room <= 0)
+        return false;
     part->behind_us = FFMIN(BEHIND_US, room / 3);
     part->hidden_us = FFMAX(FFMIN(HIDDEN_US, room / 3), count * HIDDEN_STEP_US);
     return !count || (count <= EDITS_HIDDEN_MAX && part->hidden_us + part->behind_us < room);
@@ -750,20 +755,19 @@ static int mux_waiting(Segment *segment, Track *track, int64_t next) {
     track->waiting = NULL;
     if (!packet)
         return 0;
+    int64_t usual = packet->duration > 0 ? packet->duration : track->length;
+    bool known = next != AV_NOPTS_VALUE && packet->dts != AV_NOPTS_VALUE;
+    int64_t length = known ? av_sat_sub64(next, packet->dts) : 0;
+    if (length > 0)
+        track->length = length;
     if (is_early(segment, track, packet->dts, next)) {
         av_packet_free(&packet);
         return 0;
     }
-    int64_t usual = packet->duration > 0 ? packet->duration : track->length;
-    if (next != AV_NOPTS_VALUE && packet->dts != AV_NOPTS_VALUE) {
-        int64_t length = av_sat_sub64(next, packet->dts);
-        if (length > 0 && av_sat_sub64(length, usual) < usual)
-            packet->duration = length;
-        else if (packet->duration <= 0)
-            packet->duration = usual;
-        if (length > 0)
-            track->length = length;
-    }
+    if (length > 0 && av_sat_sub64(length, usual) < usual)
+        packet->duration = length;
+    else if (known && packet->duration <= 0)
+        packet->duration = usual;
     return mux(segment, &packet);
 }
 

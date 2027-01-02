@@ -213,6 +213,9 @@ func pictures(t testing.TB, m medium, stream int, origin time.Duration) []shown 
 
 func milliseconds(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
+// timeless is the time of a packet for which the file has none.
+const timeless = -1e9
+
 // packetsOf returns the packets of each stream that native FFmpeg reads.
 func packetsOf(t testing.TB, m medium, facts *mediabox.Facts) map[int][]shown {
 	t.Helper()
@@ -226,7 +229,7 @@ func packetsOf(t testing.TB, m medium, facts *mediabox.Facts) map[int][]shown {
 		if at == nil {
 			at = p.DTS
 		}
-		s := shown{ms: -1e9, hash: strings.ToLower(strings.TrimPrefix(p.Hash, "MD5:")), hidden: strings.Contains(p.Flags, "D")}
+		s := shown{ms: timeless, hash: strings.ToLower(strings.TrimPrefix(p.Hash, "MD5:")), hidden: strings.Contains(p.Flags, "D")}
 		if base := facts.Streams[p.Stream].TimeBase; at != nil {
 			s.ms = float64(*at)*1000*float64(base.Num)/float64(base.Den) - milliseconds(origin)
 		}
@@ -309,7 +312,8 @@ func seen(all, original []shown) []shown {
 // of the file. Firefox loses pictures if one of them is there.
 func heard(original []shown) []shown {
 	first := 0
-	for first+1 < len(original) && original[first].ms+original[first+1].ms < -0.01 {
+	for first+1 < len(original) && original[first].ms != timeless && original[first+1].ms != timeless &&
+		original[first].ms+original[first+1].ms < -0.01 {
 		first++
 	}
 	return original[first:]

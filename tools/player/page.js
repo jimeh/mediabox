@@ -20,14 +20,16 @@ function say(text) {
 // --- playing ---
 
 // Gives a film to one of the two videos, from segments or as the file is. The result has a promise that
-// fails if it cannot be played.
+// fails if it cannot be played. A browser may play a file of which there are no segments.
 async function load(player, number, sound, original = false) {
   close();
   const turn = ++turns;
   const folder = `films/${number}/${sound}/`;
   const answer = await fetch(`${folder}info.json`);
-  if (!answer.ok) throw new Error(`No segments: ${(await answer.text()).trim()}`);
-  const film = { number, player, folder, ...(await answer.json()) };
+  const problem = answer.ok ? "" : `No segments: ${(await answer.text()).trim()}`;
+  if (problem && !original) throw new Error(problem);
+  const info = problem ? { starts: [], sounds: [], sound: -1, notes: [problem] } : await answer.json();
+  const film = { number, player, folder, ...info };
   if (turn !== turns) throw new Error("Stopped");
   film.failed = new Promise((_, fail) => {
     film.fail = (text) => {
@@ -120,8 +122,8 @@ setInterval(() => {
   if (!now) return;
   const at = now.starts.findLastIndex((_, i) => startOf(now, i) <= now.player.currentTime);
   const { droppedVideoFrames, totalVideoFrames } = now.player.getVideoPlaybackQuality();
-  state.textContent = `Segment ${Math.max(at, 0)} of 0 to ${now.starts.length - 1}, ` +
-    `${droppedVideoFrames} of ${totalVideoFrames} pictures dropped`;
+  const place = now.starts.length ? `Segment ${Math.max(at, 0)} of 0 to ${now.starts.length - 1}, ` : "";
+  state.textContent = `${place}${droppedVideoFrames} of ${totalVideoFrames} pictures dropped`;
 }, 1000);
 
 // --- testing ---

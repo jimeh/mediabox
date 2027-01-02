@@ -147,7 +147,8 @@ Chromium and Firefox do not show so short a picture while they play.
 
 All of them have to fit in front of the second picture that is not hidden. There is room for 5,000 pictures
 if a film has 24 in a second, which are more than 3 minutes, but only for about 1,800 if it has 120, and for
-790 if it has 240. Most files have a key frame every few seconds, and hide fewer than that.
+790 if it has 240. Most files have a key frame every few seconds, and hide fewer than that. If only one picture is
+not hidden, and others behind it are, it has to be shown for more than a millisecond.
 
 Three cases are left:
 
@@ -157,7 +158,7 @@ Three cases are left:
   fast for up to a second. With 36 of them nothing was to be seen, and with 245 in 1920x1080 it was. So set
   `currentTime` to 0.01 when the video has the event `loadedmetadata`, and when somebody goes back to 0. With
   hls.js, `#EXT-X-START:TIME-OFFSET=0.01,PRECISE=YES` in the playlist does the first of these, but the player
-  that Safari has for HLS does not take it.
+  that Safari has for HLS does not take it. `currentTime` was only tested with hls.js there.
 - **Players that do not use the times of MP4** show the hidden pictures. GStreamer is one, and WebKit on
   Linux uses it. Each picture then takes its usual length, so the film starts that much later than its sound.
 

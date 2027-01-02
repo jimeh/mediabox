@@ -91,7 +91,7 @@ static Options options;
 typedef struct Source {
     int stream, size;
     int64_t pts, dts, pos;
-    int64_t duration; // what the file says, which can be wrong by 1
+    int64_t duration; // what the file says, which can be wrong by 1, or 0 if it says nothing
     bool key, hidden;
     int next; // packet of the same stream, or 0
 } Source;
@@ -233,6 +233,16 @@ static int64_t length_of(const Source *packet) {
     return length >= LENGTH_MIN && length <= LENGTH_MAX ? length : 0;
 }
 
+// Whether the length of a packet can be known: from the file, or from the packet before it.
+static bool tells_length(const Source *packet) {
+    if (packet->duration)
+        return true;
+    for (const Source *other = packet; other-- > film.packets && result == &whole;)
+        if (other->stream == packet->stream)
+            return length_of(packet) < 2 * length_of(other);
+    return false;
+}
+
 static int compare(const void *a, const void *b) {
     int64_t one = *(const int64_t *)a, other = *(const int64_t *)b;
     return (one > other) - (one < other);
@@ -296,8 +306,8 @@ static void set_lengths(void) {
         Source *packet = &film.packets[i];
         if (options.flags & WILD)
             packet->duration = (int64_t)((uint64_t)packet->size << packet->size % 64);
-        else if (packet->stream != film_stream() && length_of(packet))
-            packet->duration = length_of(packet) + packet->size / 16 % 3 - 1;
+        else if (packet->stream != film_stream() && length_of(packet) && packet->size / 16 % 4 < 3)
+            packet->duration = length_of(packet) + packet->size / 16 % 4 - 1;
     }
 }
 
@@ -394,7 +404,8 @@ static int64_t first_shown_dts(void) {
     return 0;
 }
 
-// Gives how many microseconds are between the first two pictures that are not hidden.
+// Gives how many microseconds are between the first two pictures that are not hidden. If there is
+// only one, those that are hidden behind it begin a millisecond before their time.
 static int64_t first_room_us(void) {
     int64_t next = INT64_MAX;
     for (int i = 0; i < film.count; i++) {
@@ -402,7 +413,14 @@ static int64_t first_room_us(void) {
         if (packet->stream == film_stream() && !packet->hidden && packet->pts > film.shown_from)
             next = FFMIN(next, packet->pts);
     }
+    if (next == INT64_MAX && film.shown_to != INT64_MAX)
+        next = film.shown_to - 1;
     return next == INT64_MAX ? INT64_MAX : (next - film.shown_from) * 1000;
+}
+
+// Whether the header cannot be written, because of the edit list of the film.
+static bool is_refused(void) {
+    return is_unclear(film_stream()) || (hides(film_stream()) && first_room_us() <= 0);
 }
 
 static int64_t expected_behind_us(void) {
@@ -886,7 +904,8 @@ int av_write_frame(AVFormatContext *oc, AVPacket *packet) {
         check(fake.held_bytes - packet->size <= FRAGMENT_MAX, "the muxer holds too much");
         check_times(packet);
         const Source *source = &film.packets[number];
-        if (is_healthy() && source->stream != film_stream() && length_of(source))
+        if (is_healthy() && source->stream != film_stream() && length_of(source) &&
+            tells_length(source))
             check(packet->duration == length_of(source), "the sound does not fit together");
         result->count[number]++;
         result->pts[number] = packet->pts;
@@ -958,8 +977,8 @@ static void run_header(const int64_t *numbers) {
     to_time = NOT_SET;
     unit = (AVRational){0};
     int err = header_run(0, numbers);
-    if (is_healthy() && is_unclear(film_stream()))
-        check(err == AVERROR(ENOTSUP), "a list with several parts is not refused");
+    if (is_healthy() && is_refused())
+        check(err == AVERROR(ENOTSUP), "a list that has no place in fragments is not refused");
     check(err <= 0 && (err < 0 || fake.ended || fake.over), "it does not say how it ended");
     check(err < 0 || !fake.over, "it does not end when the host does");
     bool tells = err >= 0 && options.flags & HDR && is_healthy() && film.first >= 0;
@@ -1020,10 +1039,7 @@ static void check_picture(int number) {
     check(packet->dts >= first_shown_dts() ? dts == expected_time(packet->dts)
                                            : dts >= expected_time(start_of_film()) && dts < begin,
           "a picture is decoded at a wrong time");
-    // A film that only shows one picture for a millisecond has no room for what is hidden on both
-    // sides.
-    bool has_room = film.shown_to > film.shown_from + 1;
-    const Source *other = has_room ? next_of(packet) : NULL;
+    const Source *other = next_of(packet);
     for (int i = 0; i < 2 * HELD_MAX && other; i++, other = next_of(other))
         if (whole.count[other - film.packets])
             check((packet->pts < other->pts) == (pts < whole.pts[other - film.packets]),
@@ -1129,7 +1145,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         for (int i = NUMBER_BEGIN; i <= NUMBER_OF_FRAGMENT; i++)
             numbers[i] = i < film.count ? film.packets[i].pts : NOT_SET;
         run_segment(numbers);
-    } else if (film.key_count && !is_unclear(film_stream())) {
+    } else if (film.key_count && !is_refused()) {
         run_segments(numbers);
     }
     free((void *)film.header);
