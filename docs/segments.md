@@ -158,7 +158,7 @@ Three cases are left:
   fast for up to a second. With 36 of them nothing was to be seen, and with 245 in 1920x1080 it was. So set
   `currentTime` to 0.01 when the video has the event `loadedmetadata`, and when somebody goes back to 0. With
   hls.js, `#EXT-X-START:TIME-OFFSET=0.01,PRECISE=YES` in the playlist does the first of these, but the player
-  that Safari has for HLS does not take it. `currentTime` was only tested with hls.js there.
+  that Safari has for HLS does not take it. `currentTime` helped with both in Safari 27.3.
 - **Players that do not use the times of MP4** show the hidden pictures. GStreamer is one, and WebKit on
   Linux uses it. Each picture then takes its usual length, so the film starts that much later than its sound.
 
