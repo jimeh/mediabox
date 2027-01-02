@@ -237,9 +237,9 @@ static int64_t length_of(const Source *packet) {
 static bool tells_length(const Source *packet) {
     if (packet->duration)
         return true;
-    for (const Source *other = packet; other-- > film.packets && result == &whole;)
-        if (other->stream == packet->stream)
-            return length_of(packet) < 2 * length_of(other);
+    for (int i = (int)(packet - film.packets) - 1; i >= 0 && result == &whole; i--)
+        if (film.packets[i].stream == packet->stream)
+            return length_of(packet) < 2 * length_of(&film.packets[i]);
     return false;
 }
 

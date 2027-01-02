@@ -254,7 +254,7 @@ func compare(want, got []shown) []string {
 		}
 		places[s.hash] = at[1:]
 		// The times are those that the file has, and only rounded to the unit of the track.
-		if off := s.ms - at[0]; max(off, -off) > 0.1 {
+		if off := s.ms - at[0]; at[0] != timeless && max(off, -off) > 0.1 {
 			if moved++; max(off, -off) > max(most, -most) {
 				most = off
 			}
