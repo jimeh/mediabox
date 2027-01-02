@@ -94,28 +94,6 @@ static int send_tracks(const Part *part) {
     return mediabox_record(RECORD_PART, record, length) < 0 ? AVERROR_EXIT : 0;
 }
 
-static void add_codecs(const Track *track, int index) {
-    CodecNames names = codecs_name(track->out->codecpar);
-    json_open(NULL, '{');
-    json_int("index", index);
-    json_name("codec", names.codec);
-    json_name("supplemental", names.supplemental);
-    json_close('}');
-}
-
-// Sends the names of the codecs, in the order of send_tracks().
-static int send_codecs(const Part *part) {
-    json_begin();
-    json_open("tracks", '[');
-    if (!part->no_film)
-        add_codecs(&part->tracks[part->film], part->film);
-    for (int i = 0; i < part->track_count; i++)
-        if (part->tracks[i].out && i != part->film)
-            add_codecs(&part->tracks[i], i);
-    json_close(']');
-    return json_send(RECORD_CODECS);
-}
-
 // The start is that of the film in the result, as the times of the list of key frames count it.
 static int send_end(const Part *part, int64_t refused, bool cut) {
     const Track *film = &part->tracks[part->film];
@@ -551,8 +529,6 @@ int header_run(uint64_t extension, const int64_t *numbers) {
         err = add_described(part, kept);
     if (err >= 0)
         err = send_tracks(part);
-    if (err >= 0)
-        err = send_codecs(part);
     if (err >= 0)
         err = output_begin_header(part->oc);
     for (int i = 0; i < part->track_count && err >= 0; i++)

@@ -529,10 +529,10 @@ KEYS = {
 # --- segment.c: its Options, its Items, and then the header of the film and its first picture ---
 
 WILD, UNEVEN, HIGH_444, DAMAGED_END, NOT_FOUND, ENDS_EARLY, HDR, HIDDEN_SOUND = (1 << i for i in range(8))
-CHANGES, ONE_EARLY, FAST, JOINED, NO_FILM, DOLBY = (1 << i for i in range(8, 14))
+CHANGES, ONE_EARLY, FAST, JOINED, NO_FILM = (1 << i for i in range(8, 13))
 IN_MATROSKA, IN_SAMPLES, IN_FRAGMENTS, IN_ANOTHER = range(4)
-H264, HEVC, AV1, VP9 = range(4)
-AAC, AC3, EAC3, FLAC, TRUEHD, MP3, OPUS = range(7)
+H264, HEVC, AV1 = range(3)
+AAC, AC3, EAC3, FLAC, TRUEHD = range(5)
 KEY_PICTURE, EARLIER_ONES, SAME_BLOCK = 4, 8, 32
 
 
@@ -571,7 +571,6 @@ def unit(data):
 
 
 HEVC_HEAD = b"\1" + bytes(20) + b"\3\0"
-HEVC_MAIN_10 = b"\1\2\x20\0\0\0\x90\0\0\0\0\0\x96" + bytes(8) + b"\3\0"
 HEVC_SETS = b"".join(unit(bytes([kind << 1, 1]) + b"set") for kind in (32, 33, 34, 39, 1))
 AVC_HEAD = b"\1\xf4\0\x1f\3\0\0"
 X264_NOTE = unit(b"\6\5\xff\x10" + b"u" * 16 + b"x264 - core 148") + unit(b"\x65picture")
@@ -651,10 +650,9 @@ SEGMENT = {
     "muxer-has-no-memory": part(fails_at=20, error=2),
     "run-ends": part(records=1),
     "run-ends-at-the-end": part(records=2),
-    "run-ends-at-the-end-of-the-header": part(records=3),
     "damaged-end": part(flags=DAMAGED_END),
     "another-place": part(flags=NOT_FOUND),
-    "no-film": part(flags=NO_FILM, codecs=(H264, AAC, MP3, OPUS)),
+    "no-film": part(flags=NO_FILM),
     "no-film-in-samples": part(IN_SAMPLES, flags=NO_FILM | HIDDEN_SOUND, hidden=(9, 3), edits=2),
     "no-film-in-fragments": part(IN_FRAGMENTS, flags=NO_FILM, late=250, items=thing(KEY_PICTURE) * 90),
     "no-film-and-no-sound": part(flags=NO_FILM, wanted=0),
@@ -674,15 +672,6 @@ SEGMENT = {
     "no-film-in-anything": part(
         flags=WILD | NO_FILM, items=b"".join(thing(i * 29 % 256, i * 7 % 64, i * 997 - 9999) for i in range(40))
     ),
-    "name-of-hevc": part(codecs=(HEVC, AAC, AC3, EAC3), head=HEVC_MAIN_10, picture=HEVC_SETS),
-    "name-of-dolby-vision": part(
-        codecs=(HEVC, AAC, AC3, EAC3), head=HEVC_MAIN_10, picture=HEVC_SETS, flags=DOLBY, start=8 | 7 << 4 | 1 << 10
-    ),
-    "name-of-dolby-vision-alone": part(
-        codecs=(HEVC, AAC, AC3, EAC3), head=HEVC_MAIN_10, picture=HEVC_SETS, flags=DOLBY, start=5 | 7 << 4
-    ),
-    "name-of-vp9": part(codecs=(VP9, AAC, AC3, EAC3)),
-    "name-of-vp9-without-a-profile": part(codecs=(VP9, AAC, AC3, EAC3), error=1),
     "anything": part(flags=WILD, items=b"".join(thing(i * 29 % 256, i * 7 % 64, i * 997 - 9999) for i in range(40))),
     "nothing": part(items=b""),
 }

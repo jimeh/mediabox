@@ -99,12 +99,11 @@ const (
 // RecordKind says what a record describes.
 type RecordKind uint8
 
-// The first six and RecordCodecs are objects of JSON, and the others are binary. RecordTimeBase,
+// The first six are objects of JSON, and the others are binary. RecordTimeBase,
 // RecordKeyFramesFrom, RecordPartEnd, and each packet, key frame or stream in
 // RecordPackets, RecordKeyFrames and RecordPart have fixed sizes. RecordCodecHeader
 // has a head and then a part of the header, or nothing if there is none or if it is
-// left out. RecordMedia has the next bytes of MP4, between RecordPart and RecordPartEnd.
-// RecordCodecs is there too, once for a header, with the name of each codec in it.
+// left out. RecordMedia has the next bytes of MP4, between the other two of a part.
 const (
 	RecordFile RecordKind = iota + 1
 	RecordStream
@@ -120,7 +119,6 @@ const (
 	RecordPart
 	RecordMedia
 	RecordPartEnd
-	RecordCodecs
 )
 
 // Job is what the module shall do.

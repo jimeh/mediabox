@@ -1412,6 +1412,12 @@ for name, rate, codec in [
     GROUPS["segments"][name] = partial(other_sound, name, rate, codec)
 
 
+@group("segments")
+def film_not_for_mp4():
+    """MP4 has no name for the codec of the film, and can store its sound."""
+    ff(*picture(6, "320x180"), *sound(6), "-c:v", "msmpeg4", "-g", 48, "-c:a", "aac", out("film-not-for-mp4.mkv"))
+
+
 @group("hostile")
 def flac_without_description():
     """The muxer stops in the middle of the header, and does not say so."""

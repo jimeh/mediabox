@@ -5,7 +5,9 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -131,7 +133,7 @@ func TestSoundWithoutFilm(t *testing.T) {
 			only.NoFilm = true
 			alone, aloneSegments := makeWith(t, m, only, keys, cuts)
 			if with.part == nil {
-				// Without the film, it does not matter that MP4 cannot describe the film.
+				// Without the film, it does not matter that MP4 cannot store it, see the test of that below.
 				t.Logf("sound %d has no header with the film, and without it %q", stream, alone.report.Reason)
 				continue
 			}
@@ -254,131 +256,39 @@ func TestEmptySegments(t *testing.T) {
 	}
 }
 
+// The film is in a codec that MP4 cannot store, so there is no header or segment with it. Without the
+// film, its sound has both.
+func TestSoundOfFilmThatCannotBeStored(t *testing.T) {
+	m := find(t, "segments", "film-not-for-mp4.mkv")
+	keys, _ := keyFrames(t, m, mediabox.Native, nil)
+	if len(keys.Frames) < 2 {
+		t.Fatalf("the film has %d key frames", len(keys.Frames))
+	}
+	for _, noFilm := range []bool{false, true} {
+		tracks := mediabox.Tracks{NoFilm: noFilm, Sound: []int{1}}
+		header, part, headerReport, _ := writeHeader(t, m, mediabox.Native, tracks)
+		segment, _, segmentReport, _ := writeSegment(t, m, mediabox.Native, mediabox.SegmentOptions{Tracks: tracks, Keys: keys, To: 1})
+		want := mediabox.ReasonUnsupported
+		if noFilm {
+			want = ""
+		}
+		if headerReport.Reason != want || segmentReport.Reason != want {
+			t.Errorf("without the film %v: the header ends with %q and the segment with %q, want %q",
+				noFilm, headerReport.Reason, segmentReport.Reason, want)
+		}
+		if (len(header) > 0) != noFilm || (len(segment) > 0) != noFilm {
+			t.Errorf("without the film %v: the header has %d bytes and the segment %d", noFilm, len(header), len(segment))
+		}
+		if noFilm && (part == nil || !slices.Equal(part.Codecs, []mediabox.TrackCodec{{Stream: 1, Codec: "mp4a.40.2"}})) {
+			t.Errorf("the part is %+v", part)
+		}
+	}
+}
+
 // --- the names of codecs ---
 
-// entryOf returns the name of the sample entry of a track, and the boxes in it.
-func entryOf(t *testing.T, header []byte, stream int) (string, map[string][]byte) {
-	t.Helper()
-	j := &joined{t: t}
-	var name string
-	found := map[string][]byte{}
-	var visit func(kind string, body []byte)
-	visit = func(kind string, body []byte) {
-		switch kind {
-		case "mdia", "minf", "stbl":
-			j.inside(body, visit)
-		case "stsd":
-			j.inside(body[8:], func(kind string, body []byte) {
-				name = kind
-				fixed := 28 // of a sound, and of a picture
-				if slices.Contains([]string{"avc1", "hvc1", "hev1", "dvh1", "av01", "vp09", "mp4v", "vvc1"}, kind) {
-					fixed = 78
-				}
-				if !slices.Contains([]string{"avc1", "hvc1", "dvh1", "av01", "vp09", "mp4a"}, kind) {
-					return // nothing in the others is looked at
-				}
-				j.inside(body[fixed:], func(kind string, body []byte) { found[kind] = body })
-			})
-		}
-	}
-	j.inside(trackBox(t, header, stream), visit)
-	return name, found
-}
-
-// nameOf makes the names of a codec from the boxes that the muxer wrote, as RFC 6381 and the standard
-// of each codec say. A box that lacks something gives none.
-func nameOf(entry string, in map[string][]byte) (codec, supplemental string) {
-	dolby := func(name string, profile int) string {
-		for _, kind := range []string{"dvcC", "dvvC"} {
-			b := in[kind]
-			if len(b) < 5 || int(b[2]>>1) != profile {
-				continue
-			}
-			level, compatible := int(b[2]&1)<<5|int(b[3]>>3), b[4]>>4
-			if brand := map[byte]string{1: "/db1p", 2: "/db2g", 4: "/db4h"}[compatible]; brand != "" || profile == 5 {
-				return fmt.Sprintf("%s.%02d.%02d%s", name, profile, level, brand)
-			}
-		}
-		return ""
-	}
-	switch entry {
-	case "avc1":
-		if b := in["avcC"]; len(b) > 3 {
-			codec = fmt.Sprintf("avc1.%02x%02x%02x", b[1], b[2], b[3])
-		}
-	case "dvh1":
-		codec = dolby("dvh1", 5)
-	case "hvc1":
-		b := in["hvcC"]
-		if len(b) < 23 {
-			return "", ""
-		}
-		flags, tier := uint32(0), 'L'
-		for i := range 32 {
-			flags |= uint32(b[2+i/8]>>(7-i%8)&1) << i
-		}
-		if b[1]&0x20 != 0 {
-			tier = 'H'
-		}
-		codec = fmt.Sprintf("hvc1.%s%d.%X.%c%d", []string{"", "A", "B", "C"}[b[1]>>6], b[1]&31, flags, tier, b[12])
-		for _, limit := range bytes.TrimRight(b[6:12], "\x00") {
-			codec += fmt.Sprintf(".%X", limit)
-		}
-		supplemental = dolby("dvh1", 8)
-	case "av01":
-		if b := in["av1C"]; len(b) >= 4 {
-			tier, depth := 'M', 8+int(b[2]>>6&1)*2+int(b[2]>>5&1)*2
-			if b[2]>>7 != 0 {
-				tier = 'H'
-			}
-			codec = fmt.Sprintf("av01.%d.%02d%c.%02d", b[1]>>5, b[1]&31, tier, depth)
-		}
-		supplemental = dolby("dav1", 10)
-	case "vp09":
-		if b := in["vpcC"]; len(b) >= 7 {
-			codec = fmt.Sprintf("vp09.%02d.%02d.%02d", b[4], b[5], b[6]>>4)
-		}
-	case "mp4a":
-		object, description := objectOf(in["esds"])
-		switch {
-		case object == 0x40 && len(description) >= 2:
-			kind := int(description[0] >> 3)
-			if kind == 31 {
-				kind = 32 + int(binary.BigEndian.Uint16(description)>>5&63)
-			}
-			codec = fmt.Sprintf("mp4a.40.%d", kind)
-		case object == 0x6B || object == 0x69:
-			codec = fmt.Sprintf("mp4a.%X", object)
-		}
-	case "ac-3", "ec-3", "Opus", "fLaC":
-		codec = entry
-	}
-	return codec, supplemental
-}
-
-// objectOf returns the type of object in an esds, and the description of the decoder.
-func objectOf(esds []byte) (object byte, description []byte) {
-	skip := func(b []byte, tag byte, head int) []byte {
-		if len(b) == 0 || b[0] != tag {
-			return nil
-		}
-		at := 1
-		for at < len(b) && b[at]&0x80 != 0 {
-			at++
-		}
-		return b[min(at+1+head, len(b)):]
-	}
-	if len(esds) < 4 {
-		return 0, nil
-	}
-	decoder := skip(skip(esds[4:], 3, 3), 4, 0)
-	if len(decoder) < 13 {
-		return 0, nil
-	}
-	return decoder[0], skip(decoder[13:], 5, 0)
-}
-
-// Names that were compared by hand with what ffprobe says about the file.
+// Names that were made by hand from what ffprobe says about the file, and from the bytes of its
+// codec headers.
 var codecNames = map[string][]string{
 	"h264-444-old-x264.mkv":                {"avc1.f4001e", "mp4a.40.2"},
 	"h264-mp3.mkv":                         {"avc1.64001e", "mp4a.6B"},
@@ -386,17 +296,97 @@ var codecNames = map[string][]string{
 	"vp9-vorbis.webm":                      {"vp09.00.11.08", ""},
 	"av1-opus.mp4":                         {"av01.0.00M.08", "Opus"},
 	"ts_sample_h265.ts":                    {"hvc1.1.6.L90.90"},
+	"ts-two-programmes.ts":                 {"avc1.640015", "mp4a.6B", "mp4a.6B"}, // the sound is MP2
+	"sound-ends-early.mkv":                 {"avc1.42c029", "fLaC", "ac-3", "ec-3", "mp4a.40.2"},
+	"mp4_hlg10-color-test.mp4":             {"hvc1.2.4.L153", "mp4a.40.2"},
+	"mp4_hdr10-av1.mp4":                    {"av01.0.31M.10.0.110.09.16.09.0", "mp4a.40.2"},
+	"mkv_sample_av1.mkv":                   {"av01.0.05M.10.0.110.09.18.09.0"},
 	"Test-Jellyfin-1080p-AV1-HDR10-3M.mp4": {"av01.0.09M.10.0.111.09.16.09.0"},
 	"Test-Jellyfin-1080p-DV-P5.mp4":        {"dvh1.05.05"},
 	"Test-Jellyfin-1080p-DV-P8.1.mp4":      {"hvc1.2.4.L123.B0 dvh1.08.05/db1p"},
 	"Test-Jellyfin-1080p-DV-P8.4.mp4":      {"hvc1.2.4.L123.B0 dvh1.08.05/db4h"},
 }
 
-// The names of the codecs are those that the muxer's own boxes say.
+// The profiles of FFmpeg, as the numbers that the standards give them.
+var profileNumbers = map[string]map[string]string{
+	"h264": {
+		"Constrained Baseline": "42", "Baseline": "42", "Main": "4d", "Extended": "58", "High": "64",
+		"High 10": "6e", "High 4:2:2": "7a", "High 4:4:4 Predictive": "f4",
+	},
+	"hevc": {"Main": "1", "Main 10": "2", "Main Still Picture": "3", "Rext": "4"},
+	"av1":  {"Main": "0", "High": "1", "Professional": "2"},
+	"vp9":  {"Profile 0": "00", "Profile 1": "01", "Profile 2": "02", "Profile 3": "03"},
+	// A file may only say LC, and that there is more is then first seen in the packets.
+	"aac": {"Main": "1", "LC": "2", "SSR": "3", "LTP": "4", "HE-AAC": "(2|5)", "HE-AACv2": "(2|5|29)", "xHE-AAC": "42"},
+}
+
+// nameFrom returns an expression for the names that fit to what ffprobe says about a stream. What it
+// does not know, such as when the sound is stored late, can be anything.
+func nameFrom(s probedStream) (codec, supplemental string) {
+	profile, known := profileNumbers[s.Codec][s.Profile]
+	if !known {
+		profile = "[0-9a-f]+"
+	}
+	level, depth := "[0-9a-f]+", "08"
+	if s.Level != nil && *s.Level > 0 {
+		level = fmt.Sprintf("%02d", *s.Level)
+		if s.Codec == "h264" {
+			level = fmt.Sprintf("%02x", *s.Level)
+		}
+	}
+	if digits := regexp.MustCompile(`p(10|12)le$`).FindStringSubmatch(s.PixelFormat); digits != nil {
+		depth = digits[1]
+	}
+	for _, side := range s.Side {
+		if side.Type != "DOVI configuration record" {
+			continue
+		}
+		brand := map[int]string{1: "db1p", 2: "db2g", 4: "db4h"}[side.Compatibility]
+		switch {
+		case s.Codec == "hevc" && side.Profile == 5:
+			return fmt.Sprintf(`dvh1\.05\.%02d`, side.Level), ""
+		case s.Codec == "hevc" && side.Profile == 8 && brand != "":
+			supplemental = fmt.Sprintf(`dvh1\.08\.%02d/%s`, side.Level, brand)
+		case s.Codec == "av1" && side.Profile == 10 && brand != "":
+			supplemental = fmt.Sprintf(`dav1\.10\.%02d/%s`, side.Level, brand)
+		}
+	}
+	switch s.Codec {
+	case "h264":
+		codec = fmt.Sprintf(`avc1\.%s[0-9a-f]{2}%s`, profile, level)
+	case "hevc":
+		codec = fmt.Sprintf(`hvc1\.%s\.[0-9A-F]+\.[LH]%s(\.[0-9A-F]+)*`, profile, level)
+	case "av1":
+		codec = fmt.Sprintf(`av01\.%s\.%s[MH]\.%s(\.[01]\.[01]{2}[0-3](\.[0-9]{2}){3}\.[01])?`, profile, level, depth)
+	case "vp9": // ffprobe does not know its level
+		codec = fmt.Sprintf(`vp09\.%s\.[1-6][0-2]\.%s`, profile, depth)
+	case "aac":
+		codec = `mp4a\.40\.` + profile
+	case "mp2", "mp3":
+		codec = `mp4a\.69`
+		if number(s.SampleRate) > 24000 {
+			codec = `mp4a\.6B`
+		}
+	case "ac3":
+		codec = "ac-3"
+	case "eac3":
+		codec = "ec-3"
+	case "opus":
+		codec = "Opus"
+	case "flac":
+		codec = "fLaC"
+	}
+	return codec, supplemental
+}
+
+// The names of the codecs have the numbers that ffprobe finds in the file, which reads it on its own.
 func TestCodecNames(t *testing.T) {
+	_, err := os.Stat(ffprobe)
+	canAsk := err == nil
+	// Native FFmpeg cannot open these, see TestSegments.
+	closed := []string{"fragments-cut-off-in-a-head.mp4", "fragments-damaged-head-hidden.mp4"}
 	each(t, media(t, "small", "files", "long", "keys", "segments", "public"), func(t *testing.T, m medium) {
-		probed, _ := probe(t, m, mediabox.Native)
-		header, part, report, err := writeHeader(t, m, mediabox.Native, everySound)
+		_, part, report, err := writeHeader(t, m, mediabox.Native, everySound)
 		if err != nil {
 			if report.Reason == mediabox.ReasonProtocol {
 				t.Fatalf("%v, %+v", err, report)
@@ -404,26 +394,24 @@ func TestCodecNames(t *testing.T) {
 			t.Skipf("it has no header: %v", report.Reason)
 		}
 		var names []string
-		for i, stream := range append([]int{*part.Tracks.Film}, part.Tracks.Sound...) {
-			got := part.Codecs[i]
-			entry, in := entryOf(t, header, stream)
-			want := mediabox.TrackCodec{Stream: stream}
-			want.Codec, want.Supplemental = nameOf(entry, in)
-			if probed.Facts.Streams[stream].Codec == "mp2" {
-				want.Codec = "" // the muxer writes the type of MP3, which browsers would believe
-			}
-			// The name of AV1 can go on with its colours, which are not in the fixed part of its box.
-			if entry == "av01" && strings.HasPrefix(got.Codec, want.Codec+".") {
-				want.Codec = got.Codec
-			}
-			if got != want {
-				t.Errorf("the codec of %s is %+v, and the header says %+v", entry, got, want)
-			}
-			names = append(names, strings.TrimSpace(got.Codec+" "+got.Supplemental))
+		for _, c := range part.Codecs {
+			names = append(names, strings.TrimSpace(c.Codec+" "+c.Supplemental))
 		}
+		t.Logf("%q", names)
 		if want, ok := codecNames[m.name]; ok && !slices.Equal(names, want) {
 			t.Errorf("the names are %q, want %q", names, want)
 		}
-		t.Logf("%q", names)
+		if !canAsk || slices.Contains(closed, m.name) {
+			return
+		}
+		streams := ask(t, m, "-show_streams").Streams
+		for i, stream := range append([]int{*part.Tracks.Film}, part.Tracks.Sound...) {
+			got := part.Codecs[i]
+			codec, supplemental := nameFrom(streams[stream])
+			if got.Stream != stream || !regexp.MustCompile("^"+codec+"$").MatchString(got.Codec) ||
+				!regexp.MustCompile("^"+supplemental+"$").MatchString(got.Supplemental) {
+				t.Errorf("the names of stream %d are %+v, and ffprobe says %s, %s", stream, got, codec, supplemental)
+			}
+		}
 	})
 }

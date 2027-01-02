@@ -202,9 +202,9 @@ One playlist lists the others:
 ```
 #EXTM3U
 #EXT-X-VERSION:7
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="english.m3u8"
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="Deutsch",LANGUAGE="de",AUTOSELECT=YES,URI="german.m3u8"
-#EXT-X-STREAM-INF:BANDWIDTH=8000000,CODECS="avc1.640028,mp4a.40.2",AUDIO="aac"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="english.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="Deutsch",LANGUAGE="de",AUTOSELECT=YES,URI="german.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=8000000,CODECS="avc1.640028,mp4a.40.2",AUDIO="sound"
 picture.m3u8
 ```
 
@@ -214,11 +214,14 @@ picture.m3u8
 - **Count the first segment from `Part.Start`**, as [above](#choose-where-segments-start). It is the start of the
   film and not of the sound, and has the same value in the header of the picture and in those of its sounds.
 - **Each playlist has the header with its own tracks** as its `EXT-X-MAP`.
-- **`CODECS` names the codecs of the picture and of its group**, which [`Part.Codecs`](#codec-strings) has. Put
-  sounds of different codecs into groups of their own, and repeat `EXT-X-STREAM-INF` with the same picture for each
-  group. A player then leaves out what it cannot play.
-- **`BANDWIDTH` is the highest rate that a segment of the picture and one of a sound have together.** The
-  average is no safe guess for a copied film.
+- **`CODECS` lists the codec of the picture and every codec in the group**, which
+  [`Part.Codecs`](#codec-strings) has. A player that does not know one of them can refuse the whole film. So only put
+  sounds into the group that the player can play. A page can ask the browser with `MediaSource.isTypeSupported`.
+- **All sounds are in one group, also with different codecs.** HLS allows more than one group only if each has the same
+  sounds, such as all of them in AAC and all of them in AC-3.
+- **`BANDWIDTH` is the highest rate of the picture and of the largest sound together**, in bits per second. HLS measures
+  it over segments that are together about as long as `EXT-X-TARGETDURATION`. The average is no safe guess for a copied
+  film. If you do not have the segments yet, take a number that is too high.
 - **Names and languages of `Probe` are text of the file.** Check them before you write them into a playlist. A quote
   or a new line in one could otherwise add anything to it.
 
@@ -236,9 +239,11 @@ sent once for all sounds.
 ### Codec strings
 
 `Part.Codecs` of a header has a name for each track, such as `hvc1.2.4.L150.90` or `mp4a.40.2`. It is the form that
-`CODECS` and `MediaSource.isTypeSupported` want, and made from the numbers in the codec headers only, never from
-text. `Codec` is empty if there is no such name here, which is so for Vorbis, MP2, DTS, ALAC and PCM, and for the
-pictures of MPEG-2, MPEG-4 Part 2 and VVC. Then leave `CODECS` out, or offer that track in another way.
+`CODECS` and `MediaSource.isTypeSupported` want, and made from the numbers that the header says about the track,
+never from text. `Codec` is empty if there is no such name here, which is so for Vorbis, DTS, ALAC
+and PCM, and for the pictures of MPEG-2, MPEG-4 Part 2 and VVC. Then leave `CODECS` out, or offer that track in another
+way. MP2 has the name of MP3, because MP4 does not tell them apart, but browsers only play MP3. `Probe` tells you
+which one it is.
 
 Dolby Vision can have a second name, for the attribute `SUPPLEMENTAL-CODECS`:
 
@@ -246,7 +251,7 @@ Dolby Vision can have a second name, for the attribute `SUPPLEMENTAL-CODECS`:
 | --- | --- | --- |
 | Profile 5 | `dvh1.05.06` | |
 | Profile 8, as HDR10, SDR or HLG | `hvc1.2.4.L150.90` | `dvh1.08.06/db1p`, with `db2g` for SDR and `db4h` for HLG |
-| Profile 10, which is AV1 | `av01.0.13M.10` | `dav1.10.06/db1p`, as above |
+| Profile 10, which is AV1 | `av01.0.13M.10.0.110.09.16.09.0` | `dav1.10.06/db1p`, as above |
 | Profile 7, which [becomes HDR10](#what-is-promised) | `hvc1.2.4.L153.90` | |
 
 All other kinds of Dolby Vision only have the name of their codec. HLS also wants `VIDEO-RANGE` for HDR, and
@@ -265,7 +270,7 @@ also for what the HLS muxer of FFmpeg makes. In films of 40 seconds with segment
 | Player of Safari 27.3, in one file or in a playlist of its own | **Ends the film there** | Plays | Plays |
 | The same, with `EXT-X-GAP` | Plays | Plays | Plays |
 | Player of Chromium 161, in one file with the picture | Plays | | Stops, or the later sound is too early |
-| Player of Chromium 161, in a playlist of its own | Stops there | Does not start | Plays, but the later sound is too early |
+| Player of Chromium 161, in a playlist of its own | Stops there | Does not start, or plays the sound from 0 | Plays, but the later sound is too early |
 
 - **When the player of Safari ends the film early, it reports a normal end.** The video has the event `ended` and no
   error, so an app does not notice. Compare `currentTime` with the length of the film when that event comes.
@@ -289,9 +294,10 @@ error. HLS wants `EXT-X-GAP` for a segment that does not exist, and players then
 ```
 
 Mark the segments that are wholly in front of `Stream.Start` or behind `Stream.End` in this way when you write
-the playlist. Do not leave them out, because all that follow would then have the wrong time. You only notice a
-gap in the middle when the segment is made. If the playlist was sent before, an empty answer did no harm in the
-players above: hls.js reports `fragParsingError` and goes on as in the table.
+the playlist. Either can be unknown, and then do not mark any there. Do not leave them out, because all that
+follow would then have the wrong time. You only notice a gap in the middle when the segment is made. If the
+playlist was sent before, an empty answer did no harm in the players above: hls.js reports `fragParsingError` and
+goes on as in the table.
 
 **Do not ask for sound behind its `Stream.End`.** There is none, but the module has to look for sound that is stored
 late, and [reads up to 31 seconds of film further](#what-it-reads) for each such segment.

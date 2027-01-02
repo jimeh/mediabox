@@ -37,10 +37,6 @@ func partEnd(refused uint64, cut uint32, start time.Duration) entry {
 	return entry{wire.RecordPartEnd, string(binary.LittleEndian.AppendUint64(b, uint64(start.Microseconds())))}
 }
 
-func codecsOf(tracks string) entry {
-	return entry{wire.RecordCodecs, `{"tracks":[` + tracks + `]}`}
-}
-
 func scriptOf(entries ...entry) testbed.Script {
 	script := testbed.Script(nil)
 	for _, e := range entries {
@@ -58,7 +54,6 @@ var (
 		{Start: 2500 * time.Millisecond, Time: 2510, Position: 300, Fragment: 250},
 	}}
 	soundTracks = Tracks{Film: new(0), NoFilm: true, Sound: []int{2}}
-	filmCodecs  = codecsOf(`{"index":0,"codec":"hvc1.2.4.L150.90","supplemental":"dvh1.08.06/db1p"},{"index":2}`)
 	// The head has to fit to a part with the tracks 1 and 3.
 	goodSegment = []entry{
 		partOf(0, 2), {wire.RecordMedia, string(goodFragment(10))}, {wire.RecordMedia, string(goodFragment(30))}, partEnd(2, 1, -time.Minute),
@@ -93,9 +88,9 @@ func TestWriteSegment(t *testing.T) {
 
 func TestWriteHeader(t *testing.T) {
 	e := pipedEngine(t, testbed.Serve)
-	header := movieHeader(1, 3)
-	script := scriptOf(partOf(0, 2), filmCodecs, entry{wire.RecordMedia, string(header[:50])}, entry{wire.RecordMedia, string(header[50:])}, partEnd(0, 0, 0))
-	want := &Part{Tracks: filmTracks, Codecs: []TrackCodec{{0, "hvc1.2.4.L150.90", "dvh1.08.06/db1p"}, {Stream: 2}}}
+	header := describedHeader(describedTrack(1, dolbyFilm), describedTrack(3, aacSound))
+	script := scriptOf(partOf(0, 2), entry{wire.RecordMedia, string(header[:50])}, entry{wire.RecordMedia, string(header[50:])}, partEnd(0, 0, 0))
+	want := &Part{Tracks: filmTracks, Codecs: []TrackCodec{{0, "hvc1.2.4.L150.90", "dvh1.08.06/db1p"}, {2, "mp4a.40.2", ""}}}
 	// Without a film in the options, the module says which one it took.
 	for _, film := range []*int{nil, new(0)} {
 		var got bytes.Buffer
@@ -114,10 +109,15 @@ func TestWriteHeader(t *testing.T) {
 // stream it is can ask for the sound of all of them.
 func TestWriteHeaderWithFilmBehindSound(t *testing.T) {
 	e := pipedEngine(t, testbed.Serve)
-	script := scriptOf(partOf(2, 0), codecsOf(`{"index":2},{"index":0}`), entry{wire.RecordMedia, string(movieHeader(1, 3))}, partEnd(0, 0, 0))
+	header := describedHeader(describedTrack(1, aacSound), describedTrack(3, dolbyFilm))
+	script := scriptOf(partOf(2, 0), entry{wire.RecordMedia, string(header)}, partEnd(0, 0, 0))
 	part, report, err := e.WriteHeader(t.Context(), scriptSource(script), io.Discard, HeaderOptions{Tracks: Tracks{Sound: []int{0, 1, 2}}})
 	wantReason(t, "", report, err)
-	if !reflect.DeepEqual(part, &Part{Tracks: Tracks{Film: new(2), Sound: []int{0}}, Codecs: []TrackCodec{{Stream: 2}, {Stream: 0}}}) {
+	want := &Part{
+		Tracks: Tracks{Film: new(2), Sound: []int{0}},
+		Codecs: []TrackCodec{{2, "hvc1.2.4.L150.90", "dvh1.08.06/db1p"}, {0, "mp4a.40.2", ""}},
+	}
+	if !reflect.DeepEqual(part, want) {
 		t.Errorf("got %+v", part)
 	}
 }
@@ -125,15 +125,14 @@ func TestWriteHeaderWithFilmBehindSound(t *testing.T) {
 // The module names the film first, but a part with only sound may not have its track.
 func TestPartWithoutFilm(t *testing.T) {
 	e := pipedEngine(t, testbed.Serve)
-	codecs := codecsOf(`{"index":2,"codec":"mp4a.40.2"}`)
+	header := describedHeader(describedTrack(3, aacSound))
 	for _, test := range []struct {
 		name    string
 		reason  Reason
 		entries []entry
 	}{
-		{"as it should be", "", []entry{partOf(0, 2), codecs, {wire.RecordMedia, string(movieHeader(3))}, partEnd(0, 0, -time.Second)}},
-		{"with the film", ReasonProtocol, []entry{partOf(0, 2), codecs, {wire.RecordMedia, string(movieHeader(1, 3))}, partEnd(0, 0, 0)}},
-		{"with the codec of the film", ReasonProtocol, []entry{partOf(0, 2), filmCodecs}},
+		{"as it should be", "", []entry{partOf(0, 2), {wire.RecordMedia, string(header)}, partEnd(0, 0, -time.Second)}},
+		{"with the film", ReasonProtocol, []entry{partOf(0, 2), {wire.RecordMedia, string(movieHeader(1, 3))}, partEnd(0, 0, 0)}},
 		{"without sound", ReasonProtocol, []entry{partOf(0)}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -170,78 +169,6 @@ func TestEmptySegment(t *testing.T) {
 			}
 		}
 	}
-}
-
-// The names of codecs get into playlists, so nothing but their known forms is taken.
-func TestCodecNames(t *testing.T) {
-	film := func(codec, supplemental string) entry {
-		return codecsOf(`{"index":0,"codec":"` + codec + `","supplemental":"` + supplemental + `"},{"index":2}`)
-	}
-	sound := func(codec string) entry { return codecsOf(`{"index":0},{"index":2,"codec":"` + codec + `"}`) }
-	check := func(want error, job wire.Job, entries ...entry) {
-		t.Helper()
-		r := newPartRecords(job, filmTracks, nil)
-		if err := addAll(r, entries); err != want {
-			t.Errorf("%q: got %v, want %v", entries[len(entries)-1].data, err, want)
-		}
-	}
-	tracks := partOf(0, 2)
-	for _, c := range [][2]string{
-		{"avc1.64001f"},
-		{"hvc1.1.6.L93.B0"},
-		{"hvc1.A31.FFFFFFFF.H255.FF.FF.FF.FF.FF.FF"},
-		{"hvc1.2.4.L150"},
-		{"hvc1.2.4.L150.90", "dvh1.08.07/db4h"},
-		{"dvh1.05.13"},
-		{"av01.0.04M.10"},
-		{"av01.2.31H.12.1.113.09.16.255.1"},
-		{"av01.0.08M.10.0.110.09.16.09.0", "dav1.10.06/db1p"},
-		{"vp09.02.51.10"},
-	} {
-		check(errOrder, wire.JobHeader, tracks, film(c[0], c[1])) // which is only that the end is missing
-	}
-	for _, c := range []string{"mp4a.40.2", "mp4a.40.42", "mp4a.6B", "mp4a.69", "ac-3", "ec-3", "Opus", "fLaC"} {
-		check(errOrder, wire.JobHeader, tracks, sound(c))
-	}
-	for _, c := range [][2]string{
-		{"avc1"},
-		{"avc1.64001F"},
-		{"avc1.64001f0"},
-		{"hvc1.2.4.X150"},
-		{"hvc1.2.4.L150.90.1.1.1.1.1.1"},
-		{"hev1.1.6.L93.B0"},
-		{"dvh1.05.14"},
-		{"dvh1.05.00"},
-		{"dvh1.08.06"},
-		{"vp9"},
-		{"vp09.00.10.08,x"},
-		{"mp4a.40.2"},
-		{"some text"},
-		{"", "dvh1.08.07/db1p"},
-		{"avc1.64001f", "dvh1.08.07/db1p"},
-		{"hvc1.2.4.L150.90", "dav1.10.07/db1p"},
-		{"hvc1.2.4.L150.90", "dvh1.08.07/db3p"},
-		{"avc1.64001f\\n"},
-		{"hvc1.2.4.L150.90 dvh1.08.07/db1p"},
-		{"hvc1.2.4.L150.90 dvh1.08.07/db1p", "dvh1.08.07/db1p"},
-		{" avc1.64001f"},
-	} {
-		check(errContent, wire.JobHeader, tracks, film(c[0], c[1]))
-	}
-	for _, c := range []string{"mp4a.40", "mp4a.40.0", "mp4a.6b", "opus", "avc1.64001f", "flac"} {
-		check(errContent, wire.JobHeader, tracks, sound(c))
-	}
-	both := codecsOf(`{"index":0},{"index":2}`)
-	check(errOrder, wire.JobHeader, both)
-	check(errOrder, wire.JobHeader, tracks, both, both)
-	check(errOrder, wire.JobHeader, tracks, partEnd(0, 0, 0))
-	check(errOrder, wire.JobHeader, tracks, codecsOf(`{"index":2},{"index":0}`))
-	check(errOrder, wire.JobHeader, tracks, codecsOf(`{"index":0},{"codec":"ac-3"}`))
-	check(errCount, wire.JobHeader, tracks, codecsOf(`{"index":0}`))
-	check(errCount, wire.JobHeader, tracks, codecsOf(`{"index":0},{"index":2},{"index":3}`))
-	check(errContent, wire.JobHeader, tracks, entry{wire.RecordCodecs, `{"codecs":[]}`})
-	check(errKind, wire.JobSegment, tracks, both)
-	check(errKind, wire.JobProbe, both)
 }
 
 func TestPartsThatAreRefused(t *testing.T) {

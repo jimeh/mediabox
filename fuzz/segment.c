@@ -1,6 +1,6 @@
-// Fuzzes module/segment.c, module/codecs.c, module/edits.c, module/order.c and module/sets.c. An
-// input has Options and a list of Items, which make a film with its sound, and behind them the
-// header of the film and its first picture. FFmpeg and its muxer are stand-ins.
+// Fuzzes module/segment.c, module/edits.c, module/order.c and module/sets.c. An input has Options
+// and a list of Items, which make a film with its sound, and behind them the header of the film and
+// its first picture. FFmpeg and its muxer are stand-ins.
 //
 // The film is made into segments at some of its key frames. Together they must have each packet of
 // the file exactly once, with the same times as one segment with the whole film, and the times for
@@ -14,7 +14,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../module/codecs.c"
 #include "../module/edits.c"
 #include "../module/order.c"
 #include "../module/segment.c"
@@ -62,7 +61,6 @@ enum {
     JOINED = 2048, // the parts of an edit list follow each other in the file, and one picture is
                    // hidden between them
     NO_FILM = 4096,
-    DOLBY = 8192, // the film has Dolby Vision, with any numbers
 };
 
 typedef struct __attribute__((packed)) Item {
@@ -128,9 +126,7 @@ static struct {
     int next;             // packet
     bool reached, enough; // the film has passed the end, and the sound must have, too
     int written, records, sent_tracks, tries;
-    int tracks[4];   // in the result, in their order
-    int track_count; // of these
-    int named;       // how many of them have got the name of their codec
+    int track_count; // in the result
     bool over, ended, cut;
     AVPacketSideData facts[2]; // that were added to the header
     int fact_count;
@@ -478,21 +474,16 @@ static int64_t expected_time(int64_t time) {
 int32_t mediabox_record(int32_t kind, const void *data, int32_t length) {
     check(!fake.over && !fake.ended, "it goes on after the end");
     const uint8_t *bytes = data;
-    if (kind == RECORD_CODECS) {
-        check(is_header && fake.sent_tracks && fake.named == fake.track_count,
-              "the names of the codecs are wrong here");
-    } else if (kind == RECORD_PART) {
+    if (kind == RECORD_PART) {
         check(!fake.sent_tracks && length % 4 == 0, "the tracks are wrong here");
         fake.sent_tracks = length / 4;
         check((int)AV_RL32(bytes) == film_stream(), "the film is not the first track");
-        if (!no_film)
-            fake.tracks[fake.track_count++] = film_stream();
         for (int i = 4; i < length; i += 4) {
             int stream = (int)AV_RL32(bytes + i);
             check(stream < stream_count() && stream != film_stream(), "this is no sound");
             check(i == 4 || stream > (int)AV_RL32(bytes + i - 4), "the sound is not in its order");
-            fake.tracks[fake.track_count++] = stream;
         }
+        fake.track_count = fake.sent_tracks - no_film;
         check(fake.track_count, "the result has no track");
         trace.tracks = fake.sent_tracks;
     } else {
@@ -501,7 +492,6 @@ int32_t mediabox_record(int32_t kind, const void *data, int32_t length) {
         check(!is_healthy() || (int64_t)AV_RL64(bytes + 12) == expected_start(),
               "the film starts at another time");
         check(!fake.held, "the muxer still has packets");
-        check(!is_header || fake.named, "the header lacks the names of its codecs");
         trace.refused = (int64_t)AV_RL64(bytes);
         trace.start = (int64_t)AV_RL64(bytes + 12);
         trace.cut = AV_RL32(bytes + 8);
@@ -513,64 +503,6 @@ int32_t mediabox_record(int32_t kind, const void *data, int32_t length) {
         return -1;
     }
     return 0;
-}
-
-// Reads the name of HEVC and compares it with the header of the film.
-static void check_hevc(const char *name) {
-    const uint8_t *hvcc = film.header;
-    check(!strncmp(name, "hvc1.", 5) && options.header >= HVCC_HEAD, "this is no name of HEVC");
-    char *at = (char *)name + 5;
-    int space = *at >= 'A' && *at <= 'C' ? *at++ - 'A' + 1 : 0;
-    check(space == hvcc[1] >> 6 && strtoul(at, &at, 10) == (hvcc[1] & 31), "the profile is wrong");
-    check(*at++ == '.', "the name has no flags");
-    unsigned long flags = strtoul(at, &at, 16);
-    for (int i = 0; i < 32; i++)
-        check((flags >> i & 1) == (hvcc[2 + i / 8] >> (7 - i % 8) & 1), "the flags are wrong");
-    check(*at++ == '.' && *at++ == (hvcc[1] & 32 ? 'H' : 'L'), "the tier is wrong");
-    check(strtoul(at, &at, 10) == hvcc[12], "the level is wrong");
-    for (int i = 6; i < 12; i++) {
-        bool there = *at == '.';
-        unsigned long byte = there ? strtoul(at + 1, &at, 16) : 0;
-        check(byte == hvcc[i] && (!there || *at || byte), "the limits are wrong");
-    }
-    check(!*at, "there is something behind the name");
-}
-
-void json_begin(void) {
-    check(is_header && !fake.named, "the names come twice");
-}
-
-void json_open(const char *key, char bracket) {
-    (void)key, (void)bracket;
-}
-
-void json_close(char bracket) {
-    (void)bracket;
-}
-
-void json_int(const char *key, int64_t value) {
-    check(!strcmp(key, "index") && fake.named < fake.track_count &&
-              value == fake.tracks[fake.named],
-          "this is another track");
-    fake.named++;
-}
-
-void json_name(const char *key, const char *value) {
-    bool picture = fake.tracks[fake.named - 1] == film_stream();
-    size_t length = strlen(value);
-    check(length < CODEC_NAME_MAX, "the name is too long");
-    check(strspn(value, "0123456789ABCDEFHLMOabcdefghlmpsuv./-") == length,
-          "the name has other text");
-    if (!length)
-        return;
-    if (!strcmp(key, "supplemental"))
-        check(picture && options.flags & DOLBY && length == 15, "this is no Dolby Vision");
-    else if (picture && !strncmp(value, "hvc1", 4))
-        check_hevc(value);
-}
-
-int json_send(enum RecordKind kind) {
-    return mediabox_record(kind, "{}", 2) < 0 ? AVERROR_EXIT : 0;
 }
 
 // --- the other parts of the module ---
@@ -699,11 +631,9 @@ static void make_index(int stream) {
 int seek_open(AVFormatContext **result, uint64_t extension) {
     (void)extension;
     static const char *const names[] = {"matroska,webm", "mov,mp4", "mov,mp4", "mpegts"};
-    static const enum AVCodecID films[] = {AV_CODEC_ID_H264, AV_CODEC_ID_HEVC, AV_CODEC_ID_AV1,
-                                           AV_CODEC_ID_VP9};
-    static const enum AVCodecID sounds[] = {AV_CODEC_ID_AAC,  AV_CODEC_ID_AC3,    AV_CODEC_ID_EAC3,
-                                            AV_CODEC_ID_FLAC, AV_CODEC_ID_TRUEHD, AV_CODEC_ID_MP3,
-                                            AV_CODEC_ID_OPUS};
+    static const enum AVCodecID films[] = {AV_CODEC_ID_H264, AV_CODEC_ID_HEVC, AV_CODEC_ID_AV1};
+    static const enum AVCodecID sounds[] = {AV_CODEC_ID_AAC, AV_CODEC_ID_AC3, AV_CODEC_ID_EAC3,
+                                            AV_CODEC_ID_FLAC, AV_CODEC_ID_TRUEHD};
     memset(&fake, 0, sizeof fake);
     AVFormatContext *ic = *result = &fake.in;
     fake.format.name = names[options.format % 4];
@@ -725,13 +655,13 @@ int seek_open(AVFormatContext **result, uint64_t extension) {
         par->sample_rate = 48000;
         par->ch_layout.nb_channels = 2;
         par->codec_type = AVMEDIA_TYPE_AUDIO;
-        par->codec_id = sounds[options.codecs[i] % 7];
+        par->codec_id = sounds[options.codecs[i] % 5];
         par->initial_padding = options.codecs[i];
         if (i != film_stream())
             continue;
         st->r_frame_rate = (AVRational){24000, 1001};
         par->codec_type = AVMEDIA_TYPE_VIDEO;
-        par->codec_id = films[options.codecs[i] % 4];
+        par->codec_id = films[options.codecs[i] % 3];
         par->profile = options.flags & HIGH_444 ? AV_PROFILE_H264_HIGH_444_PREDICTIVE : 100;
         par->video_delay = 1;
         par->extradata_size = options.header;
@@ -789,57 +719,6 @@ int output_fragment(AVFormatContext *oc) {
 }
 
 // --- FFmpeg ---
-
-void av_bprint_init_for_buffer(AVBPrint *text, char *buffer, unsigned size) {
-    *text = (AVBPrint){.str = buffer, .size = size, .size_max = size};
-    buffer[0] = '\0';
-}
-
-// What the muxer writes about HEVC is the header of the film.
-static struct {
-    bool open;
-    const uint8_t *data;
-    int size;
-} written;
-
-int avio_open_dyn_buf(AVIOContext **to) {
-    check(!written.open, "a buffer is open already");
-    written.open = true;
-    written.size = 0;
-    *to = NULL;
-    return 0;
-}
-
-int ff_isom_write_hvcc(AVIOContext *to, const uint8_t *data, int size, int complete, void *log) {
-    (void)to, (void)complete, (void)log;
-    check(written.open, "no buffer is open");
-    if (size < HVCC_HEAD)
-        return AVERROR_INVALIDDATA;
-    written.data = data;
-    written.size = size;
-    return 0;
-}
-
-int avio_close_dyn_buf(AVIOContext *to, uint8_t **data) {
-    (void)to;
-    check(written.open, "no buffer is open");
-    written.open = false;
-    *data = written.size ? av_mallocz(written.size) : NULL;
-    if (*data)
-        memcpy(*data, written.data, written.size);
-    return written.size;
-}
-
-int av_mime_codec_str(const AVCodecParameters *par, AVRational frame_rate, AVBPrint *text) {
-    static const char *const names[] = {"vp09.00.10.08", "vp09.-99.10.08", "vp9", "mp4a.40.0"};
-    check(!frame_rate.num && !frame_rate.den, "the muxer knows no frame rate");
-    check(par->codec_id != AV_CODEC_ID_HEVC, "FFmpeg cannot name this");
-    const char *name = names[options.error % 4];
-    int length = snprintf(text->str, text->size, "%s%.*s", name, options.fails_at,
-                          "00000000000000000000000000000000000000000000000000000000000000000000");
-    text->len = (unsigned)length;
-    return options.error & 64 ? AVERROR(EINVAL) : 0;
-}
 
 void av_log(void *context, int level, const char *format, ...) {
     (void)context, (void)level, (void)format;
@@ -907,15 +786,7 @@ static int number_of(const AVPacket *packet) {
 const AVPacketSideData *av_packet_side_data_get(const AVPacketSideData *list, int count,
                                                 enum AVPacketSideDataType type) {
     static const AVPacketSideData encrypted = {.type = AV_PKT_DATA_ENCRYPTION_INFO};
-    static AVDOVIDecoderConfigurationRecord dolby;
-    static const AVPacketSideData with_dolby = {.type = AV_PKT_DATA_DOVI_CONF,
-                                                .data = (uint8_t *)&dolby};
     (void)count;
-    dolby.dv_profile = options.start & 15;
-    dolby.dv_level = options.start >> 4 & 63;
-    dolby.dv_bl_signal_compatibility_id = options.start >> 10 & 15;
-    if (type == AV_PKT_DATA_DOVI_CONF)
-        return options.flags & DOLBY ? &with_dolby : NULL;
     return list && type == AV_PKT_DATA_ENCRYPTION_INFO ? &encrypted : NULL;
 }
 
@@ -1293,7 +1164,7 @@ static void check_whole_film(void) {
         int stream = film.packets[i].stream;
         bool wanted =
             stream == film_stream() || (options.wanted >> stream & 1 &&
-                                        options.codecs[stream] % 7 != 4 && !is_unclear(stream));
+                                        options.codecs[stream] % 5 != 4 && !is_unclear(stream));
         bool at_end = stream == film_stream() && film.packets[i].hidden &&
                       film.packets[i].pts >= film.shown_to;
         if (at_end)

@@ -53,13 +53,15 @@ type Part struct {
 }
 
 // TrackCodec is what a playlist for HLS says about the codec of a track, and what browsers want
-// in MediaSource.isTypeSupported. Both names are made of numbers in the file, and have a fixed
-// form.
+// in MediaSource.isTypeSupported. Both names are made of numbers in the header that was written,
+// and have a fixed form.
 type TrackCodec struct {
 	// Stream is the number of the stream.
 	Stream int
 	// Codec is a name for CODECS, such as "avc1.640028" or "mp4a.40.2". It is empty if the
-	// codec has no name that is known, or the file does not say all that belongs to it.
+	// codec has no name that is known, or the header does not say all that belongs to it.
+	// MP2 has the name of MP3, because both have the same type in MP4. Engine.Probe tells the
+	// two apart.
 	Codec string
 	// Supplemental is a name for SUPPLEMENTAL-CODECS, such as "dvh1.08.07/db1p". Only Dolby
 	// Vision that is also played as HDR10, SDR or HLG has one.

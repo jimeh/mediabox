@@ -33,6 +33,7 @@ type boxes struct {
 	held   []byte   // the boxes that are not returned yet
 	at     int      // where the one that is not complete starts in held
 	found  int      // how many boxes of a header there were
+	moov   []byte   // of a header, without its head
 	data   int64    // what is missing of the mdat
 	runs   sampleRange
 	out    []byte
@@ -102,6 +103,7 @@ func (b *boxes) box() error {
 		case b.found == 1 && kind == "ftyp":
 			return nil
 		case b.found == 2 && kind == "moov":
+			b.moov = body
 			return b.film(body)
 		}
 		return errBoxOrder

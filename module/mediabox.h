@@ -60,7 +60,6 @@ enum RecordKind {
     RECORD_PART = 12,
     RECORD_MEDIA = 13,
     RECORD_PART_END = 14,
-    RECORD_CODECS = 15,
 };
 
 // What is known about a stream beside FFmpeg's AVStream. The times are in ticks of the stream,
@@ -292,17 +291,6 @@ bool sets_need_note(const AVCodecParameters *par);
 // Gives a copy of that note, or NULL if the picture has none.
 int sets_find_note(const AVCodecParameters *par, const AVPacket *picture, AVPacket **note);
 int sets_add_note(AVPacket *picture, const AVPacket *note);
-
-// --- codecs.c ---
-
-enum { CODEC_NAME_MAX = 64 };
-// The names of a codec that a playlist for HLS and browsers want. An empty one is not known.
-typedef struct CodecNames {
-    char codec[CODEC_NAME_MAX];
-    char supplemental[CODEC_NAME_MAX]; // what a player with Dolby Vision can play instead
-} CodecNames;
-// Names the codec of a track of the muxer, as the header describes it.
-CodecNames codecs_name(const AVCodecParameters *par);
 
 // --- output.c ---
 

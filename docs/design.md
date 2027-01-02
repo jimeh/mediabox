@@ -116,10 +116,11 @@ each of the two boxes of a header. So the result never begins as HTML or a playl
 If the caller wants only sound, the module still names the film, because the film says where a segment
 begins. It is then none of the tracks that the boxes may have.
 
-With a header, the module also returns the names of the codecs, which the caller puts into a playlist. For
-each codec the package only accepts one strict form, made of fixed letters and numbers, or no name.
-So a name cannot add a line or an attribute to a playlist. But a module that was taken over can return
-a wrong name that has the right form.
+The names of the codecs, which the caller puts into a playlist, do not come from the module. The package
+makes them from the boxes of the finished header, so they say the same as the header. They only have fixed
+letters and numbers, and no text of the file. So a name cannot add a line or an attribute to a playlist. A box
+that is missing, too short or odd gives an empty name, and never an error. But a module that was taken over can
+write a header that describes something else, and then the names do, too.
 
 The check of the boxes does not prove that:
 

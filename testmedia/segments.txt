@@ -50,6 +50,7 @@ sound-with-many-gaps.mkv | sound 1, times of decoding | leaves a hole of up to 7
 mp4-edit-list-with-a-gap.mp4 | pictures, times of decoding | leaves a hole of up to 2010 ms | 2 s without a picture
 
 # What MP4 cannot store.
+film-not-for-mp4.mkv | header | unsupported | the film is MS-MPEG-4
 truehd-packet-without-time.mkv | sound 1 | left out | TrueHD
 light-level-too-high.mkv | header of 0 | light is {MaxCLL:5 MaxFALL:400} and not {MaxCLL:0 MaxFALL:400} | the header says 2^31+5, and MP4 has 16 bits for it
 light-level-too-high.mkv | description of 0 | light is {MaxCLL:5 MaxFALL:400} and not {MaxCLL:0 MaxFALL:400} | the same
