@@ -2,14 +2,17 @@ import { findClicks, finds } from "./clicks.js";
 import { findGaps } from "./gaps.js";
 
 const $ = (id) => document.getElementById(id);
-const [video, tested, state, segment, sounds] = ["video", "tested", "state", "segment", "sound"].map($);
+const [video, tested, state, segment] = ["video", "tested", "state", "segment"].map($);
+const [mode, engine, sounds] = ["mode", "engine", "sound"].map($); // the three menus
 const buttons = $("test").elements;
 
 const BEGIN = 0.01; // seconds, which is behind all pictures that an edit list hides
 
 let films = []; // with a name, and the row of the table
 let turns = 0; // so that a film that comes late does not replace a newer one
-let now = null; // the film that is played: its number, where its segments start, and its player
+let now = null; // the film that is played: its number, where its segments start, its sound and its player
+let place = {}; // where the film was when it was last seen, to go on there when it is loaded again
+let testing = false;
 
 function say(text) {
   const line = document.createElement("li");
@@ -19,18 +22,46 @@ function say(text) {
 
 // --- playing ---
 
-// Gives a film to one of the two videos, from segments or as the file is. The result has a promise that
-// fails if it cannot be played. A browser may play a file of which there are no segments.
-async function load(player, number, sound, original = false) {
+// The player that there is no choice of is not in the menu.
+if (!window.Hls?.isSupported()) engine.querySelector("[value='hls.js']").remove();
+if (!video.canPlayType("application/vnd.apple.mpegurl")) engine.querySelector("[value=own]").remove();
+
+// Nobody can choose a sound of the file itself, because the browser does.
+function lockMenus() {
+  const whole = mode.value === "file";
+  mode.disabled = testing;
+  engine.disabled = testing || whole || engine.length < 2;
+  sounds.disabled = testing || whole;
+}
+
+// Says if the chosen player knows a sound by the name that the playlist gives it. One without a name is tried.
+function plays({ codec }) {
+  const type = `audio/mp4; codecs="${codec}"`;
+  return !codec || (engine.value === "hls.js" ? Hls.getMediaSource().isTypeSupported(type) : video.canPlayType(type));
+}
+
+// Where the segments with the sound of a film are, or those of the picture if it has none.
+const folderOf = ({ folder, sound }) => `${folder}${sound ? `${mode.value === "both" ? "both" : "sound"}-${sound.stream}` : "picture"}/`;
+
+// Gives a film to one of the two videos, as the menus say, and goes to a time. The sound is the number of a
+// stream or "none". Without a known one, it is the first. The result has a promise that fails if the film
+// cannot be played. A browser may play a file of which there are no segments.
+async function load(player, number, sound, at = 0) {
   close();
   const turn = ++turns;
-  const folder = `films/${number}/${sound}/`;
+  const whole = mode.value === "file", folder = `films/${number}/`;
   const answer = await fetch(`${folder}info.json`);
   const problem = answer.ok ? "" : `No segments: ${(await answer.text()).trim()}`;
-  if (problem && !original) throw new Error(problem);
-  const info = problem ? { starts: [], sounds: [], sound: -1, notes: [problem] } : await answer.json();
-  const film = { number, player, folder, ...info };
+  if (problem && !whole) throw new Error(problem);
+  const info = problem ? { starts: [], sounds: [], notes: [problem] } : await answer.json();
   if (turn !== turns) throw new Error("Stopped");
+  const film = { number, player, folder, ...info };
+  if (mode.value === "apart") {
+    // A player can refuse a whole playlist for a codec that it does not know.
+    film.sounds = info.sounds.filter(plays);
+    for (const s of info.sounds) if (!film.sounds.includes(s)) film.notes.push(`Sound ${s.name} is left out, because this player does not know ${s.codec}`);
+  }
+  film.sound = sound === "none" ? null : film.sounds.find((s) => String(s.stream) === sound) ?? film.sounds[0] ?? null;
   film.failed = new Promise((_, fail) => {
     film.fail = (text) => {
       film.hls?.destroy();
@@ -40,6 +71,10 @@ async function load(player, number, sound, original = false) {
   });
   film.failed.catch(() => {});
   film.notes.forEach(say);
+  sounds.replaceChildren(...(whole ? [new Option("The browser chooses", "")]
+    : [...film.sounds.map((s) => new Option(s.name, s.stream)), new Option("none", "none")]));
+  if (!whole) sounds.value = film.sound?.stream ?? "none";
+  lockMenus();
   // A browser can wait forever at the start if the pictures of a film begin later than its sound. Not
   // every browser sends an event when it has them.
   film.looking = setInterval(() => {
@@ -50,20 +85,25 @@ async function load(player, number, sound, original = false) {
   player.onerror = () => film.fail(`Error ${player.error.code}: ${player.error.message}`);
   // If Safari plays from 0, it shows the hidden pictures, very fast. Its own player does not take the start
   // from the playlist.
-  if (!original) player.onloadedmetadata = () => { player.currentTime = Math.max(player.currentTime, BEGIN); };
-  if (original) {
-    player.src = `films/${number}/original`;
-  } else if (window.Hls?.isSupported()) {
-    film.hls = new Hls();
-    film.hls.on(Hls.Events.ERROR, (_, data) => {
-      const text = `${data.details} ${data.error?.message ?? ""}`;
-      if (data.fatal) film.fail(`Error: ${text}`);
-      else say(`Warning: ${text}`);
-    });
-    film.hls.loadSource(`${folder}film.m3u8`);
+  const from = Math.max(at, whole ? 0 : BEGIN), wanted = film.sound;
+  player.onloadedmetadata = () => {
+    if (player.currentTime < from) player.currentTime = from;
+    if (film.list && !film.hls) change(film, wanted); // Safari can prefer another one for its language
+  };
+  film.list = mode.value === "apart" && film.sound !== null; // of all sounds
+  const numbers = [film.sound, ...film.sounds.filter((s) => s !== film.sound)].map((s) => s?.stream); // the first is the default
+  const url = film.list ? `${folder}film.m3u8?sounds=${numbers}` : `${folderOf(film)}list.m3u8`;
+  if (whole) {
+    player.src = `${folder}original`;
+  } else if (engine.value === "hls.js") {
+    film.hls = new Hls({ startPosition: at || -1 });
+    watch(film);
+    film.hls.loadSource(url);
     film.hls.attachMedia(player);
-  } else if (player.canPlayType("application/vnd.apple.mpegurl")) {
-    player.src = `${folder}film.m3u8`;
+  } else if (engine.value === "own") {
+    player.src = url;
+    const list = film.list && player.audioTracks;
+    if (list) list.onchange = list.onaddtrack = () => changed(film, Array.from(list).find((track) => track.enabled)?.label);
   } else {
     throw new Error("This browser cannot play it, or hls.js could not be loaded");
   }
@@ -73,12 +113,48 @@ async function load(player, number, sound, original = false) {
 
 function close() {
   if (!now) return;
+  const { player } = now;
   now.hls?.destroy();
   clearInterval(now.looking);
-  now.player.onerror = now.player.onloadedmetadata = null;
-  now.player.removeAttribute("src");
-  now.player.load();
+  player.onerror = player.onloadedmetadata = null;
+  if (player.audioTracks) player.audioTracks.onchange = player.audioTracks.onaddtrack = null;
+  player.removeAttribute("src");
+  player.load();
   now = null;
+}
+
+function watch(film) {
+  const { hls } = film, { Events } = Hls;
+  hls.on(Events.ERROR, (_, data) => {
+    const text = `${data.details} ${data.error?.message ?? ""}`;
+    if (data.fatal) film.fail(`Error: ${text}`);
+    else say(`Warning: ${text}`);
+  });
+  hls.on(Events.AUDIO_TRACK_SWITCHED, (_, track) => changed(film, track.name));
+}
+
+// Changes only the sound, and returns false if the player cannot do that.
+function change(film, sound) {
+  const { hls, player } = film;
+  if (hls) {
+    const i = hls.audioTracks.findIndex((track) => track.name === sound.name);
+    if (i >= 0) hls.audioTrack = i;
+    return i >= 0;
+  }
+  const tracks = Array.from(player.audioTracks ?? []);
+  const wanted = tracks.find((track) => track.label === sound.name);
+  if (!wanted) return false;
+  wanted.enabled = true;
+  for (const track of tracks) if (track !== wanted && track.enabled) track.enabled = false;
+  return true;
+}
+
+// Shows what the player says that it plays, also if somebody chose it in the player's own menu.
+function changed(film, name) {
+  const sound = film.sounds.find((s) => s.name === name);
+  if (film !== now || !sound) return;
+  film.sound = sound;
+  sounds.value = sound.stream;
 }
 
 const startOf = (film, i) => (film.player.seekable.length ? film.player.seekable.start(0) : 0) + film.starts[i];
@@ -93,25 +169,35 @@ function show(number, player) {
   tested.hidden = player !== tested;
 }
 
-async function play(number, sound = "first") {
+async function play(number, { sound, at = 0, paused = false } = {}) {
+  place = { number, sound, at, paused };
   show(number, video);
   location.hash = encodeURIComponent(films[number].name);
   try {
-    const original = $("original").checked;
-    const film = await load(video, number, sound, original);
-    sounds.replaceChildren(...film.sounds.map((s) => new Option(s.text, s.stream)), new Option("none", "none"));
-    sounds.value = film.sound < 0 ? "none" : film.sound;
-    sounds.disabled = original; // the browser chooses
+    const film = await load(video, number, sound, at);
     segment.max = Math.max(1, film.starts.length - 1);
-    await video.play().catch(() => {}); // a browser can wait for the user
+    if (!paused) await video.play().catch(() => {}); // a browser can wait for the user
   } catch (err) {
     if (err.message !== "Stopped") say(err.message);
   }
 }
 
+const current = () => films.findIndex((film) => film.row.hasAttribute("aria-current"));
+
+// Loads the film again as the menus now say, and goes on at the same place.
+function again() {
+  const number = current();
+  if (video.readyState) place = { ...place, at: video.currentTime, paused: video.paused }; // otherwise it is still on its way there
+  play(number, { ...(place.number === number && place), sound: sounds.value || place.sound });
+}
+
 video.addEventListener("waiting", () => say(`${video.currentTime.toFixed(2)} s: waiting for data`));
-sounds.addEventListener("change", () => now && play(now.number, sounds.value));
-$("original").addEventListener("change", () => play(films.findIndex((film) => film.row.hasAttribute("aria-current")), sounds.value || "first"));
+mode.addEventListener("change", again);
+engine.addEventListener("change", again);
+sounds.addEventListener("change", () => {
+  const sound = now?.sounds.find((s) => String(s.stream) === sounds.value);
+  if (!sound || !now.list || !change(now, sound)) again();
+});
 $("jump").addEventListener("submit", (event) => {
   event.preventDefault();
   if (!now?.starts[segment.valueAsNumber]) return;
@@ -122,8 +208,8 @@ setInterval(() => {
   if (!now) return;
   const at = now.starts.findLastIndex((_, i) => startOf(now, i) <= now.player.currentTime);
   const { droppedVideoFrames, totalVideoFrames } = now.player.getVideoPlaybackQuality();
-  const place = now.starts.length ? `Segment ${Math.max(at, 0)} of 0 to ${now.starts.length - 1}, ` : "";
-  state.textContent = `${place}${droppedVideoFrames} of ${totalVideoFrames} pictures dropped`;
+  const where = now.starts.length ? `Segment ${Math.max(at, 0)} of 0 to ${now.starts.length - 1}, ` : "";
+  state.textContent = `${where}${droppedVideoFrames} of ${totalVideoFrames} pictures dropped`;
 }, 1000);
 
 // --- testing ---
@@ -221,7 +307,7 @@ async function listen(film, i) {
 // Looks at the segments themselves, whatever the browser makes of them.
 async function gapsOf(film, joints) {
   const get = async (name) => {
-    const answer = await fetch(film.folder + name);
+    const answer = await fetch(folderOf(film) + name);
     if (!answer.ok) throw new Error(`No segment: ${(await answer.text()).trim()}`);
     return answer.arrayBuffer();
   };
@@ -231,16 +317,23 @@ async function gapsOf(film, joints) {
 }
 
 // Returns what is wrong with a film. The gaps count too if the browser cannot play it.
-async function check(number, joints) {
+async function check(number, joints, sound) {
   show(number, tested);
-  const film = await load(tested, number, "first");
-  const gaps = film.sound < 0 ? [] : await gapsOf(film, joints);
+  const film = await load(tested, number, sound);
+  const gaps = film.sound && mode.value !== "file" ? await gapsOf(film, joints) : [];
   const text = gaps.length && `GAP in the segments: ${gaps.map((g) => `${g.ms.toFixed(2)} ms at ${g.number}`).join(", ")}`;
   try {
     return [text, ...(await playJoints(film, joints))].filter(Boolean).join(". ");
   } catch (err) {
     throw text ? new Error(`${err.message.replace(/\.$/, "")}. ${text}`) : err;
   }
+}
+
+// Says what was tested, for the results.
+function chosen() {
+  const whole = mode.value === "file";
+  const parts = [mode, !whole && engine].filter(Boolean).map((menu) => menu.selectedOptions[0]?.text);
+  return [...parts, !whole && now?.sound && `sound ${now.sound.stream}`].filter(Boolean).join(", ");
 }
 
 // Plays the film around its first joints, and returns what there is to say.
@@ -259,38 +352,43 @@ async function playJoints(film, joints) {
     if (heard.elsewhere) elsewhere.push(i);
   }
   const { droppedVideoFrames: dropped } = tested.getVideoPlaybackQuality();
+  const whole = mode.value === "file";
   return [
-    !count && "It has only one segment, which plays",
+    !count && (film.starts.length ? "It has only one segment, which plays" : "It plays"),
     clicks.length && `CLICK at ${clicks.join(", ")}`,
     elsewhere.length && `Clicks that are not at the joint, and may belong to the film: near ${elsewhere.join(", ")}`,
-    film.sound >= 0 && silent && `The browser plays, but gives the page no sound to check: ${silent} of them`,
+    (film.sound || whole) && silent && `The browser plays, but gives the page no sound to check: ${silent} of them`,
     unclear.length && `Not recorded well enough: ${unclear.join(", ")}`,
-    film.sound < 0 && "No sound",
+    !film.sound && !whole && "No sound",
     ...film.notes,
     dropped > 2 && `${dropped} pictures dropped`,
     count && `${count} joints played`,
   ];
 }
 
-async function test(numbers) {
+async function test(numbers, sound) {
   stopped = false;
+  testing = true;
+  lockMenus();
   for (const name of ["all", "one"]) buttons[name].disabled = true;
   buttons.stop.disabled = false;
   const ready = startSound();
   try {
     if (!finds()) throw new Error("The search for clicks does not work in this browser");
-    await ready;
+    // Without a device for sound, a browser can wait for one forever.
+    await Promise.race([ready, wait(5000).then(() => { throw new Error("The browser does not start its sound, so there is nothing to listen to"); })]);
     for (const [done, number] of numbers.entries()) {
       $("progress").textContent = `Testing film ${done + 1} of ${numbers.length}`;
       const cell = films[number].row.cells[1];
       cell.textContent = "Is tested";
       try {
-        cell.textContent = await check(number, $("joints").valueAsNumber);
+        const result = await check(number, $("joints").valueAsNumber, sound);
+        cell.textContent = `${result}. ${chosen()}`;
       } catch (err) {
-        const unknown = /bufferAddCodecError|bufferIncompatibleCodecsError/.test(err.message);
+        const unknown = /bufferAddCodecError|bufferIncompatibleCodecsError|manifestIncompatibleCodecsError/.test(err.message);
         const filmless = /no such stream/.test(err.message);
         const kind = unknown ? "Not for this browser" : filmless ? "Not a film" : "FAILED";
-        cell.textContent = stopped ? "" : `${kind}. ${err.message}`;
+        cell.textContent = stopped ? "" : `${kind}. ${err.message}. ${chosen()}`;
       }
       if (stopped) break;
     }
@@ -302,14 +400,16 @@ async function test(numbers) {
   }
   if (now?.player === tested) close();
   blocks = null;
+  testing = false;
+  lockMenus();
   for (const name of ["all", "one"]) buttons[name].disabled = false;
   buttons.stop.disabled = true;
 }
 
 $("test").addEventListener("submit", (event) => {
   event.preventDefault();
-  const current = films.findIndex((film) => film.row.hasAttribute("aria-current"));
-  test(event.submitter?.name === "one" ? [Math.max(0, current)] : [...films.keys()]);
+  if (event.submitter?.name === "one") test([Math.max(0, current())], sounds.value);
+  else test([...films.keys()]);
 });
 buttons.stop.addEventListener("click", () => { stopped = true; });
 buttons.copy.addEventListener("click", async () => {
