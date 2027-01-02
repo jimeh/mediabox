@@ -693,7 +693,7 @@ int avformat_query_codec(const AVOutputFormat *format, enum AVCodecID id, int co
 }
 
 int avformat_index_get_entries_count(const AVStream *st) {
-    check(has_edits(), "it needs no index");
+    check(is_mp4(), "it needs no index");
     return fake.index_count[st->index];
 }
 
@@ -1020,7 +1020,10 @@ static void check_picture(int number) {
     check(packet->dts >= first_shown_dts() ? dts == expected_time(packet->dts)
                                            : dts >= expected_time(start_of_film()) && dts < begin,
           "a picture is decoded at a wrong time");
-    const Source *other = next_of(packet);
+    // A film that only shows one picture for a millisecond has no room for what is hidden on both
+    // sides.
+    bool has_room = film.shown_to > film.shown_from + 1;
+    const Source *other = has_room ? next_of(packet) : NULL;
     for (int i = 0; i < 2 * HELD_MAX && other; i++, other = next_of(other))
         if (whole.count[other - film.packets])
             check((packet->pts < other->pts) == (pts < whole.pts[other - film.packets]),
@@ -1037,6 +1040,14 @@ static int end_of_segment(int number) {
     return film.count;
 }
 
+// Whether a packet of sound is not left out. Those are of which less than half is heard, because
+// they begin before the start of the file.
+static bool is_heard(const Source *packet) {
+    const Source *next = next_of(packet);
+    int64_t start = film.origin / 1000;
+    return packet->stream == film_stream() || !next || next->dts - start >= start - packet->dts;
+}
+
 static void check_whole_film(void) {
     bool edited = hides(film_stream());
     for (int i = 0; i < film.count; i++) {
@@ -1048,6 +1059,7 @@ static void check_whole_film(void) {
                       film.packets[i].pts >= film.shown_to;
         if (at_end)
             wanted = is_needed(&film.packets[i], film.count);
+        wanted = wanted && is_heard(&film.packets[i]);
         check(whole.count[i] == wanted, "the whole film lacks a packet or has too many");
         // If it is only needed in the next segment, no decoder would have it there.
         if (at_end)

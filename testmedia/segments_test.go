@@ -305,6 +305,16 @@ func seen(all, original []shown) []shown {
 	return left
 }
 
+// heard leaves out the packets of sound of which less than half is heard, because they begin before the start
+// of the file. Firefox loses pictures if one of them is there.
+func heard(original []shown) []shown {
+	first := 0
+	for first+1 < len(original) && original[first].ms+original[first+1].ms < -0.01 {
+		first++
+	}
+	return original[first:]
+}
+
 // among returns the pictures that are shown at the times of those in a segment.
 func (t *track) among(all []shown, segment int) []shown {
 	var times []float64
@@ -437,7 +447,11 @@ func (f *film) compare(t *testing.T, m medium, facts *mediabox.Facts) {
 		name := "pictures"
 		if int(id) != stream+1 {
 			name = fmt.Sprintf("sound %d", id-1)
-			f.found.add(name, compare(original[int(id-1)], tr.shown())...)
+			want := original[int(id-1)]
+			if isMP4(facts) || isMatroska(facts) {
+				want = heard(want)
+			}
+			f.found.add(name, compare(want, tr.shown())...)
 		}
 		f.found.add(name+", times of decoding", tr.uneven()...)
 		// That of MP4 can be long, because of its own edit list.

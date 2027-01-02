@@ -5,6 +5,8 @@ const $ = (id) => document.getElementById(id);
 const [video, tested, state, segment, sounds] = ["video", "tested", "state", "segment", "sound"].map($);
 const buttons = $("test").elements;
 
+const BEGIN = 0.01; // seconds, which is behind all pictures that an edit list hides
+
 let films = []; // with a name, and the row of the table
 let turns = 0; // so that a film that comes late does not replace a newer one
 let now = null; // the film that is played: its number, where its segments start, and its player
@@ -17,8 +19,9 @@ function say(text) {
 
 // --- playing ---
 
-// Gives a film to one of the two videos. The result has a promise that fails if it cannot be played.
-async function load(player, number, sound) {
+// Gives a film to one of the two videos, from segments or as the file is. The result has a promise that
+// fails if it cannot be played.
+async function load(player, number, sound, original = false) {
   close();
   const turn = ++turns;
   const folder = `films/${number}/${sound}/`;
@@ -43,7 +46,12 @@ async function load(player, number, sound) {
     else if (buffered.length && player.currentTime < buffered.start(0)) player.currentTime = buffered.start(0) + 0.01;
   }, 200);
   player.onerror = () => film.fail(`Error ${player.error.code}: ${player.error.message}`);
-  if (window.Hls?.isSupported()) {
+  // If Safari plays from 0, it shows the hidden pictures, very fast. Its own player does not take the start
+  // from the playlist.
+  if (!original) player.onloadedmetadata = () => { player.currentTime = Math.max(player.currentTime, BEGIN); };
+  if (original) {
+    player.src = `films/${number}/original`;
+  } else if (window.Hls?.isSupported()) {
     film.hls = new Hls();
     film.hls.on(Hls.Events.ERROR, (_, data) => {
       const text = `${data.details} ${data.error?.message ?? ""}`;
@@ -65,7 +73,7 @@ function close() {
   if (!now) return;
   now.hls?.destroy();
   clearInterval(now.looking);
-  now.player.onerror = null;
+  now.player.onerror = now.player.onloadedmetadata = null;
   now.player.removeAttribute("src");
   now.player.load();
   now = null;
@@ -87,9 +95,11 @@ async function play(number, sound = "first") {
   show(number, video);
   location.hash = encodeURIComponent(films[number].name);
   try {
-    const film = await load(video, number, sound);
+    const original = $("original").checked;
+    const film = await load(video, number, sound, original);
     sounds.replaceChildren(...film.sounds.map((s) => new Option(s.text, s.stream)), new Option("none", "none"));
     sounds.value = film.sound < 0 ? "none" : film.sound;
+    sounds.disabled = original; // the browser chooses
     segment.max = Math.max(1, film.starts.length - 1);
     await video.play().catch(() => {}); // a browser can wait for the user
   } catch (err) {
@@ -99,6 +109,7 @@ async function play(number, sound = "first") {
 
 video.addEventListener("waiting", () => say(`${video.currentTime.toFixed(2)} s: waiting for data`));
 sounds.addEventListener("change", () => now && play(now.number, sounds.value));
+$("original").addEventListener("change", () => play(films.findIndex((film) => film.row.hasAttribute("aria-current")), sounds.value || "first"));
 $("jump").addEventListener("submit", (event) => {
   event.preventDefault();
   if (!now?.starts[segment.valueAsNumber]) return;

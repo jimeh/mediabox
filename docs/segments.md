@@ -53,9 +53,12 @@ with its reason.
 - **The sound is found where the file stores it**, up to 1 second in front of its picture and up to
   30 seconds behind it. You do not have to know how far that is, because the module reads on until each sound
   has passed the end of the segment. In an MP4 file without fragments, the distance does not matter.
+- **The sound begins with the packet that is closest to the start of the file.** What is in front of it is only
+  there for the decoder, or hidden by an edit list. So the first 20 milliseconds can differ a bit, or be silent.
+  Safari would play hidden sound, and Firefox would lose pictures up to the next key frame.
 - **The edit list of an MP4 file is applied.** Pictures that the original hides are still there, because a
-  decoder needs them for others. [Their times](#pictures-that-are-hidden) are such that nobody sees them.
-  All others have the time of the original.
+  decoder needs them for others. [Their times](#pictures-that-are-hidden) are such that they are mostly not
+  seen. All others have the time of the original.
 - **Tracks of Matroska that are compressed** with zlib, or without the bytes that all packets start
   with, are unpacked.
 - **HDR10, HLG and Dolby Vision**: the header says what the file says about them, also if only the first
@@ -140,16 +143,21 @@ are needed to decode the first picture that is shown. Browsers ignore everything
 that follows up to the next key frame. So the hidden pictures at the start get times within the first
 millisecond, in their order, and the first one that is not hidden comes 2 milliseconds late. The times at
 which they are decoded are as close together. More than 250 pictures need a bit longer, 4 microseconds for each.
-No browser shows so short a picture while it plays.
+Chromium and Firefox do not show so short a picture while they play.
 
 All of them have to fit in front of the second picture that is not hidden. There is room for 5,000 pictures
 if a film has 24 in a second, which are more than 3 minutes, but only for about 1,800 if it has 120, and for
 790 if it has 240. Most files have a key frame every few seconds, and hide fewer than that.
 
-Two cases are left:
+Three cases are left:
 
 - **If a player stops at 0**, before it plays, it can show the first hidden picture. Start at 0.01 seconds
   or later to avoid that. Firefox does the same with the original file.
+- **If Safari plays from 0**, it shows the hidden pictures until it has decoded all of them, so the film is very
+  fast for up to a second. With 36 of them nothing was to be seen, and with 245 in 1920x1080 it was. So set
+  `currentTime` to 0.01 when the video has the event `loadedmetadata`, and when somebody goes back to 0. With
+  hls.js, `#EXT-X-START:TIME-OFFSET=0.01,PRECISE=YES` in the playlist does the first of these, but the player
+  that Safari has for HLS does not take it.
 - **Players that do not use the times of MP4** show the hidden pictures. GStreamer is one, and WebKit on
   Linux uses it. Each picture then takes its usual length, so the film starts that much later than its sound.
 

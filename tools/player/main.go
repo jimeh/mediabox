@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -299,8 +300,9 @@ func playlist(frames []mediabox.KeyFrame, cuts []int, start, end time.Duration) 
 		longest = max(longest, length)
 		_, _ = fmt.Fprintf(&lines, "#EXTINF:%.6f,\n%d.m4s\n", length.Seconds(), i)
 	}
+	// The start is behind the pictures that an edit list hides, because Safari shows them otherwise.
 	return fmt.Sprintf("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-PLAYLIST-TYPE:VOD\n"+
-		"#EXT-X-MAP:URI=\"header.mp4\"\n%s#EXT-X-ENDLIST\n", int64(longest.Round(time.Second).Seconds()), &lines)
+		"#EXT-X-START:TIME-OFFSET=0.01,PRECISE=YES\n#EXT-X-MAP:URI=\"header.mp4\"\n%s#EXT-X-ENDLIST\n", int64(longest.Round(time.Second).Seconds()), &lines)
 }
 
 func (l *library) handler() http.Handler {
@@ -321,14 +323,46 @@ func (l *library) handler() http.Handler {
 		body, err := json.Marshal(names)
 		answer(w, "application/json", body, err)
 	})
+	mux.HandleFunc("GET /films/{film}/original", l.original)
 	mux.HandleFunc("GET /films/{film}/{sound}/{name}", l.film)
 	return mux
 }
 
-func (l *library) film(w http.ResponseWriter, r *http.Request) {
+// number returns which file a request is for, and answers it if there is none.
+func (l *library) number(w http.ResponseWriter, r *http.Request) (int, bool) {
 	number, err := strconv.Atoi(r.PathValue("film"))
 	if err != nil || number < 0 || number >= len(l.files) {
 		http.NotFound(w, r)
+		return 0, false
+	}
+	return number, true
+}
+
+// original gives the file as it is, to compare what the browser makes of it.
+func (l *library) original(w http.ResponseWriter, r *http.Request) {
+	number, ok := l.number(w, r)
+	if !ok {
+		return
+	}
+	path := l.files[number].path
+	file, err := os.Open(path)
+	if err != nil {
+		answer(w, "", nil, err)
+		return
+	}
+	defer func() { _ = file.Close() }()
+	kind := map[string]string{
+		".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".mkv": "video/x-matroska", ".webm": "video/webm",
+	}[strings.ToLower(filepath.Ext(path))]
+	w.Header().Set("Content-Type", cmp.Or(kind, "application/octet-stream"))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, "", time.Time{}, file)
+}
+
+func (l *library) film(w http.ResponseWriter, r *http.Request) {
+	number, ok := l.number(w, r)
+	if !ok {
 		return
 	}
 	f, err := l.open(r.Context(), number, r.PathValue("sound"))

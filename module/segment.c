@@ -243,16 +243,32 @@ static int64_t picture_delay(const AVStream *film) {
            1;
 }
 
+// Gives when the packet of a sound in MP4 is decoded that begins closest to the start of the file.
+// is_early() leaves out what is in front of it.
+static int64_t first_sound(AVStream *st, int64_t start) {
+    int count = avformat_index_get_entries_count(st);
+    int64_t first = avformat_index_get_entry(st, 0)->timestamp;
+    for (int i = 1; i < count; i++) {
+        int64_t next = avformat_index_get_entry(st, i)->timestamp;
+        if (av_sat_sub64(next, start) >= av_sat_sub64(start, first))
+            break;
+        first = next;
+    }
+    return first;
+}
+
 // Gives when the first packet of a track is decoded, as far as opening the file says it. That is
-// often before the start of the film: pictures wait to be shown, and the first sound is only there
-// to begin decoding.
+// often before the start of the film: pictures wait to be shown, and the first sound can begin
+// earlier.
 static int64_t first_time(const Part *part, int index) {
     AVStream *st = part->ic->streams[index];
     if (input_is(part->ic, "mov")) {
         const AVIndexEntry *first = avformat_index_get_entry(st, 0);
         if (!first)
             return AV_NOPTS_VALUE;
-        if (index != part->film || !part->edits.decoded_before)
+        if (index != part->film)
+            return first_sound(st, av_rescale_q(part->origin, AV_TIME_BASE_Q, st->time_base));
+        if (!part->edits.decoded_before)
             return first->timestamp;
         // All that is hidden in front of it is decoded within this time.
         return av_sat_sub64(
@@ -558,7 +574,7 @@ static Choice choose_picture(Segment *segment, const AVPacket *packet) {
 }
 
 // The sound goes from the time of one key frame up to that of the other. So each packet of the file
-// is in exactly one segment.
+// is in exactly one segment, but for what is_early() leaves out.
 static Choice choose_sound(const Segment *segment, Track *track, const AVPacket *packet,
                            int64_t us) {
     bool take = (segment->from_us == NOT_SET || us >= segment->from_us) &&
@@ -714,6 +730,16 @@ static int mux_ordered(Segment *segment, bool all) {
     return err;
 }
 
+// Whether less than half of a packet of sound is behind the start of the file, when the next one is
+// decoded at this time. At the start, there is often one for the decoder, and in MP4 a whole second
+// if an edit list hides some sound. Safari plays that second. And Firefox takes the packet behind
+// such a one for a break, and drops all pictures from the next fragment up to a key frame.
+static bool is_early(const Segment *segment, const Track *track, int64_t dts, int64_t next) {
+    return track != &segment->part.tracks[segment->part.film] && dts != AV_NOPTS_VALUE &&
+           next != AV_NOPTS_VALUE &&
+           av_sat_sub64(track->lead, dts) > av_sat_sub64(next, track->lead);
+}
+
 // Hands the packet that waits to the muxer, when the next one of its track is decoded at this time,
 // or is not known. Only inside of a fragment does the muxer take the distance to the next packet.
 // The last one keeps its own length, which in a file with rounded times is up to 1 ms too long or
@@ -724,6 +750,10 @@ static int mux_waiting(Segment *segment, Track *track, int64_t next) {
     track->waiting = NULL;
     if (!packet)
         return 0;
+    if (is_early(segment, track, packet->dts, next)) {
+        av_packet_free(&packet);
+        return 0;
+    }
     int64_t usual = packet->duration > 0 ? packet->duration : track->length;
     if (next != AV_NOPTS_VALUE && packet->dts != AV_NOPTS_VALUE) {
         int64_t length = av_sat_sub64(next, packet->dts);
