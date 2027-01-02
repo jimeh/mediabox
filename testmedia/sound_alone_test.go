@@ -359,7 +359,7 @@ func nameFrom(s probedStream) (codec, supplemental string) {
 	case "av1":
 		codec = fmt.Sprintf(`av01\.%s\.%s[MH]\.%s(\.[01]\.[01]{2}[0-3](\.[0-9]{2}){3}\.[01])?`, profile, level, depth)
 	case "vp9": // ffprobe does not know its level
-		codec = fmt.Sprintf(`vp09\.%s\.[1-6][0-2]\.%s`, profile, depth)
+		codec = fmt.Sprintf(`vp09\.%s\.[1-6][0-2]\.%s(\.[0-9]{2}){0,5}`, profile, depth)
 	case "aac":
 		codec = `mp4a\.40\.` + profile
 	case "mp2", "mp3":

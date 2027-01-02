@@ -202,8 +202,8 @@ One playlist lists the others:
 ```
 #EXTM3U
 #EXT-X-VERSION:7
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="english.m3u8"
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="Deutsch",LANGUAGE="de",AUTOSELECT=YES,URI="german.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,CHANNELS="2",URI="english.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="Deutsch",LANGUAGE="de",AUTOSELECT=YES,CHANNELS="6",URI="german.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=8000000,CODECS="avc1.640028,mp4a.40.2",AUDIO="sound"
 picture.m3u8
 ```
@@ -219,6 +219,7 @@ picture.m3u8
   sounds into the group that the player can play. A page can ask the browser with `MediaSource.isTypeSupported`.
 - **All sounds are in one group, also with different codecs.** HLS allows more than one group only if each has the same
   sounds, such as all of them in AAC and all of them in AC-3.
+- **`CHANNELS` is `Stream.Audio.Channels`**, so that a player can choose between stereo and surround sound.
 - **`BANDWIDTH` is the highest rate of the picture and of the largest sound together**, in bits per second. HLS measures
   it over segments that are together about as long as `EXT-X-TARGETDURATION`. The average is no safe guess for a copied
   film. If you do not have the segments yet, take a number that is too high.
@@ -243,7 +244,8 @@ sent once for all sounds.
 never from text. `Codec` is empty if there is no such name here, which is so for Vorbis, DTS, ALAC
 and PCM, and for the pictures of MPEG-2, MPEG-4 Part 2 and VVC. Then leave `CODECS` out, or offer that track in another
 way. MP2 has the name of MP3, because MP4 does not tell them apart, but browsers only play MP3. `Probe` tells you
-which one it is.
+which one it is. The names of AV1 and VP9 also have the colours, unless the header leaves them open, and then
+players take them for BT.709.
 
 Dolby Vision can have a second name, for the attribute `SUPPLEMENTAL-CODECS`:
 

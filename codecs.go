@@ -62,20 +62,22 @@ func firstBox(body []byte, kinds ...string) []byte {
 }
 
 // sampleEntry returns the kind of the first sample entry of a trak, and the boxes behind its
-// fixed fields.
+// fixed fields. If that one is odd, a later one does not replace it.
 func sampleEntry(trak []byte, fields int) (kind string, boxes []byte) {
 	body := trak
 	for _, kind := range []string{"mdia", "minf", "stbl", "stsd"} {
 		body = firstBox(body, kind)
 	}
 	const head = 8 // the version, and the number of entries
-	if len(body) < head {
+	if len(body) < head || binary.BigEndian.Uint32(body[4:]) == 0 {
 		return "", nil
 	}
+	first := true
 	_ = children(body[head:], func(name string, body []byte) error {
-		if kind == "" && len(body) >= fields {
+		if first && len(body) >= fields {
 			kind, boxes = name, body[fields:]
 		}
+		first = false
 		return nil
 	})
 	return kind, boxes
@@ -146,53 +148,95 @@ func nameHEVC(hvcC []byte) string {
 	return name
 }
 
-// nameAV1 follows the standard for AV1 in MP4. What follows the depth can be left out, but then
-// it stands for BT.709. So it is only there if the header says the colours.
+// nameAV1 follows the standard for AV1 in MP4.
 func nameAV1(av1C, colr []byte) string {
-	if len(av1C) < 4 || av1C[0] != 0x81 || av1C[1]>>5 > 2 {
+	if len(av1C) < 4 || av1C[0] != 0x81 {
 		return ""
 	}
+	profile, level := av1C[1]>>5, av1C[1]&31
 	flag := func(bit int) byte { return av1C[2] >> bit & 1 }
 	tier, depth := "M", 8+2*flag(6)
 	if flag(7) != 0 {
 		tier = "H"
 	}
-	if depth == 10 && flag(5) != 0 {
-		depth = 12
+	if flag(5) != 0 {
+		depth += 2
 	}
-	name := fmt.Sprintf("av01.%d.%02d%s.%02d", av1C[1]>>5, av1C[1]&31, tier, depth)
-	if len(colr) < 11 || string(colr[:4]) != "nclx" {
-		return name
-	}
-	primaries, transfer, matrix := binary.BigEndian.Uint16(colr[4:]), binary.BigEndian.Uint16(colr[6:]), binary.BigEndian.Uint16(colr[8:])
-	if max(primaries, transfer, matrix) > 99 {
-		return name // these have two digits
+	const highTier = 8 // the first level that has one
+	if profile > 2 || tier == "H" && level < highTier || flag(5) != 0 && (profile != 2 || flag(6) == 0) {
+		return ""
 	}
 	position := byte(0) // of the colours, which only 4:2:0 has
 	if flag(3) != 0 && flag(2) != 0 {
 		position = av1C[2] & 3
 	}
-	return name + fmt.Sprintf(".%d.%d%d%d.%02d.%02d.%02d.%d",
-		flag(4), flag(3), flag(2), position, primaries, transfer, matrix, colr[10]>>7)
+	colours, known := sdr, true
+	if len(colr) >= 11 && string(colr[:4]) == "nclx" {
+		colours, known = coloursOf(binary.BigEndian.Uint16(colr[4:]), binary.BigEndian.Uint16(colr[6:]), binary.BigEndian.Uint16(colr[8:]), colr[10]>>7)
+	}
+	if !known {
+		return ""
+	}
+	return fmt.Sprintf("av01.%d.%02d%s.%02d", profile, level, tier, depth) +
+		unlessUsual(fmt.Sprintf(".%d.%d%d%d.%s.%d", flag(4), flag(3), flag(2), position, colours.codes, colours.full), ".0.110.01.01.01.0")
 }
+
+// vp9Levels are the levels that VP9 has, as its header writes them.
+var vp9Levels = []byte{10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 52, 60, 61, 62}
 
 // nameVP9 follows the standard for VP9 in MP4.
 func nameVP9(vpcC []byte) string {
-	if len(vpcC) < 7 {
+	if len(vpcC) < 12 || vpcC[0] != 1 {
 		return ""
 	}
-	profile, level, depth := vpcC[4], vpcC[5], vpcC[6]>>4
-	if profile > 3 || level == 0 || level > 99 || depth != 8 && depth != 10 && depth != 12 {
+	profile, level, depth, chroma := vpcC[4], vpcC[5], vpcC[6]>>4, vpcC[6]>>1&7
+	if profile > 3 || !slices.Contains(vp9Levels, level) || chroma > 3 {
 		return ""
 	}
-	return fmt.Sprintf("vp09.%02d.%02d.%02d", profile, level, depth)
+	// Each profile has its own depths and kinds of chroma. The first two are 4:2:0.
+	if deep := profile >= 2; deep && depth != 10 && depth != 12 || !deep && depth != 8 || (profile%2 == 0) != (chroma < 2) {
+		return ""
+	}
+	colours, known := coloursOf(uint16(vpcC[7]), uint16(vpcC[8]), uint16(vpcC[9]), vpcC[6]&1)
+	if !known {
+		return ""
+	}
+	return fmt.Sprintf("vp09.%02d.%02d.%02d", profile, level, depth) +
+		unlessUsual(fmt.Sprintf(".%02d.%s.%02d", chroma, colours.codes, colours.full), ".01.01.01.01.00")
+}
+
+// colours are the last fields in the names of AV1 and VP9: the primaries, the transfer and the matrix,
+// and 1 if they use the full range.
+type colours struct {
+	codes string
+	full  byte
+}
+
+var sdr = colours{codes: "01.01.01"} // BT.709
+
+// coloursOf returns what a name says about colours, or false if they do not fit into one. If the header
+// leaves one of them open, they are BT.709, as both standards say.
+func coloursOf(primaries, transfer, matrix uint16, full byte) (colours, bool) {
+	const open = 2
+	if primaries == open || transfer == open || matrix == open {
+		return colours{sdr.codes, full}, true
+	}
+	return colours{fmt.Sprintf("%02d.%02d.%02d", primaries, transfer, matrix), full}, max(primaries, transfer, matrix) <= 99
+}
+
+// unlessUsual returns the last fields of a name, or nothing if they are what a name without them stands for.
+func unlessUsual(fields, usual string) string {
+	if fields == usual {
+		return ""
+	}
+	return fields
 }
 
 // nameDolby names Dolby Vision if it has this profile. One that can also be played without it has
 // to say how that looks.
 func nameDolby(entry string, profile byte, boxes []byte) string {
 	record := firstBox(boxes, "dvcC", "dvvC")
-	if len(record) < 5 || record[2]>>1 != profile {
+	if len(record) < 24 || record[2]>>1 != profile {
 		return ""
 	}
 	level := record[2]&1<<5 | record[3]>>3
